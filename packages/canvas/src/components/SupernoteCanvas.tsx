@@ -340,6 +340,7 @@ export function SupernoteCanvas({
   onEntityNavigate,
   readOnly = false,
   fitToContent,
+  collaboration,
   className,
 }: SupernoteCanvasProps) {
   // One-shot legacy migration. Any typed nodes in the incoming doc are
@@ -521,6 +522,7 @@ export function SupernoteCanvas({
           onEntityNavigate={onEntityNavigate}
           readOnly={readOnly}
           fitToContent={fitToContent}
+          collaboration={collaboration}
         />
       </div>
     </div>

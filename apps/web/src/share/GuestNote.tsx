@@ -1,13 +1,14 @@
-import { useEffect, useMemo, useState, type MouseEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import dynamic from "next/dynamic";
 import * as Y from "yjs";
 import { HocuspocusProvider } from "@hocuspocus/provider";
 import { Button, Input } from "@supernote/ui";
 import { Spinner } from "@heroui/react";
-import { COLLAB_FRAGMENT, SupernoteEditor } from "@supernote/editor";
+import { COLLAB_FRAGMENT, SupernoteEditor, yFragmentToMarkdown } from "@supernote/editor";
 import type { CanvasDocument } from "@supernote/canvas";
 import { NoteViewSwitch, type NoteViewMode } from "@/components/notes/NoteViewSwitch";
 import { collabUrl, colorFor, sanitizePeerAwareness } from "@/lib/share/collab";
+import { createCanvasCollab, hasVisibleElements, mergeElements, type CanvasCollab } from "@/lib/share/canvasCollab";
 import { fetchBlobUrl, fetchCanvas, fetchMeta, type Access } from "./guest-api";
 
 const canvasModule = () => import("@supernote/canvas");
@@ -38,6 +39,29 @@ function Unavailable() {
   );
 }
 
+// Monté à chaque entrée dans l'onglet : la scène part de l'état partagé du moment, jamais d'un état figé au chargement.
+function GuestCanvas({
+  snapshot,
+  collab,
+  readOnly,
+}: {
+  snapshot: CanvasDocument | null;
+  collab: CanvasCollab;
+  readOnly: boolean;
+}) {
+  const initial = useMemo<CanvasDocument>(
+    () => ({
+      nodes: snapshot?.nodes ?? [],
+      edges: snapshot?.edges ?? [],
+      excalidrawElements: mergeElements(snapshot?.excalidrawElements ?? [], collab.getElements()).elements,
+    }),
+    // SupernoteCanvas ne lit initialData qu'au montage.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+  return <SupernoteCanvas initialData={initial} readOnly={readOnly} fitToContent collaboration={collab} />;
+}
+
 const isExternalUrl = (url: string) => /^(https?:|blob:|data:)/i.test(url);
 const blobUrlByPath = new Map<string, string>();
 
@@ -56,8 +80,13 @@ export function GuestNote({
   const [name, setName] = useState(readName);
   const [joined, setJoined] = useState(!writable || !!readName());
   const [synced, setSynced] = useState(false);
-  const [canvas, setCanvas] = useState<CanvasDocument | null>(null);
+  // Instantané publié par le propriétaire : seule source tant que la scène Yjs n'a pas été amorcée.
+  const [snapshot, setSnapshot] = useState<CanvasDocument | null>(null);
   const [view, setView] = useState<NoteViewMode>("note");
+  const [canvasCollab, setCanvasCollab] = useState<CanvasCollab | null>(null);
+  const [hasCanvasContent, setHasCanvasContent] = useState(false);
+  const autoCanvasRef = useRef(false);
+  const userName = writable ? name.trim() : "Lecteur";
 
   useEffect(() => {
     let alive = true;
@@ -65,8 +94,7 @@ export function GuestNote({
       .then(async (json) => {
         if (!json) return;
         const doc = (await canvasModule()).parseCanvas(json);
-        const visible = (doc.excalidrawElements ?? []).some((e) => !e["isDeleted"]) || doc.nodes.length > 0;
-        if (alive && visible) setCanvas(doc);
+        if (alive) setSnapshot(doc);
       })
       .catch(() => {});
     return () => {
@@ -113,6 +141,32 @@ export function GuestNote({
     },
     [session],
   );
+
+  useEffect(() => {
+    if (!session || !synced) return undefined;
+    const user = writable ? { name: userName, color: colorFor(userName) } : null;
+    const c = createCanvasCollab(session.doc, session.provider.awareness ?? null, user);
+    setCanvasCollab(c);
+    return () => {
+      c.destroy();
+      setCanvasCollab(null);
+    };
+  }, [session, synced, writable, userName]);
+
+  useEffect(() => {
+    if (!session || !canvasCollab) return undefined;
+    const isVisible = () =>
+      hasVisibleElements(mergeElements(snapshot?.excalidrawElements ?? [], canvasCollab.getElements()).elements) ||
+      (snapshot?.nodes.length ?? 0) > 0;
+    const visible = isVisible();
+    setHasCanvasContent(visible);
+    // Une seule fois : ensuite, l'invité choisit son onglet.
+    if (visible && !autoCanvasRef.current && !yFragmentToMarkdown(session.doc.getXmlFragment(COLLAB_FRAGMENT)).trim()) {
+      autoCanvasRef.current = true;
+      setView("canvas");
+    }
+    return canvasCollab.onRemoteChange(() => setHasCanvasContent(isVisible()));
+  }, [session, canvasCollab, snapshot]);
 
   const files = useMemo(
     () => ({
@@ -173,8 +227,9 @@ export function GuestNote({
     if ((e.target as HTMLElement).closest('a[href^="/"]')) e.preventDefault();
   };
 
-  const userName = writable ? name.trim() : "Lecteur";
-  const canvasMode = view === "canvas" && canvas !== null;
+  // Un rédacteur peut commencer un canvas vide ; un lecteur n'a rien à voir tant qu'il n'y a pas de dessin.
+  const showCanvas = canvasCollab !== null && (writable || hasCanvasContent);
+  const canvasMode = view === "canvas" && showCanvas;
   return (
     <div
       className={canvasMode ? "fixed inset-0 z-10 flex flex-col gap-2 bg-[var(--surface-0)] p-2 md:p-4" : "flex flex-col gap-4"}
@@ -190,7 +245,7 @@ export function GuestNote({
         >
           {title || "Note partagée"}
         </h1>
-        {canvas && <NoteViewSwitch mode={view} onChange={setView} />}
+        {showCanvas && <NoteViewSwitch mode={view} onChange={setView} />}
       </div>
       {/* Masqué plutôt que démonté : l'éditeur garde son état Yjs et son curseur. */}
       <div className={view === "canvas" ? "hidden" : undefined}>
@@ -207,9 +262,9 @@ export function GuestNote({
         />
       </div>
       {/* Monté seulement visible : Excalidraw mesure son conteneur au montage, à 0 sous display:none. */}
-      {canvasMode && (
+      {canvasMode && canvasCollab && (
         <div className="min-h-0 flex-1 overflow-hidden rounded-lg border border-[var(--border-subtle)]">
-          <SupernoteCanvas initialData={canvas ?? undefined} readOnly fitToContent />
+          <GuestCanvas snapshot={snapshot} collab={canvasCollab} readOnly={!writable} />
         </div>
       )}
     </div>

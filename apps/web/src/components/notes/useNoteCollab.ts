@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import * as Y from "yjs";
 import { HocuspocusProvider } from "@hocuspocus/provider";
 import { IndexeddbPersistence } from "y-indexeddb";
+import type { Awareness } from "y-protocols/awareness";
 import { COLLAB_FRAGMENT, type EditorCollaboration } from "@supernote/editor";
 import { collabUrl, sanitizePeerAwareness } from "@/lib/share/collab";
 
@@ -9,6 +10,9 @@ export interface Peer { name: string; color: string }
 export interface NoteCollab {
   status: "off" | "connecting" | "offline" | "ready";
   collaboration?: EditorCollaboration;
+  /** Posés avec `collaboration`, pour la scène canvas qui partage le document. */
+  doc?: Y.Doc;
+  awareness?: Awareness | null;
   peers: Peer[];
 }
 
@@ -66,6 +70,8 @@ export function useNoteCollab(
         ...s,
         status: "ready",
         collaboration: { fragment, provider: { awareness: provider.awareness ?? undefined }, user: userRef.current },
+        doc,
+        awareness: provider.awareness,
       }));
     };
     provider.on("synced", markReady);

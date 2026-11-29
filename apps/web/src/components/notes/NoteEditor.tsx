@@ -87,7 +87,10 @@ import { useDateFormat } from "@/lib/dateFormat";
 import { useEditorBindings } from "@/lib/editor-shortcuts/useEditorBindings";
 import { markdownToYUpdate, yFragmentToMarkdown } from "@supernote/editor";
 import { ShareDialog } from "@/components/share/ShareDialog";
+import type * as Y from "yjs";
 import { NOTE_SHARE_EVENT, colorFor } from "@/lib/share/collab";
+import { CANVAS_MAP, mapElements } from "@/lib/share/canvasCollab";
+import { foldSharedCanvas } from "@/lib/share/canvasFold";
 import { publishNoteImages } from "@/lib/share/noteImages";
 import {
   createShareResource,
@@ -408,6 +411,7 @@ export function NoteEditor({ note, dimBlocks = false }: NoteEditorProps) {
   const imagesTimerRef = useRef<number | undefined>(undefined);
   const marginsTickRef = useRef<number | undefined>(undefined);
   const purgeShareRef = useRef<string | null>(null);
+  const canvasMapRef = useRef<Y.Map<unknown> | null>(null);
   // Note réellement affichée, lisible depuis une closure survivante (le toast
   // « Annuler » vit dans un portail et peut être cliqué après un changement de
   // note, alors que sa closure, elle, a figé l'ancienne).
@@ -1427,6 +1431,13 @@ export function NoteEditor({ note, dimBlocks = false }: NoteEditorProps) {
     if (bodyRef.current !== lastSavedBodyRef.current || saveStatusRef.current === "error") {
       triggerAutoSave(bodyRef.current, titleRef.current);
     }
+    // Lu avant la purge : la scène Yjs locale porte peut-être des traits d'invités pas encore recalés.
+    const map = canvasMapRef.current;
+    if (map) {
+      void foldSharedCanvas(note.id, mapElements(map)).catch((err) =>
+        console.error("[NoteEditor] shared canvas fold failed", err),
+      );
+    }
     setShare(null);
     // Un échec laisse une clé morte : le prochain `gone` la réessaie.
     void trpcVanillaClient.entities.update
@@ -1449,21 +1460,36 @@ export function NoteEditor({ note, dimBlocks = false }: NoteEditorProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [collab.collaboration]);
 
-  // La vue canvas vit hors du document Yjs : republiée à chaque ouverture, ce qui couvre aussi les notes partagées avant son existence.
+  // Aucun canvas n'est monté en vue note : les traits des invités ne rejoignent fields.canvas que par ici.
   useEffect(() => {
-    if (collab.status !== "ready" || !share) return;
-    // Lecture hors cache : ne pas réécrire l'entrée qui alimente l'éditeur pendant le recalage Yjs → .md.
-    void trpcVanillaClient.entities.get
-      .query({ id: note.id })
-      .then((fresh) => {
-        const canvas = fresh.fields["canvas"];
-        if (typeof canvas === "string" && canvas) {
-          return publishShareCanvas({ resourceId: share.id, ownerKey: share.key }, canvas);
-        }
-      })
+    const map = collab.doc?.getMap<unknown>(CANVAS_MAP);
+    if (!map || !share) return undefined;
+    canvasMapRef.current = map;
+    const fold = () => foldSharedCanvas(note.id, mapElements(map), map);
+    // L'instantané sert les invités d'un partage dont la scène Yjs n'a pas encore été amorcée.
+    void fold()
+      .then((canvas) => (canvas ? publishShareCanvas({ resourceId: share.id, ownerKey: share.key }, canvas) : undefined))
       .catch(() => {});
+    let timer = 0;
+    const onMap = (ev: Y.YMapEvent<unknown>) => {
+      if (ev.transaction.local) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = 0;
+        void fold().catch((err) => console.error("[NoteEditor] shared canvas fold failed", err));
+      }, 1000);
+    };
+    map.observe(onMap);
+    return () => {
+      map.unobserve(onMap);
+      canvasMapRef.current = null;
+      if (timer) {
+        window.clearTimeout(timer);
+        void foldSharedCanvas(note.id, mapElements(map)).catch(() => {});
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [collab.status, share?.id, share?.key, note.id]);
+  }, [collab.doc, share?.id, share?.key, note.id]);
 
   useEffect(() => {
     if (!shareEnabled) return undefined;
@@ -1520,6 +1546,8 @@ export function NoteEditor({ note, dimBlocks = false }: NoteEditorProps) {
     if (!(await handleManualSave(bodyRef.current))) {
       throw new Error("La note n'a pas pu être enregistrée : le partage reste actif.");
     }
+    const map = canvasMapRef.current;
+    if (map) await foldSharedCanvas(note.id, mapElements(map));
     await deleteShareResource({ resourceId: share.id, ownerKey: share.key });
     handleShareGone();
     setShareOpen(false);

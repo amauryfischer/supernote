@@ -43,6 +43,8 @@ import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo
 // is invisible and pointer-events on the canvas surface are broken — drawing
 // silently fails. The CSS export was renamed to /index.css in 0.18.x.
 import "@excalidraw/excalidraw/index.css";
+import type { CanvasExcalidrawElement } from "../types/canvas.js";
+import type { CanvasCollaboration } from "../types/props.js";
 
 // Excalidraw's ExcalidrawElement and ExcalidrawImperativeAPI are internal types.
 // We define a minimal interface for what we use, avoiding deep internal imports.
@@ -55,8 +57,13 @@ export interface ExcalidrawElementLike {
 }
 
 interface ExcalidrawImperativeLike {
-  updateScene: (scene: { elements: ExcalidrawElementLike[] }) => void;
+  updateScene: (scene: {
+    elements?: ExcalidrawElementLike[];
+    collaborators?: Map<string, unknown>;
+    captureUpdate?: "IMMEDIATELY" | "NEVER" | "EVENTUALLY";
+  }) => void;
   getSceneElements: () => readonly ExcalidrawElementLike[];
+  getSceneElementsIncludingDeleted: () => readonly ExcalidrawElementLike[];
   getAppState: () => { width: number; height: number; scrollX: number; scrollY: number; zoom: { value: number } };
   scrollToContent: (target?: undefined, opts?: { fitToViewport?: boolean; viewportZoomFactor?: number; maxZoom?: number }) => void;
 }
@@ -134,6 +141,7 @@ export interface DrawLayerProps {
   readOnly?: boolean;
   /** Cadre tout le dessin dans la vue au premier affichage. */
   fitToContent?: boolean;
+  collaboration?: CanvasCollaboration;
 }
 
 const TOOLBAR_STYLE: React.CSSProperties = {
@@ -396,11 +404,68 @@ const TOOLBAR_MINIMAL_BREAKPOINT = 360;
 
 /** Full-screen Excalidraw layer; entity refs live inside the same scene. */
 export const DrawLayer = forwardRef<DrawLayerHandle, DrawLayerProps>(function DrawLayer(
-  { initialElements, onChange, onLinkEntity, onEntityNavigate, readOnly, fitToContent },
+  { initialElements, onChange, onLinkEntity, onEntityNavigate, readOnly, fitToContent, collaboration },
   ref
 ) {
   const apiRef = useRef<ExcalidrawImperativeLike | null>(null);
   const fittedRef = useRef(false);
+  const collabRef = useRef(collaboration);
+  collabRef.current = collaboration;
+  // Excalidraw restaure `initialData` après avoir livré son API : un updateScene plus tôt serait écrasé.
+  const [restored, setRestored] = useState(false);
+
+  useEffect(() => {
+    if (!restored || !collaboration) return undefined;
+    let alive = true;
+    const apply = (remote: readonly CanvasExcalidrawElement[]) => {
+      void ExcalidrawModulePromise.then((mod) => {
+        const api = apiRef.current;
+        if (!alive || !api || remote.length === 0) return;
+        // restoreElements écarte les types inconnus et assainit les liens : la scène d'un pair n'est pas fiable.
+        const incoming = mod.restoreElements(remote as never, null);
+        const next = mod.reconcileElements(
+          api.getSceneElementsIncludingDeleted() as never,
+          incoming as never,
+          api.getAppState() as never,
+        );
+        api.updateScene({
+          elements: next as unknown as ExcalidrawElementLike[],
+          captureUpdate: mod.CaptureUpdateAction.NEVER,
+        });
+      });
+    };
+    apply(collaboration.getElements());
+    const offRemote = collaboration.onRemoteChange(apply);
+    const offPeers = collaboration.onPeersChange((peers) => {
+      const collaborators = new Map(
+        peers.map((p) => [
+          p.id,
+          {
+            id: p.id,
+            username: p.name,
+            color: { background: p.color, stroke: p.color },
+            pointer: { x: p.pointer.x, y: p.pointer.y, tool: "pointer" },
+            button: p.button,
+          },
+        ]),
+      );
+      apiRef.current?.updateScene({ collaborators });
+    });
+    return () => {
+      alive = false;
+      offRemote();
+      offPeers();
+      collaboration.setPointer(null);
+    };
+  }, [restored, collaboration]);
+
+  const handlePointerUpdate = useCallback(
+    (payload: { pointer: { x: number; y: number }; button: "up" | "down" }) => {
+      if (readOnly) return;
+      collabRef.current?.setPointer({ x: payload.pointer.x, y: payload.pointer.y, button: payload.button });
+    },
+    [readOnly],
+  );
   // Pin `initialData` to the elements captured at FIRST render of this
   // DrawLayer mount. Two failure modes we're avoiding:
   //   1. Recreating the object on every render — Excalidraw re-syncs its
@@ -471,8 +536,13 @@ export const DrawLayer = forwardRef<DrawLayerHandle, DrawLayerProps>(function Dr
         );
       }
       onChange?.(elements as ExcalidrawElementLike[]);
+      // Après l'hôte : il décide d'abord si la scène est encore un brouillon à ne pas publier.
+      if (Array.isArray(elements)) {
+        if (!readOnly) collabRef.current?.pushLocal(elements as CanvasExcalidrawElement[]);
+        setRestored(true);
+      }
     },
-    [onChange, fitToContent]
+    [onChange, fitToContent, readOnly]
   );
 
   // onLinkOpen fires when the user clicks the link icon on any element. We
@@ -552,7 +622,8 @@ export const DrawLayer = forwardRef<DrawLayerHandle, DrawLayerProps>(function Dr
           regenerateIds: false,
         }) as readonly ExcalidrawElementLike[];
 
-        const current = api2.getSceneElements();
+        // Tombstones compris : sans eux, une suppression distante déjà reçue serait oubliée de la scène.
+        const current = api2.getSceneElementsIncludingDeleted();
         api2.updateScene({
           elements: [...current, ...built] as ExcalidrawElementLike[],
         });
@@ -719,6 +790,7 @@ export const DrawLayer = forwardRef<DrawLayerHandle, DrawLayerProps>(function Dr
           }}
           onChange={handleChange as never}
           onLinkOpen={handleLinkOpen as never}
+          onPointerUpdate={collaboration ? (handlePointerUpdate as never) : undefined}
           validateEmbeddable={validateEmbeddable}
           viewModeEnabled={readOnly}
           initialData={initialDataMemo}

@@ -29,6 +29,11 @@ import type {
 } from "@supernote/canvas";
 import { trpc, trpcVanillaClient } from "@/lib/trpc/client";
 import { noteShare, publishShareCanvas } from "@/lib/share/shareApi";
+import { colorFor } from "@/lib/share/collab";
+import { CANVAS_MAP, createCanvasCollab, mapElements, type CanvasCollab } from "@/lib/share/canvasCollab";
+import { foldSharedCanvas } from "@/lib/share/canvasFold";
+import { useSettings } from "@/components/settings/SettingsContext";
+import { useNoteCollab } from "./useNoteCollab";
 import type { Note } from "./fixtures";
 import { entityToNote } from "./adapters";
 import { EntityLinkPicker } from "./EntityLinkPicker";
@@ -253,15 +258,44 @@ export function NoteCanvasView({ note }: NoteCanvasViewProps) {
  * blob during the refetch, and the inner component would still mount with
  * the placeholder before fresh data lands.
  */
+const noShareGone = () => {};
+
 function NoteCanvasViewBoot({ note }: NoteCanvasViewProps) {
   const utils = trpc.useUtils();
+  const { settings } = useSettings();
   const [freshNote, setFreshNote] = useState<Note | null>(null);
+
+  // La vue note et son fournisseur sont démontés ici : la vue canvas ouvre sa propre connexion au document partagé.
+  const share = noteShare(note.fields);
+  const ownerName = settings.gmail.connectedEmail.split("@")[0] || "Propriétaire";
+  const owner = useMemo(() => ({ name: ownerName, color: colorFor(ownerName) }), [ownerName]);
+  const collab = useNoteCollab(
+    share ? { id: share.resourceId, key: share.ownerKey } : null,
+    owner,
+    noShareGone,
+  );
+  // `off` au premier rendu : l'effet du hook n'a pas encore démarré la connexion.
+  const waiting = !!share && (collab.status === "off" || collab.status === "connecting");
+  const [canvasCollab, setCanvasCollab] = useState<CanvasCollab | null>(null);
   useEffect(() => {
+    if (!collab.doc) return undefined;
+    const c = createCanvasCollab(collab.doc, collab.awareness ?? null, owner);
+    setCanvasCollab(c);
+    return () => {
+      c.destroy();
+      setCanvasCollab(null);
+    };
+  }, [collab.doc, collab.awareness, owner]);
+
+  useEffect(() => {
+    if (waiting) return undefined;
     let cancelled = false;
+    const map = collab.doc?.getMap<unknown>(CANVAS_MAP);
     // Force a worker hit (skip the React Query cache entirely) so the
     // initialDocument is built from disk-truth even if the cache is stale.
-    void utils.entities.get
-      .fetch({ id: note.id }, { staleTime: 0 })
+    // Le recalage d'abord : le canvas monte avec les traits des invités, sans updateScene précoce.
+    void (map ? foldSharedCanvas(note.id, mapElements(map), map).catch(() => null) : Promise.resolve(null))
+      .then(() => utils.entities.get.fetch({ id: note.id }, { staleTime: 0 }))
       .then((fresh) => {
         if (cancelled) return;
         setFreshNote(entityToNote(fresh));
@@ -277,7 +311,7 @@ function NoteCanvasViewBoot({ note }: NoteCanvasViewProps) {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [note.id]);
+  }, [note.id, waiting]);
   if (!freshNote) {
     return (
       <div
@@ -288,10 +322,10 @@ function NoteCanvasViewBoot({ note }: NoteCanvasViewProps) {
       </div>
     );
   }
-  return <NoteCanvasViewInner note={freshNote} />;
+  return <NoteCanvasViewInner note={freshNote} collaboration={canvasCollab} />;
 }
 
-function NoteCanvasViewInner({ note }: NoteCanvasViewProps) {
+function NoteCanvasViewInner({ note, collaboration }: NoteCanvasViewProps & { collaboration: CanvasCollab | null }) {
   const router = useRouter();
   const utils = trpc.useUtils();
   const updateMutation = trpc.entities.update.useMutation();
@@ -672,6 +706,18 @@ function NoteCanvasViewInner({ note }: NoteCanvasViewProps) {
     [],
   );
 
+  const sharedCanvas = useMemo(
+    () =>
+      collaboration && {
+        ...collaboration,
+        // Le brouillon `entity-seed-*` d'un canvas jamais touché ne doit pas atteindre les invités.
+        pushLocal: (elements: Parameters<CanvasCollab["pushLocal"]>[0]) => {
+          if (userHasModifiedRef.current) collaboration.pushLocal(elements);
+        },
+      },
+    [collaboration],
+  );
+
   return (
     <div className="relative flex h-full flex-col overflow-hidden">
       {/* Save indicator — top-right, above the canvas chrome */}
@@ -697,6 +743,7 @@ function NoteCanvasViewInner({ note }: NoteCanvasViewProps) {
           onLinkEntity={handleLinkEntity}
           onEntityNavigate={handleEntityNavigate}
           readOnly={false}
+          collaboration={sharedCanvas ?? undefined}
         />
       </div>
 

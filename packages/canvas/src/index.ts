@@ -50,6 +50,8 @@ export type {
   SupernoteCanvasProps,
   EntityRef,
   RelationCreationResult,
+  CanvasCollaboration,
+  CanvasPeer,
 } from "./types/props.js";
 
 // Store (for testing / advanced usage)

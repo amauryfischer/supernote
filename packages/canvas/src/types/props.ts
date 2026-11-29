@@ -2,7 +2,7 @@
 // Public component props for SupernoteCanvas
 // ============================================================
 
-import type { CanvasDocument } from "./canvas.js";
+import type { CanvasDocument, CanvasExcalidrawElement } from "./canvas.js";
 
 /** Reference to an entity for node rendering */
 export interface EntityRef {
@@ -28,6 +28,25 @@ export interface RelationCreationResult {
   readonly relationEdgeId?: string;
   readonly relationTypeId?: string;
   readonly error?: string;
+}
+
+export interface CanvasPeer {
+  readonly id: string;
+  readonly name: string;
+  readonly color: string;
+  readonly pointer: { readonly x: number; readonly y: number };
+  readonly button: "up" | "down";
+}
+
+/** Scène partagée en temps réel ; l'hôte fournit le transport (Yjs côté web). */
+export interface CanvasCollaboration {
+  getElements: () => CanvasExcalidrawElement[];
+  /** Éléments changés par un pair ; renvoie la désinscription. */
+  onRemoteChange: (cb: (elements: CanvasExcalidrawElement[]) => void) => () => void;
+  /** Reçoit toute la scène locale, tombstones compris : l'hôte ne publie que ce qui bat sa copie. */
+  pushLocal: (elements: readonly CanvasExcalidrawElement[]) => void;
+  setPointer: (pointer: { x: number; y: number; button: "up" | "down" } | null) => void;
+  onPeersChange: (cb: (peers: CanvasPeer[]) => void) => () => void;
 }
 
 export interface SupernoteCanvasProps {
@@ -71,5 +90,6 @@ export interface SupernoteCanvasProps {
   readOnly?: boolean;
   /** Cadre tout le dessin dans la vue au premier affichage. */
   fitToContent?: boolean;
+  collaboration?: CanvasCollaboration;
   className?: string;
 }
