@@ -1,6 +1,6 @@
 # Partage par lien et co-édition
 
-*Last Updated: 2026-11-14*
+*Last Updated: 2026-11-29*
 
 Une note ou un fil de mail se partage par lien public, avec ou sans mot de passe, avec ou sans date d'expiration. Une note se partage en lecture ou en écriture, et s'édite à plusieurs en temps réel, curseurs visibles. Un fil de mail est un instantané figé, en texte seul et en lecture seule.
 
@@ -16,9 +16,11 @@ Le serveur n'existe que si `DATABASE_URL` est défini, comme la synchronisation 
 | scrypt et anti-force brute, partagés avec la synchro | `apps/web/password.mjs` |
 | Page invité, 2ᵉ entrée Vite, sans coffre ni worker | `apps/web/share.html`, `apps/web/src/share/` |
 | Client propriétaire | `apps/web/src/lib/share/shareApi.ts`, `emailShares.ts`, `noteImages.ts` |
-| Code commun propriétaire et invité | `apps/web/src/lib/share/collab.ts`, `types.ts` |
+| Code commun propriétaire et invité | `apps/web/src/lib/share/collab.ts`, `types.ts`, `canvasCollab.ts` (scène canvas Yjs) |
+| Recalage scène canvas → `fields.canvas` (propriétaire seul) | `apps/web/src/lib/share/canvasFold.ts` (`foldSharedCanvas`) |
 | Dialogue de gestion des liens | `apps/web/src/components/share/ShareDialog.tsx` |
-| Co-édition côté propriétaire | `apps/web/src/components/notes/useNoteCollab.ts`, `NoteEditor.tsx` |
+| Co-édition côté propriétaire | `apps/web/src/components/notes/useNoteCollab.ts`, `NoteEditor.tsx`, `NoteCanvasView.tsx` |
+| Synchro Excalidraw (fusion, curseurs) | `packages/canvas/src/components/DrawLayer.tsx`, prop `collaboration` (`CanvasCollaboration`, `types/props.ts`) |
 | Amorçage et relecture Yjs | `packages/editor/src/collab.ts` (`markdownToYUpdate`, `yFragmentToMarkdown`, `COLLAB_FRAGMENT = "document-store"`) |
 
 ## Modèle
@@ -26,7 +28,9 @@ Le serveur n'existe que si `DATABASE_URL` est défini, comme la synchronisation 
 Une **ressource** (`note` ou `email`) porte une clé propriétaire, dont le serveur ne garde que le hash. Elle a **plusieurs liens**. Chacun a son slug, son mode (`read` ou `write`, `write` réservé aux notes), son mot de passe facultatif, son expiration, son libellé et sa révocation douce (`revokedAt`).
 
 - Pour une note, l'état Yjs est dans `collab_doc`, et les images publiées sont dans `share_blob`.
-- La **vue canvas** d'une note (`fields.canvas`) n'entre pas dans le document Yjs : c'est un instantané en lecture seule, même sur un lien en écriture, rangé dans `share_blob` sous la clé `canvas`. Comme cette clé n'a pas d'extension, `PUT /blob` ne peut pas l'écraser. Le propriétaire l'écrit par `PUT /resources/:id/canvas`, l'invité la lit par `GET /links/:slug/canvas`. Elle est republiée quand une note partagée s'ouvre (`NoteEditor`, une fois la co-édition à l'état `ready`) et à chaque sauvegarde du canvas (`NoteCanvasView`). `GuestNote` n'affiche les onglets Note et Canvas que si la scène contient au moins un élément.
+- La **vue canvas** d'une note (`fields.canvas`) vit dans le même document Yjs que le texte : `Y.Map` `canvas` (`CANVAS_MAP`), un élément Excalidraw par clé. Elle se co-édite en direct, curseurs nommés compris (champ d'awareness `canvasPointer`). Voir « Canvas partagé » plus bas.
+- Un **instantané** du canvas reste publié dans `share_blob` sous la clé `canvas`, en repli pour les partages dont la scène Yjs n'a pas encore été amorcée. Comme cette clé n'a pas d'extension, `PUT /blob` ne peut pas l'écraser. Le propriétaire l'écrit par `PUT /resources/:id/canvas`, l'invité la lit par `GET /links/:slug/canvas`. Il est republié à l'ouverture d'une note partagée et à chaque sauvegarde du canvas.
+- `GuestNote` affiche l'onglet Canvas toujours pour un rédacteur, et pour un lecteur dès que la scène a un élément visible. Si le corps de la note est vide, il ouvre une fois directement sur le canvas.
 - Pour un mail, l'instantané est dans la ressource elle-même : 200 messages au plus, sans pièces jointes.
 
 La clé propriétaire vit côté client :
@@ -51,6 +55,16 @@ Hocuspocus 4.7.0 est branché par `crossws` sur l'événement `upgrade` du serve
 - Messages plafonnés à 5 Mo. Au `SIGTERM`, les stockages en attente sont vidés, en 8 s au plus.
 - ponytail : les documents vivent en mémoire d'un seul conteneur ; pour en avoir plusieurs, il faut `@hocuspocus/extension-redis`.
 
+## Canvas partagé
+
+- **Fusion** : même arbitrage que `reconcileElements` d'Excalidraw, version la plus haute puis `versionNonce` le plus bas (`mergeElements`, `pushNewer`). ⚠️ Une absence ne supprime jamais : les suppressions voyagent en tombstones `isDeleted`. Excalidraw émet des `onChange` fantômes à 0 élément.
+- **Écriture** : `pushNewer` copie chaque élément (`structuredClone`). Excalidraw mute ses éléments en place ; une référence gardée par Yjs suivrait sans jamais être republiée. Envois et pointeur limités à un toutes les 40 ms.
+- **Réception** (`DrawLayer`) : `restoreElements` (assainit liens et types, la scène d'un pair n'est pas fiable) → `reconcileElements` → `updateScene` en `CaptureUpdateAction.NEVER`, hors de l'historique d'annulation. L'abonnement attend le premier `onChange`, sinon la restauration d'`initialData` écraserait la scène.
+- **Montage** : propriétaire et invité montent Excalidraw avec la scène déjà fusionnée en `initialData`, jamais vide puis `updateScene`.
+- **Propriétaire** : la vue canvas démonte `NoteEditor`, elle ouvre donc sa propre connexion `useNoteCollab` (`NoteCanvasViewBoot`, jusqu'à 3 s d'attente hors ligne). Le brouillon `entity-seed-*` d'un canvas jamais touché n'est pas publié.
+- **Recalage dans le coffre** : `foldSharedCanvas` reporte dans `fields.canvas` les traits des invités, et publie dans la scène ce que la note a de plus récent. Il est appelé à l'état `ready` et à chaque changement distant de la scène, à 1 s près (`NoteEditor`), avant l'arrêt du partage, dans `handleShareGone`, et à l'ouverture de la vue canvas. Un `fields.canvas` illisible n'est jamais écrasé.
+- Lecteur : `user` null dans `createCanvasCollab`, donc ni écriture ni pointeur ; il voit la scène et les curseurs en direct.
+
 ## Côté propriétaire
 
 `useNoteCollab` ouvre le provider et une copie hors ligne `y-indexeddb` nommée `supernote-collab-<id>`, purgée à l'arrêt du partage.
@@ -69,7 +83,8 @@ Hocuspocus 4.7.0 est branché par `crossws` sur l'événement `upgrade` du serve
 
 ⚠️ **La prop `collaboration` n'est lue qu'au montage** (`useCreateBlockNote` a des dépendances vides). `NoteEditor` remonte l'éditeur par `key` quand il entre ou sort du mode co-édition.
 
-- Le canvas modifié hors de la vue canvas (synchro en ligne, `.excalidraw` édité à la main) n'est republié qu'à la prochaine ouverture de la note par le propriétaire.
+- Le canvas modifié hors de l'app (synchro en ligne, `.excalidraw` édité à la main) ne rejoint la scène partagée qu'à la prochaine ouverture de la note par le propriétaire.
+- Les images posées dans un canvas (fichiers Excalidraw) ne sont pas synchronisées.
 - Le SVG n'est pas dans `IMAGE_TYPES` : l'invité lit les images en URL `blob:`, qui appartient à l'origine de l'app et ne porte pas la CSP de la réponse.
 - Un lecteur ne publie aucune awareness (`setLocalState(null)` à la construction du provider).
 - Les liens v1, des pages HTML figées de la table `share`, restent servis tels quels par `/s/<slug>`.
