@@ -28,10 +28,15 @@ export const DriveSyncApplyRemoteInput = z.object({
   entityId: z.string().optional(),
   filePath: z.string(),
   content: z.string(),
+  /** Hash de la note lue en début de passe : refus si elle a changé depuis (frappe pendant la passe). */
+  expectedHash: z.string().optional(),
+  /** Titre imposé : fichier renommé sur Drive, copie de conflit. */
+  title: z.string().optional(),
 });
 export const DriveSyncApplyRemoteOutput = DriveSyncLocalFileSchema;
 
-export const DriveSyncDeleteLocalInput = z.object({ entityId: z.string() });
+export const DriveSyncDeleteLocalInput = z.object({ entityId: z.string(), expectedHash: z.string().optional() });
+export const DriveSyncLocateInput = z.object({ ids: z.array(z.string()) });
 export const DriveSyncLinkInput = z.object({ linkId: z.string() });
 export const DriveSyncStateRemoveInput = z.object({ linkId: z.string(), driveFileId: z.string() });
 export const DriveSyncStateListOutput = z.array(DriveSyncStateRowSchema);

@@ -5,7 +5,7 @@ import { useSettings } from "@/components/settings/SettingsContext";
 import { DriveFolderBrowser } from "@/components/settings/drive-sync/DriveFolderBrowser";
 import { DRIVE_FULL_SCOPE, requestAccessToken } from "@/lib/google-drive";
 import { getLastVaultReady } from "@/lib/trpc/browser-link";
-import { addLink, DRIVE_SYNC_OPEN_EVENT } from "./links";
+import { addLink, DRIVE_SYNC_OPEN_EVENT, readLinks } from "./links";
 
 /** Choix du dossier Drive ouvert depuis le menu d'un dossier de l'arbre (clic droit ou appui long). */
 export function DriveSyncPicker() {
@@ -26,14 +26,15 @@ export function DriveSyncPicker() {
   }, [clientId]);
 
   if (!clientId || vaultFolder === null) return null;
+  const vaultId = getLastVaultReady()?.vaultId;
+  const current = vaultId ? readLinks(vaultId).find((l) => l.vaultFolder === vaultFolder) : undefined;
   return (
     <DriveFolderBrowser
       clientId={clientId}
       isOpen
-      title={`Synchroniser « ${vaultFolder} » avec…`}
+      title={current ? `« ${vaultFolder} » : remplacer ${current.driveFolderPath} par…` : `Synchroniser « ${vaultFolder} » avec…`}
       onClose={() => setVaultFolder(null)}
       onPick={(folder) => {
-        const vaultId = getLastVaultReady()?.vaultId;
         const refused = vaultId ? addLink(vaultId, vaultFolder, folder) : null;
         if (!refused) setVaultFolder(null);
         return refused;

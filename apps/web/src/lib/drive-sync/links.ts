@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from "react";
-import { getLastVaultReady } from "@/lib/trpc/browser-link";
+import { DRIVE_FULL_SCOPE, requestAccessToken } from "@/lib/google-drive";
+import { getLastVaultReady, isWorkerReady } from "@/lib/trpc/browser-link";
+import { trpcVanillaClient } from "@/lib/trpc/client";
 
 /** Liaisons « dossier du coffre ↔ dossier Drive », propres à l'appareil, rangées par coffre. */
 
@@ -20,6 +22,14 @@ const KEY = "supernote.driveSync.links";
 export const DRIVE_SYNC_LINKS_EVENT = "supernote:drive-sync-links";
 export const DRIVE_SYNC_REQUEST_EVENT = "supernote:drive-sync-request";
 export const DRIVE_SYNC_OPEN_EVENT = "supernote:drive-sync-open";
+/** Fin de passe d'une liaison ; `error` absent = réussite. */
+export const DRIVE_SYNC_DONE_EVENT = "supernote:drive-sync-done";
+export interface DriveSyncDone {
+  linkId: string;
+  error?: string;
+}
+// Filet si le runner ne répond jamais ; une première passe sur un gros dossier peut durer plusieurs minutes.
+const SYNC_NOW_TIMEOUT_MS = 10 * 60_000;
 
 function readAll(): Record<string, DriveSyncLink[]> {
   try {
@@ -49,15 +59,52 @@ export function patchLink(vaultId: string, id: string, patch: Partial<DriveSyncL
   writeLinks(vaultId, readLinks(vaultId).map((l) => (l.id === id ? { ...l, ...patch } : l)));
 }
 
+/** Un dossier renommé ou déplacé emporte ses liaisons : sans ça, la passe suivante le trouverait vide. */
+export function followFolderRename(oldPath: string, newPath: string): void {
+  const vaultId = getLastVaultReady()?.vaultId;
+  if (!vaultId) return;
+  for (const l of readLinks(vaultId)) {
+    if (covers(oldPath, l.vaultFolder)) {
+      patchLink(vaultId, l.id, { vaultFolder: newPath + l.vaultFolder.slice(oldPath.length) });
+    }
+  }
+}
+
 export function requestDriveSync(linkId?: string): void {
   window.dispatchEvent(new CustomEvent(DRIVE_SYNC_REQUEST_EVENT, { detail: { linkId } }));
+}
+
+/** À appeler depuis un geste : la popup Google n'est permise que là si l'accès a expiré. Se résout à la fin de la passe. */
+export async function syncLinkNow(clientId: string, vaultId: string, linkId: string): Promise<void> {
+  // Le runner ignore une liaison désactivée et un coffre pas prêt : sans ce refus, le bouton attendrait pour rien.
+  if (!readLinks(vaultId).find((l) => l.id === linkId)?.enabled) throw new Error("Liaison désactivée");
+  if (!isWorkerReady()) throw new Error("Coffre pas encore prêt");
+  await requestAccessToken(clientId, { scope: DRIVE_FULL_SCOPE });
+  patchLink(vaultId, linkId, { lastError: undefined });
+  const done = new Promise<void>((resolve, reject) => {
+    const finish = (error?: string) => {
+      window.clearTimeout(timer);
+      window.removeEventListener(DRIVE_SYNC_DONE_EVENT, onDone);
+      if (error) reject(new Error(error === "pause" ? "Accès Drive à renouveler" : error));
+      else resolve();
+    };
+    const onDone = (e: Event) => {
+      const d = (e as CustomEvent<DriveSyncDone>).detail;
+      if (d.linkId === linkId) finish(d.error);
+    };
+    const timer = window.setTimeout(() => finish("Synchro sans réponse"), SYNC_NOW_TIMEOUT_MS);
+    window.addEventListener(DRIVE_SYNC_DONE_EVENT, onDone);
+  });
+  requestDriveSync(linkId);
+  return done;
 }
 
 const covers = (parent: string, path: string) => path === parent || path.startsWith(`${parent}/`);
 
 /** Raison de refuser une liaison : deux liaisons sur les mêmes notes les enverraient à deux endroits du Drive. */
-export function linkConflict(vaultId: string, vaultFolder: string, driveFolderId?: string): string | null {
+export function linkConflict(vaultId: string, vaultFolder: string, driveFolderId?: string, ignoreId?: string): string | null {
   for (const l of readLinks(vaultId)) {
+    if (l.id === ignoreId) continue;
     if (l.vaultFolder === vaultFolder) return `« ${vaultFolder} » est déjà synchronisé avec ${l.driveFolderPath}.`;
     if (covers(l.vaultFolder, vaultFolder) || covers(vaultFolder, l.vaultFolder)) {
       return `« ${vaultFolder} » chevauche la liaison « ${l.vaultFolder} » → ${l.driveFolderPath}.`;
@@ -67,9 +114,15 @@ export function linkConflict(vaultId: string, vaultFolder: string, driveFolderId
   return null;
 }
 
-/** `null` si la liaison est créée, sinon la raison du refus. */
+/**
+ * `null` si la liaison est créée, sinon la raison du refus. Relier un dossier déjà lié change son dossier Drive :
+ * nouvelle liaison, état oublié, pour qu'une passe en cours sur l'ancienne n'écrive jamais dans la nouvelle.
+ */
 export function addLink(vaultId: string, vaultFolder: string, folder: { id: string; path: string; driveId?: string }): string | null {
-  const conflict = linkConflict(vaultId, vaultFolder, folder.id);
+  const links = readLinks(vaultId);
+  const replaced = links.find((l) => l.vaultFolder === vaultFolder);
+  if (replaced?.driveFolderId === folder.id) return null;
+  const conflict = linkConflict(vaultId, vaultFolder, folder.id, replaced?.id);
   if (conflict) return conflict;
   const link: DriveSyncLink = {
     id: crypto.randomUUID(),
@@ -79,7 +132,12 @@ export function addLink(vaultId: string, vaultFolder: string, folder: { id: stri
     ...(folder.driveId ? { driveId: folder.driveId } : {}),
     enabled: true,
   };
-  writeLinks(vaultId, [...readLinks(vaultId), link]);
+  writeLinks(vaultId, [...links.filter((l) => l !== replaced), link]);
+  if (replaced) {
+    void trpcVanillaClient.driveSync.stateClearLink
+      .mutate({ linkId: replaced.id })
+      .catch((err: unknown) => console.warn("[drive-sync] état de l'ancienne liaison", err));
+  }
   requestDriveSync(link.id);
   return null;
 }

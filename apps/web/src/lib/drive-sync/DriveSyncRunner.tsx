@@ -6,7 +6,7 @@ import { useSettings } from "@/components/settings/SettingsContext";
 import { DRIVE_FULL_SCOPE, GOOGLE_TOKEN_EVENT, hasValidToken } from "@/lib/google-drive";
 import { hasWorkerBackend } from "@/lib/trpc/client";
 import { getLastVaultReady, isWorkerReady, onWorkerMessage } from "@/lib/trpc/browser-link";
-import { DRIVE_SYNC_REQUEST_EVENT, patchLink, readLinks } from "./links";
+import { DRIVE_SYNC_DONE_EVENT, DRIVE_SYNC_REQUEST_EVENT, patchLink, readLinks, type DriveSyncDone } from "./links";
 import { syncLink } from "./engine";
 
 const TICK_MS = 5 * 60_000;
@@ -38,23 +38,29 @@ export function DriveSyncRunner() {
       try {
         for (const link of readLinks(vaultId)) {
           if (!link.enabled || (onlyLinkId && link.id !== onlyLinkId)) continue;
+          const done = (error?: string) =>
+            window.dispatchEvent(new CustomEvent<DriveSyncDone>(DRIVE_SYNC_DONE_EVENT, { detail: { linkId: link.id, error } }));
           if (!hasValidToken(clientId, DRIVE_FULL_SCOPE)) {
             patchLink(vaultId, link.id, { lastError: "pause" });
+            done("pause");
             continue;
           }
           try {
-            const report = await syncLink(clientId, link);
+            const report = await syncLink(clientId, vaultId, link);
             if (report.uploaded + report.downloaded + report.deleted + report.conflicts > 0) {
               // Les écritures de la passe passent par le client vanilla : on réveille TanStack Query comme la synchro en ligne.
               window.dispatchEvent(new CustomEvent("supernote:index-progress", { detail: { indexed: 1, total: 1 } }));
             }
-            patchLink(vaultId, link.id, {
-              lastSyncAt: Date.now(),
-              lastError: report.errors ? `${report.errors} fichier(s) en erreur` : undefined,
-            });
+            const lastError = report.errors ? `${report.errors} fichier(s) en erreur` : undefined;
+            // Seulement si la passe a suivi le dossier : un renommage fait pendant la passe a déjà recâblé la liaison.
+            const followed = report.vaultFolder !== link.vaultFolder ? { vaultFolder: report.vaultFolder } : {};
+            patchLink(vaultId, link.id, { lastSyncAt: Date.now(), lastError, ...followed });
+            done(lastError);
           } catch (err) {
             console.warn("[drive-sync]", link.vaultFolder, err);
-            patchLink(vaultId, link.id, { lastError: err instanceof Error ? err.message : String(err) });
+            const message = err instanceof Error ? err.message : String(err);
+            patchLink(vaultId, link.id, { lastError: message });
+            done(message);
           }
         }
       } finally {

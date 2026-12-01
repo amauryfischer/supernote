@@ -1,6 +1,6 @@
-import type { DriveSyncLocalFile, DriveSyncStateRow } from "@supernote/ipc";
+import type { DriveSyncLocalFile, DriveSyncPointer, DriveSyncStateRow } from "@supernote/ipc";
 import { trpcVanillaClient } from "@/lib/trpc/client";
-import type { DriveSyncLink } from "./links";
+import { linkConflict, type DriveSyncLink } from "./links";
 import {
   assertFolderAlive,
   downloadText,
@@ -15,6 +15,8 @@ import {
 } from "./drive-api";
 
 export interface DriveSyncReport {
+  /** Dossier du coffre réellement synchronisé : diffère de la liaison si le dossier a été renommé ou déplacé. */
+  vaultFolder: string;
   uploaded: number;
   downloaded: number;
   conflicts: number;
@@ -36,22 +38,65 @@ const frontmatterId = (content: string): string | null => {
 
 const withoutId = (content: string) => content.replace(/^(---[\s\S]*?)^id:.*\n/m, "$1");
 
-/** Une passe de synchro dans les deux sens pour une liaison (tableau de décision de la spec 2026-11-06). */
-export async function syncLink(clientId: string, link: DriveSyncLink): Promise<DriveSyncReport> {
-  const report: DriveSyncReport = { uploaded: 0, downloaded: 0, conflicts: 0, deleted: 0, errors: 0 };
-  const prefix = link.vaultFolder;
-  const relOf = (filePath: string) => filePath.slice(prefix.length + 1);
-  const pathOf = (rel: string) => `${prefix}/${rel}`;
+const stemOf = (rel: string) => baseOf(rel).replace(/\.(md|markdown)$/i, "");
 
+/**
+ * Nouveau chemin du dossier lié, déduit de là où ses notes sont passées. `null` : notes supprimées pour de bon,
+ * la passe applique ces suppressions. Lève si elles existent encore sans chemin commun.
+ */
+async function relocatedFolder(state: DriveSyncStateRow[], prefix: string): Promise<string | null> {
+  const located = await rpc.locate.query({ ids: state.map((s) => s.entityId) });
+  if (!located.length) return null;
+  const relById = new Map(state.map((s) => [s.entityId, s.relPath]));
+  const prefixes = new Set<string>();
+  for (const { entityId, filePath } of located) {
+    const rel = relById.get(entityId);
+    if (rel && filePath.endsWith(`/${rel}`)) prefixes.add(filePath.slice(0, -(rel.length + 1)));
+  }
+  if (prefixes.size !== 1) throw new Error(`Les notes de « ${prefix} » ont été déplacées ailleurs dans le coffre. Rien n'a été supprimé ; reliez le nouveau dossier.`);
+  return [...prefixes][0]!;
+}
+
+/** Une passe de synchro dans les deux sens pour une liaison (tableau de décision de la spec 2026-11-06). */
+export async function syncLink(clientId: string, vaultId: string, link: DriveSyncLink): Promise<DriveSyncReport> {
   // Dossier retiré, supprimé ou plus partagé : 404 ou corbeille → aucune passe.
   await assertFolderAlive(clientId, link.driveFolderId);
-  const [local, tree, state] = await Promise.all([
-    rpc.localFiles.query({ prefix }),
+  const [tree, state] = await Promise.all([
     listFolderTree(clientId, link.driveFolderId, link.driveId),
     rpc.stateList.query({ linkId: link.id }),
   ]);
-  const [mdState, nativeState] = [state.filter((s) => s.driveMd5 !== NATIVE), state.filter((s) => s.driveMd5 === NATIVE)];
+  const readLocal = (prefix: string) => Promise.all([rpc.localFiles.query({ prefix }), rpc.localPointers.query({ prefix })]);
+  let prefix = link.vaultFolder;
+  let [local, pointers] = await readLocal(prefix);
+
+  // Plus aucune note sous le dossier lié alors qu'elles existent ailleurs : renommé sur un autre appareil (ici,
+  // `followFolderRename` suit). Les pointeurs, propres à chaque appareil, ne suivent pas le renommage : ignorés.
+  // On ne suit qu'un dossier qui ne contient que ces notes, sinon on enverrait sur Drive des notes étrangères.
+  const mdRows = state.filter((s) => s.driveMd5 !== NATIVE);
+  if (mdRows.length && !local.length) {
+    const moved = await relocatedFolder(mdRows, prefix);
+    if (moved) {
+      const [movedLocal, movedPointers] = await readLocal(moved);
+      const stateIds = new Set(state.map((s) => s.entityId));
+      const refused =
+        linkConflict(vaultId, moved, undefined, link.id) ??
+        ([...movedLocal, ...movedPointers].some((l) => !stateIds.has(l.entityId)) ? `« ${moved} » contient d'autres notes.` : null);
+      if (refused) throw new Error(`Les notes de « ${prefix} » sont passées dans « ${moved} ». ${refused} Rien n'a été supprimé ; reliez le bon dossier.`);
+      prefix = moved;
+      [local, pointers] = [movedLocal, movedPointers];
+    }
+  }
+  // Note sortie du dossier mais toujours dans le coffre : sa copie Drive reste, figée. La mettre à la corbeille ferait
+  // supprimer la note par un autre appareil lié qui n'a pas encore reçu le déplacement.
+  const presentIds = new Set([...local, ...pointers].map((l) => l.entityId));
+  const missing = state.filter((s) => !presentIds.has(s.entityId)).map((s) => s.entityId);
+  const elsewhere = new Set(missing.length ? (await rpc.locate.query({ ids: missing })).map((p) => p.entityId) : []);
   const { files: remote, natives, folders } = tree;
+
+  const report: DriveSyncReport = { vaultFolder: prefix, uploaded: 0, downloaded: 0, conflicts: 0, deleted: 0, errors: 0 };
+  const relOf = (filePath: string) => filePath.slice(prefix.length + 1);
+  const pathOf = (rel: string) => `${prefix}/${rel}`;
+  const [mdState, nativeState] = [mdRows, state.filter((s) => s.driveMd5 === NATIVE)];
   const localById = new Map(local.map((l) => [l.entityId, l]));
   const remoteById = new Map(remote.map((r) => [r.id, r]));
   const claimedLocal = new Set<string>();
@@ -59,6 +104,10 @@ export async function syncLink(clientId: string, link: DriveSyncLink): Promise<D
 
   const agree = (entityId: string, driveFileId: string, relPath: string, driveMd5: string, localHash: string) =>
     rpc.stateUpsert.mutate({ linkId: link.id, driveFileId, entityId, relPath, driveMd5, localHash, syncedAt: Date.now() });
+
+  // Accord provisoire « Drive vu, envoi dû » : si l'envoi qui suit échoue, la passe suivante renvoie la note au lieu
+  // de la réimporter ou de refaire une copie de conflit à chaque passe.
+  const agreePending = (entityId: string, r: RemoteFile) => agree(entityId, r.id, r.relPath, r.md5, "");
 
   const pushNew = async (l: DriveSyncLocalFile) => {
     const rel = relOf(l.filePath);
@@ -75,8 +124,10 @@ export async function syncLink(clientId: string, link: DriveSyncLink): Promise<D
     await moveRename(clientId, r.id, baseOf(rel), parent, r.parentId);
   };
 
-  const pull = async (r: RemoteFile, content: string, entityId?: string) => {
-    const res = await rpc.applyRemote.mutate({ entityId, filePath: pathOf(r.relPath), content });
+  /** `l` = note locale lue en début de passe ; `title` = titre imposé (fichier renommé sur Drive). */
+  const pull = async (r: RemoteFile, content: string, l?: DriveSyncLocalFile, title?: string) => {
+    const res = await rpc.applyRemote.mutate({ entityId: l?.entityId, filePath: pathOf(r.relPath), content, expectedHash: l?.fileHash, title });
+    await agreePending(res.entityId, r);
     // Frontmatter ajouté ou normalisé par le coffre : Drive reçoit le fichier tel qu'écrit, sinon écho sans fin.
     const md5 = res.content === content ? r.md5 : await uploadContent(clientId, r.id, res.content);
     const rel = relOf(res.filePath);
@@ -88,10 +139,11 @@ export async function syncLink(clientId: string, link: DriveSyncLink): Promise<D
   // La note du coffre reste ; la version Drive devient une note sœur, rien n'est écrasé.
   const conflict = async (l: DriveSyncLocalFile, r: RemoteFile, driveContent: string) => {
     const rel = relOf(l.filePath);
-    const stem = baseOf(rel).replace(/\.(md|markdown)$/i, "");
     const day = new Date().toISOString().slice(0, 10);
-    const conflictRel = `${dirOf(rel) ? `${dirOf(rel)}/` : ""}${stem} (conflit Drive ${day}).md`;
-    await rpc.applyRemote.mutate({ filePath: pathOf(conflictRel), content: withoutId(driveContent) });
+    const conflictStem = `${stemOf(rel)} (conflit Drive ${day})`;
+    const conflictRel = `${dirOf(rel) ? `${dirOf(rel)}/` : ""}${conflictStem}.md`;
+    await rpc.applyRemote.mutate({ filePath: pathOf(conflictRel), content: withoutId(driveContent), title: conflictStem });
+    await agreePending(l.entityId, r);
     const md5 = await uploadContent(clientId, r.id, l.content);
     await alignDrivePath(r, rel);
     await agree(l.entityId, r.id, rel, md5, l.fileHash);
@@ -107,7 +159,9 @@ export async function syncLink(clientId: string, link: DriveSyncLink): Promise<D
         await alignDrivePath(r, rel);
         await agree(l.entityId, r.id, rel, r.md5, l.fileHash);
       } else if (r.relPath !== s.relPath) {
-        await pull(r, l.content, l.entityId);
+        // Renommé sur Drive (contenu identique) : le nom devient le titre, sinon le titre local le renommerait en retour.
+        const renamed = baseOf(r.relPath) !== baseOf(s.relPath);
+        await pull(r, l.content, l, renamed ? stemOf(r.relPath) : undefined);
       }
       return;
     }
@@ -119,7 +173,7 @@ export async function syncLink(clientId: string, link: DriveSyncLink): Promise<D
       return;
     }
     const content = await downloadText(clientId, r.id);
-    if (!localChanged) return pull(r, content, l.entityId);
+    if (!localChanged) return pull(r, content, l);
     if (content === l.content) {
       await alignDrivePath(r, rel);
       return agree(l.entityId, r.id, rel, r.md5, l.fileHash);
@@ -149,7 +203,7 @@ export async function syncLink(clientId: string, link: DriveSyncLink): Promise<D
       if (l) {
         // Disparu de Drive : supprimer seulement une note restée telle quelle, sinon la renvoyer.
         if (l.fileHash === s.localHash) {
-          await rpc.deleteLocal.mutate({ entityId: l.entityId });
+          await rpc.deleteLocal.mutate({ entityId: l.entityId, expectedHash: l.fileHash });
           await forget();
           report.deleted++;
         } else {
@@ -157,6 +211,7 @@ export async function syncLink(clientId: string, link: DriveSyncLink): Promise<D
           await pushNew(l);
         }
       } else if (r) {
+        if (elsewhere.has(s.entityId)) return;
         // Supprimée du coffre : corbeille Drive (30 jours), sauf fichier modifié sur Drive entre-temps.
         if (r.md5 === s.driveMd5) {
           await trash(clientId, r.id);
@@ -186,23 +241,31 @@ export async function syncLink(clientId: string, link: DriveSyncLink): Promise<D
     if (!claimedLocal.has(l.entityId)) await guarded(l.filePath, () => pushNew(l));
   }
 
-  await syncNatives(clientId, link, natives, nativeState, report);
+  await syncNatives(clientId, link.id, prefix, pointers, natives, nativeState, elsewhere, report);
   return report;
 }
 
 /** Marque d'état d'un pointeur : pas de contenu à comparer, seul l'existence compte. */
 export const NATIVE = "native";
 
-async function syncNatives(clientId: string, link: DriveSyncLink, natives: NativeFile[], state: DriveSyncStateRow[], report: DriveSyncReport) {
-  const pointers = await rpc.localPointers.query({ prefix: link.vaultFolder });
+async function syncNatives(
+  clientId: string,
+  linkId: string,
+  prefix: string,
+  pointers: DriveSyncPointer[],
+  natives: NativeFile[],
+  state: DriveSyncStateRow[],
+  elsewhere: Set<string>,
+  report: DriveSyncReport,
+) {
   const pointerById = new Map(pointers.map((p) => [p.entityId, p]));
   const nativeById = new Map(natives.map((n) => [n.id, n]));
   const seen = new Set<string>();
-  const forget = (driveFileId: string) => rpc.stateRemove.mutate({ linkId: link.id, driveFileId });
+  const forget = (driveFileId: string) => rpc.stateRemove.mutate({ linkId, driveFileId });
   const place = async (n: NativeFile) => {
-    const p = await rpc.putPointer.mutate({ filePath: `${link.vaultFolder}/${n.relPath}`, content: n.pointer });
+    const p = await rpc.putPointer.mutate({ filePath: `${prefix}/${n.relPath}`, content: n.pointer });
     await rpc.stateUpsert.mutate({
-      linkId: link.id, driveFileId: n.id, entityId: p.entityId, relPath: n.relPath, driveMd5: NATIVE, localHash: NATIVE, syncedAt: Date.now(),
+      linkId, driveFileId: n.id, entityId: p.entityId, relPath: n.relPath, driveMd5: NATIVE, localHash: NATIVE, syncedAt: Date.now(),
     });
     report.downloaded++;
   };
@@ -212,14 +275,16 @@ async function syncNatives(clientId: string, link: DriveSyncLink, natives: Nativ
     const n = nativeById.get(s.driveFileId);
     try {
       if (p && n && n.relPath !== s.relPath) {
-        // Renommé ou déplacé sur Drive : le pointeur suit.
-        await rpc.deleteLocal.mutate({ entityId: p.entityId });
+        // Renommé ou déplacé sur Drive : le pointeur suit. Nouveau posé avant l'ancien retiré, sinon un échec entre les deux
+        // laisserait un état sans pointeur, et la passe suivante mettrait le vrai Google Doc à la corbeille.
         await place(n);
+        await rpc.deleteLocal.mutate({ entityId: p.entityId });
       } else if (p && !n) {
         await rpc.deleteLocal.mutate({ entityId: p.entityId });
         await forget(s.driveFileId);
         report.deleted++;
       } else if (!p && n) {
+        if (elsewhere.has(s.entityId)) continue;
         // Pointeur supprimé dans le coffre : le document part à la corbeille Drive (30 jours), comme une note.
         await trash(clientId, n.id);
         await forget(s.driveFileId);

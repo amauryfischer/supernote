@@ -6,6 +6,7 @@ import {
   DriveSyncApplyRemoteInput,
   DriveSyncApplyRemoteOutput,
   DriveSyncDeleteLocalInput,
+  DriveSyncLocateInput,
   DriveSyncLinkInput,
   DriveSyncStateRowSchema,
   DriveSyncStateRemoveInput,
@@ -26,6 +27,10 @@ export const driveSyncRouter = router({
   }),
   localPointers: publicProcedure.input(DriveSyncLocalFilesInput).output(DriveSyncPointersOutput).query(() => {
     throw notImplemented("driveSync.localPointers");
+  }),
+  /** Chemin actuel de notes par id, pour suivre un dossier lié renommé ou déplacé. */
+  locate: publicProcedure.input(DriveSyncLocateInput).output(DriveSyncPointersOutput).query(() => {
+    throw notImplemented("driveSync.locate");
   }),
   putPointer: publicProcedure.input(DriveSyncPutPointerInput).output(DriveSyncPointerSchema).mutation(() => {
     throw notImplemented("driveSync.putPointer");

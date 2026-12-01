@@ -27,6 +27,7 @@ import {
   noteFilePath,
 } from "./adapters";
 import { isSystemFolder } from "@/lib/system-folders";
+import { followFolderRename } from "@/lib/drive-sync/links";
 import { MOUNT_PATH_PREFIX } from "@/lib/online-sync/room-id";
 import type { FieldValue } from "@supernote/ipc";
 import { useSettings } from "@/components/settings/SettingsContext";
@@ -272,6 +273,7 @@ export function useRenameFolder() {
   const renameFolder = useCallback(
     async (oldPath: string, newPath: string): Promise<void> => {
       await mutation.mutateAsync({ oldPath, newPath });
+      followFolderRename(oldPath, newPath);
       // Refetch BEFORE returning so callers (which may navigate to the new
       // path) see fresh data immediately, mirroring the pattern in
       // useCreateFolder above.
@@ -1073,6 +1075,7 @@ export function useMoveFolder() {
   const moveFolder = useCallback(
     async (oldPath: string, newPath: string): Promise<void> => {
       await mutation.mutateAsync({ oldPath, newPath });
+      followFolderRename(oldPath, newPath);
       await utils.vault.folders.list.refetch();
     },
     [mutation, utils],

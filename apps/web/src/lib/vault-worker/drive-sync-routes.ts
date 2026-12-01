@@ -33,6 +33,15 @@ export function buildDriveSyncRoutes(db: Database, vaultId: string, deps: DriveS
     return { entityId, filePath, content, fileHash: await hashContent(content) };
   };
 
+  // La passe décide sur une lecture vieille de quelques secondes : une frappe arrivée depuis ne doit pas être écrasée.
+  // shortcut: vérification puis écriture hors du verrou d'entité (l'update le reprend), fenêtre de quelques ms ; passer l'attente dans entitiesUpdate si une perte est constatée.
+  const assertUnchanged = async (entityId: string, expectedHash?: string) => {
+    const path = expectedHash ? entityPath(entityId) : null;
+    if (path && (await snapshot(entityId, path)).fileHash !== expectedHash) {
+      throw new Error(`driveSync : note ${entityId} modifiée pendant la passe, reprise à la suivante`);
+    }
+  };
+
   return {
     "driveSync.localFiles": async (input) => {
       const { prefix } = input as { prefix: string };
@@ -60,20 +69,36 @@ export function buildDriveSyncRoutes(db: Database, vaultId: string, deps: DriveS
         .map((r) => ({ entityId: r["id"] as string, filePath: r["filePath"] as string }));
     },
 
+    "driveSync.locate": async (input) => {
+      const { ids } = input as { ids: string[] };
+      if (!ids.length) return [];
+      return rows(
+        db.exec(`SELECT id, filePath FROM entity WHERE vaultId = ? AND id IN (${ids.map(() => "?").join(",")})`, [vaultId, ...ids]),
+      ).map((r) => ({ entityId: r["id"] as string, filePath: r["filePath"] as string }));
+    },
+
     "driveSync.putPointer": async (input) => {
       const { filePath, content } = input as { filePath: string; content: string };
       return deps.adoptFile(filePath, content);
     },
 
     "driveSync.applyRemote": async (input) => {
-      const { entityId, filePath, content } = input as { entityId?: string; filePath: string; content: string };
+      const { entityId, filePath, content, expectedHash, title } = input as {
+        entityId?: string;
+        filePath: string;
+        content: string;
+        expectedHash?: string;
+        title?: string;
+      };
       const { frontmatter, body } = parseFrontmatter(content);
       const { id: fmId, type: _type, ...fields } = frontmatter;
-      if (typeof fields["title"] !== "string" || !fields["title"]) {
+      if (title) fields["title"] = title;
+      else if (typeof fields["title"] !== "string" || !fields["title"]) {
         fields["title"] = (filePath.split("/").pop() ?? "").replace(/\.(md|markdown)$/i, "");
       }
       let id = entityId && entityPath(entityId) ? entityId : null;
       if (id) {
+        await assertUnchanged(id, expectedHash);
         await deps.update({ id, fields, body, filePath: entityPath(id) === filePath ? undefined : filePath });
       } else {
         // Un id de frontmatter déjà porté par une autre note du coffre : nouvel id, pas de vol.
@@ -87,7 +112,8 @@ export function buildDriveSyncRoutes(db: Database, vaultId: string, deps: DriveS
     },
 
     "driveSync.deleteLocal": async (input) => {
-      const { entityId } = input as { entityId: string };
+      const { entityId, expectedHash } = input as { entityId: string; expectedHash?: string };
+      await assertUnchanged(entityId, expectedHash);
       if (entityPath(entityId)) await deps.remove({ id: entityId });
       return { ok: true };
     },

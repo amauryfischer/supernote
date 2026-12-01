@@ -3,6 +3,7 @@
 import {
   Airplane,
   Archive,
+  ArrowsClockwise,
   ArrowsLeftRight,
   GoogleDriveLogo,
   At,
@@ -102,7 +103,8 @@ import { derivedDomainColor } from "@/lib/folderAccent";
 import { useConfirm } from "@/hooks/usePrompt";
 import { useLongPress } from "@/hooks/useLongPress";
 import { GOOGLE_DOC_KINDS, type GoogleDocKind } from "@/lib/google-drive";
-import { openDriveSyncFor, useDriveLink } from "@/lib/drive-sync/links";
+import { openDriveSyncFor, syncLinkNow, useDriveLink, type DriveSyncLink } from "@/lib/drive-sync/links";
+import { getLastVaultReady } from "@/lib/trpc/browser-link";
 import { useSettings } from "@/components/settings/SettingsContext";
 import { DRIVE_DOC_ICONS, DRIVE_DOC_ORDER } from "./driveDocMeta";
 import {
@@ -1534,6 +1536,10 @@ interface FolderNodeProps {
   isPinned?: boolean;
 }
 
+const driveMarkerLabel = (link: DriveSyncLink) =>
+  `Synchronisé avec ${link.driveFolderPath}` +
+  (!link.enabled ? " (désactivé)" : link.lastError === "pause" ? " (en pause)" : link.lastError ? ` (erreur : ${link.lastError})` : "");
+
 function FolderNode({
   folder,
   selectedFolder,
@@ -1575,7 +1581,8 @@ function FolderNode({
   const onNewDriveDoc = useContext(NewDriveDocContext);
   const driveLink = useDriveLink(folder.path);
   // La synchro ne demande que l'identifiant client : `DriveSyncPicker` (RootLayout) ouvre la popup Google au clic.
-  const driveSyncReady = !!useSettings().settings.googleDrive.clientId.trim() && hasWorkerBackend();
+  const driveClientId = useSettings().settings.googleDrive.clientId.trim();
+  const driveSyncReady = !!driveClientId && hasWorkerBackend();
   const mountMeta = mountRoots.get(folder.path) ?? null;
   const isMountRoot = mountMeta !== null;
   // « Scoped » = ce nœud est la racine d'un montage OU imbriqué sous un
@@ -1747,14 +1754,30 @@ function FolderNode({
             };
           })
         : []),
-      ...(driveSyncReady && !driveLink
+      ...(driveSyncReady
         ? [
             {
               key: "drive-sync",
-              label: "Synchroniser avec Drive…",
+              label: driveLink ? "Changer le dossier Drive…" : "Synchroniser avec Drive…",
               icon: <ArrowsLeftRight size={14} />,
               onPress: () => openDriveSyncFor(folder.path),
             },
+            ...(driveLink?.enabled
+              ? [
+                  {
+                    key: "drive-sync-now",
+                    label: "Synchroniser maintenant",
+                    icon: <ArrowsClockwise size={14} />,
+                    onPress: () => {
+                      const vaultId = getLastVaultReady()?.vaultId;
+                      if (!vaultId) return;
+                      syncLinkNow(driveClientId, vaultId, driveLink.id).catch((err: unknown) =>
+                        console.warn("[drive-sync] synchro immédiate", err),
+                      );
+                    },
+                  },
+                ]
+              : []),
           ]
         : []),
       {
@@ -2198,10 +2221,10 @@ function FolderNode({
             {driveLink && (
               <span
                 role="img"
-                aria-label={`Synchronisé avec Drive : ${driveLink.driveFolderPath}`}
-                title={`Synchronisé avec ${driveLink.driveFolderPath}${driveLink.lastError === "pause" ? " (en pause)" : ""}`}
+                aria-label={driveMarkerLabel(driveLink)}
+                title={driveMarkerLabel(driveLink)}
                 className="ml-1 flex flex-shrink-0 items-center"
-                style={{ color: driveLink.enabled && driveLink.lastError !== "pause" ? "var(--text-muted)" : "var(--color-warning, #d97706)" }}
+                style={{ color: driveLink.enabled && !driveLink.lastError ? "var(--text-muted)" : "var(--color-warning-500)" }}
               >
                 <GoogleDriveLogo size={13} />
               </span>

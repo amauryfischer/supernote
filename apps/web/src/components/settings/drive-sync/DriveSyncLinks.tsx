@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useSearchParams } from "react-router-dom";
-import { ArrowsClockwise, CloudArrowUp, Trash } from "@phosphor-icons/react";
+import { ArrowsClockwise, CloudArrowUp, PencilSimple, Trash } from "@phosphor-icons/react";
 import { Button, Select, Switch, Tooltip } from "@supernote/ui";
 import { FeedbackIcon, useActionFeedback } from "@/lib/action-feedback";
 import { DRIVE_FULL_SCOPE, requestAccessToken } from "@/lib/google-drive";
@@ -13,9 +13,10 @@ import {
   addLink,
   DRIVE_SYNC_LINKS_EVENT,
   linkConflict,
+  openDriveSyncFor,
   patchLink,
   readLinks,
-  requestDriveSync,
+  syncLinkNow,
   writeLinks,
   type DriveSyncLink,
 } from "@/lib/drive-sync/links";
@@ -34,13 +35,7 @@ export const DRIVE_SYNC_FOLDER_PARAM = "driveSync";
 function LinkRow({ vaultId, clientId, link }: { vaultId: string; clientId: string; link: DriveSyncLink }) {
   const sync = useActionFeedback();
   const paused = link.lastError === "pause";
-  // Le clic est le geste qui autorise la popup Google si le jeton a expiré.
-  const syncNow = () =>
-    sync.run(async () => {
-      await requestAccessToken(clientId, { scope: DRIVE_FULL_SCOPE });
-      patchLink(vaultId, link.id, { lastError: undefined });
-      requestDriveSync(link.id);
-    });
+  const syncNow = () => sync.run(() => syncLinkNow(clientId, vaultId, link.id));
   const remove = async () => {
     writeLinks(vaultId, readLinks(vaultId).filter((l) => l.id !== link.id));
     await trpcVanillaClient.driveSync.stateClearLink.mutate({ linkId: link.id });
@@ -63,8 +58,13 @@ function LinkRow({ vaultId, clientId, link }: { vaultId: string; clientId: strin
           aria-label="Synchro active"
         />
         <Tooltip content={paused ? "Reprendre" : "Synchroniser maintenant"}>
-          <Button variant="ghost" size="icon" className="h-8 w-8" aria-label={paused ? "Reprendre" : "Synchroniser maintenant"} onPress={() => void syncNow()}>
+          <Button variant="ghost" size="icon" className="h-8 w-8" aria-label={paused ? "Reprendre" : "Synchroniser maintenant"} isDisabled={!link.enabled} onPress={() => void syncNow()}>
             <FeedbackIcon state={sync.state} error={sync.error} idle={<ArrowsClockwise size={16} />} />
+          </Button>
+        </Tooltip>
+        <Tooltip content="Changer le dossier Drive">
+          <Button variant="ghost" size="icon" className="h-8 w-8" aria-label="Changer le dossier Drive" onPress={() => openDriveSyncFor(link.vaultFolder)}>
+            <PencilSimple size={16} />
           </Button>
         </Tooltip>
         <Tooltip content="Retirer la liaison (rien n'est supprimé)">
