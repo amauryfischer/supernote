@@ -103,6 +103,7 @@ import { useConfirm } from "@/hooks/usePrompt";
 import { useLongPress } from "@/hooks/useLongPress";
 import { GOOGLE_DOC_KINDS, type GoogleDocKind } from "@/lib/google-drive";
 import { openDriveSyncFor, useDriveLink } from "@/lib/drive-sync/links";
+import { useSettings } from "@/components/settings/SettingsContext";
 import { DRIVE_DOC_ICONS, DRIVE_DOC_ORDER } from "./driveDocMeta";
 import {
   cloudRoomSlug,
@@ -1573,6 +1574,8 @@ function FolderNode({
   // Présent uniquement quand Google Drive est connecté (cf. FileTreeProps).
   const onNewDriveDoc = useContext(NewDriveDocContext);
   const driveLink = useDriveLink(folder.path);
+  // La synchro ne demande que l'identifiant client : `DriveSyncPicker` (RootLayout) ouvre la popup Google au clic.
+  const driveSyncReady = !!useSettings().settings.googleDrive.clientId.trim() && hasWorkerBackend();
   const mountMeta = mountRoots.get(folder.path) ?? null;
   const isMountRoot = mountMeta !== null;
   // « Scoped » = ce nœud est la racine d'un montage OU imbriqué sous un
@@ -1744,7 +1747,7 @@ function FolderNode({
             };
           })
         : []),
-      ...(onNewDriveDoc && hasWorkerBackend() && !driveLink
+      ...(driveSyncReady && !driveLink
         ? [
             {
               key: "drive-sync",
