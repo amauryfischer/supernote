@@ -577,6 +577,13 @@ function NoteDetailContent() {
   const { togglePin } = useTogglePin();
   const mobileActions: MobileHeaderAction[] = isMobile
     ? [
+        // En tête : la barre du haut n'affiche que la première action, le reste part dans ⋮.
+        {
+          id: "view-toggle",
+          icon: viewMode === "note" ? SquareSplitHorizontal : Article,
+          label: viewMode === "note" ? "Vue canvas" : "Vue note",
+          onPress: () => handleSetViewMode(viewMode === "note" ? "canvas" : "note"),
+        },
         ...(previousNoteId
           ? [
               {
@@ -587,12 +594,6 @@ function NoteDetailContent() {
               } satisfies MobileHeaderAction,
             ]
           : []),
-        {
-          id: "view-toggle",
-          icon: viewMode === "note" ? SquareSplitHorizontal : Article,
-          label: viewMode === "note" ? "Vue canvas" : "Vue note",
-          onPress: () => handleSetViewMode(viewMode === "note" ? "canvas" : "note"),
-        },
         ...(gmailConnected && note
           ? [
               {

@@ -63,9 +63,8 @@ export interface MobileFabConfig {
 }
 
 /**
- * Action button rendered inside the mobile top bar (right side). Pages can
- * publish 0–2 actions; anything beyond is collapsed into a kebab menu by the
- * top bar itself. Common uses: "search", "filter", "save", overflow menu.
+ * Action button rendered inside the mobile top bar (right side). Only the
+ * first action stays inline; the top bar collapses the rest into a kebab menu.
  */
 export interface MobileHeaderAction {
   /** Stable id used to dedupe between renders. */
@@ -692,9 +691,8 @@ export function useMobileBottomBar(active: boolean): HTMLElement | null {
  * empty array when the page has no contextual actions.
  *
  * The effect re-runs when the SHAPE of the action list changes (id × label ×
- * active flag, joined into a key). Identity churn of the array or its
- * callbacks is absorbed by the latest-actions ref + the provider's
- * structural-compare setter.
+ * active flag, joined into a key). Callbacks are published as trampolines
+ * that read the latest render's action through the ref.
  */
 export function useMobileHeaderActions(actions: MobileHeaderAction[]): void {
   const ctx = useContext(ShellChromeContext);
@@ -703,7 +701,10 @@ export function useMobileHeaderActions(actions: MobileHeaderAction[]): void {
   const key = actions.map((a) => `${a.id}:${a.label}:${a.active ? "1" : "0"}`).join("|");
   useEffect(() => {
     if (!ctx) return warnMissingProvider("useMobileHeaderActions");
-    ctx.setMobileHeaderActions(ref.current);
+    // ⚠️ La page ne se remonte pas d'une note à l'autre : un onPress figé visait la note précédente.
+    ctx.setMobileHeaderActions(
+      ref.current.map((a) => ({ ...a, onPress: () => ref.current.find((b) => b.id === a.id)?.onPress() })),
+    );
     return () => ctx.setMobileHeaderActions([]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
