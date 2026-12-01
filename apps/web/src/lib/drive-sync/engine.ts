@@ -2,6 +2,7 @@ import type { DriveSyncLocalFile, DriveSyncStateRow } from "@supernote/ipc";
 import { trpcVanillaClient } from "@/lib/trpc/client";
 import type { DriveSyncLink } from "./links";
 import {
+  assertFolderAlive,
   downloadText,
   ensureFolderPath,
   listFolderTree,
@@ -42,9 +43,11 @@ export async function syncLink(clientId: string, link: DriveSyncLink): Promise<D
   const relOf = (filePath: string) => filePath.slice(prefix.length + 1);
   const pathOf = (rel: string) => `${prefix}/${rel}`;
 
+  // Dossier retiré, supprimé ou plus partagé : 404 ou corbeille → aucune passe.
+  await assertFolderAlive(clientId, link.driveFolderId);
   const [local, tree, state] = await Promise.all([
     rpc.localFiles.query({ prefix }),
-    listFolderTree(clientId, link.driveFolderId),
+    listFolderTree(clientId, link.driveFolderId, link.driveId),
     rpc.stateList.query({ linkId: link.id }),
   ]);
   const [mdState, nativeState] = [state.filter((s) => s.driveMd5 !== NATIVE), state.filter((s) => s.driveMd5 === NATIVE)];

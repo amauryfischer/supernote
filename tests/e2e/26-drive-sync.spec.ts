@@ -91,6 +91,7 @@ class MockDrive {
         }
         return route.fulfill({ json: { id: f.id, md5Checksum: this.md5(f.content) } });
       }
+      if (method === "GET" && f) return route.fulfill({ json: { id: f.id, trashed: !!f.trashed } });
       return route.fulfill({ status: 404, json: { error: "mock" } });
     });
   }
@@ -132,6 +133,7 @@ test("26 — synchro d'un dossier avec Drive (Drive simulé)", async ({ page }) 
   await page.getByRole("menuitem", { name: "Synchroniser avec Drive…" }).click();
   const browser = page.getByRole("dialog");
   await expect(browser.getByText("Synchroniser « Projets » avec…")).toBeVisible();
+  await browser.getByRole("button", { name: "Mon Drive" }).click();
   await browser.getByRole("button", { name: "SN-test" }).click();
   await browser.getByRole("button", { name: /Choisir « SN-test »/ }).click();
   await expect(browser).toHaveCount(0);

@@ -8,6 +8,8 @@ export interface DriveSyncLink {
   vaultFolder: string;
   driveFolderId: string;
   driveFolderPath: string;
+  /** Drive partagé qui contient le dossier ; absent pour Mon Drive et « Partagés avec moi ». */
+  driveId?: string;
   enabled: boolean;
   lastSyncAt?: number;
   /** "pause" = pas de jeton Drive en cache, attend un clic pour la popup Google. */
@@ -51,10 +53,35 @@ export function requestDriveSync(linkId?: string): void {
   window.dispatchEvent(new CustomEvent(DRIVE_SYNC_REQUEST_EVENT, { detail: { linkId } }));
 }
 
-export function addLink(vaultId: string, vaultFolder: string, folder: { id: string; path: string }): void {
-  const link: DriveSyncLink = { id: crypto.randomUUID(), vaultFolder, driveFolderId: folder.id, driveFolderPath: folder.path, enabled: true };
+const covers = (parent: string, path: string) => path === parent || path.startsWith(`${parent}/`);
+
+/** Raison de refuser une liaison : deux liaisons sur les mêmes notes les enverraient à deux endroits du Drive. */
+export function linkConflict(vaultId: string, vaultFolder: string, driveFolderId?: string): string | null {
+  for (const l of readLinks(vaultId)) {
+    if (l.vaultFolder === vaultFolder) return `« ${vaultFolder} » est déjà synchronisé avec ${l.driveFolderPath}.`;
+    if (covers(l.vaultFolder, vaultFolder) || covers(vaultFolder, l.vaultFolder)) {
+      return `« ${vaultFolder} » chevauche la liaison « ${l.vaultFolder} » → ${l.driveFolderPath}.`;
+    }
+    if (driveFolderId && l.driveFolderId === driveFolderId) return `Ce dossier Drive est déjà lié à « ${l.vaultFolder} ».`;
+  }
+  return null;
+}
+
+/** `null` si la liaison est créée, sinon la raison du refus. */
+export function addLink(vaultId: string, vaultFolder: string, folder: { id: string; path: string; driveId?: string }): string | null {
+  const conflict = linkConflict(vaultId, vaultFolder, folder.id);
+  if (conflict) return conflict;
+  const link: DriveSyncLink = {
+    id: crypto.randomUUID(),
+    vaultFolder,
+    driveFolderId: folder.id,
+    driveFolderPath: folder.path,
+    ...(folder.driveId ? { driveId: folder.driveId } : {}),
+    enabled: true,
+  };
   writeLinks(vaultId, [...readLinks(vaultId), link]);
   requestDriveSync(link.id);
+  return null;
 }
 
 /** Ouvre le choix du dossier Drive pour `vaultFolder` ; à appeler depuis un geste (la popup Google en dépend). */

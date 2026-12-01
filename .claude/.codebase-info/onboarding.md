@@ -1,6 +1,6 @@
 # Prise en main
 
-*Last Updated: 2026-10-26*
+*Last Updated: 2026-12-01*
 
 ## Démarrer
 
@@ -39,7 +39,7 @@ pnpm --filter @supernote/editor build
 
 **Tester l'éditeur sans coffre.** Le banc `/dev/writing-surface` fait tourner l'éditeur complet. La persistance expire mais l'édition fonctionne. Les pages Notes, elles, sont inutilisables sans coffre.
 
-**Ajouter une page.** Crée `apps/web/src/app/<route>/page.tsx`, enveloppe dans `<AppShell>`, déclare la route dans `router.tsx` en `lazy`, ajoute l'entrée dans `lib/navigation/catalog.ts`. Publie le chrome mobile avec `useMobileTitle`, `useMobileFab` (`false` masque le FAB, `null` laisse le « Nouveau » par défaut) et `useMobileHeaderActions` ; une vue empilée sans route propre (fil mail, éditeur de template) publie son retour avec `useMobileBack`, qui capte aussi le geste retour du téléphone par une entrée d'historique sentinelle. Une page qui publie seulement une cible de route (`/archive` → `/notes`) passe `{ systemBack: false }`, sinon le retour système boucle entre les deux routes. Le provider vit dans `RootLayout`, donc la page elle-même peut appeler ces hooks.
+**Ajouter une page.** Crée `apps/web/src/app/<route>/page.tsx`, enveloppe dans `<AppShell>`, déclare la route dans `router.tsx` en `lazy`, ajoute l'entrée dans `lib/navigation/catalog.ts`. Publie le chrome mobile avec `useMobileTitle`, `useMobileFab` (`false` masque le FAB, `null` laisse le « Nouveau » par défaut) et `useMobileHeaderActions` (la barre n'en affiche que la première, le reste part dans ⋮ ; l'ordre compte) ; une vue empilée sans route propre (fil mail, éditeur de template) publie son retour avec `useMobileBack`, qui capte aussi le geste retour du téléphone par une entrée d'historique sentinelle. Une page qui publie seulement une cible de route (`/archive` → `/notes`) passe `{ systemBack: false }`, sinon le retour système boucle entre les deux routes. Le provider vit dans `RootLayout`, donc la page elle-même peut appeler ces hooks.
 
 **Ajouter un composant.** Passe par `@supernote/ui`. `pnpm lint` refuse tout import `@heroui/react` hors de la liste blanche de neuf noms (voir [patterns.md](patterns.md), section « Design system »).
 

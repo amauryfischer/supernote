@@ -34,8 +34,9 @@ export function DriveSyncPicker() {
       onClose={() => setVaultFolder(null)}
       onPick={(folder) => {
         const vaultId = getLastVaultReady()?.vaultId;
-        if (vaultId) addLink(vaultId, vaultFolder, folder);
-        setVaultFolder(null);
+        const refused = vaultId ? addLink(vaultId, vaultFolder, folder) : null;
+        if (!refused) setVaultFolder(null);
+        return refused;
       }}
     />
   );

@@ -1744,7 +1744,7 @@ function FolderNode({
             };
           })
         : []),
-      ...(onNewDriveDoc && hasWorkerBackend()
+      ...(onNewDriveDoc && hasWorkerBackend() && !driveLink
         ? [
             {
               key: "drive-sync",

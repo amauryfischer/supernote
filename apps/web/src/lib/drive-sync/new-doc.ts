@@ -18,7 +18,7 @@ export async function createLinkedGoogleFile(
   const kind = NATIVE_KINDS[mimeType];
   if (!link || !kind) return null;
   const relDir = folder.slice(link.vaultFolder.length + 1);
-  const id = await createNative(clientId, name, mimeType, await folderIdFor(clientId, link.driveFolderId, relDir));
+  const id = await createNative(clientId, name, mimeType, await folderIdFor(clientId, link.driveFolderId, relDir, link.driveId));
   const pointer = await trpcVanillaClient.driveSync.putPointer.mutate({ filePath: `${folder}/${name}${kind.ext}`, content: pointerContent(id, mimeType) });
   await trpcVanillaClient.driveSync.stateUpsert.mutate({
     linkId: link.id,

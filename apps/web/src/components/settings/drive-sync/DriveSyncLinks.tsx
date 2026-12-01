@@ -12,6 +12,7 @@ import { useFolderPaths } from "@/components/notes/hooks";
 import {
   addLink,
   DRIVE_SYNC_LINKS_EVENT,
+  linkConflict,
   patchLink,
   readLinks,
   requestDriveSync,
@@ -104,10 +105,12 @@ export function DriveSyncLinks({ clientId }: { clientId: string }) {
       setBrowsing(true);
     });
 
-  const pick = (folder: { id: string; path: string }) => {
+  const pick = (folder: { id: string; path: string; driveId?: string }) => {
+    const refused = addLink(vaultId, vaultFolder, folder);
+    if (refused) return refused;
     setBrowsing(false);
-    addLink(vaultId, vaultFolder, folder);
     setVaultFolder("");
+    return null;
   };
 
   return (
@@ -123,7 +126,7 @@ export function DriveSyncLinks({ clientId }: { clientId: string }) {
         <Select
           aria-label="Dossier du coffre à synchroniser"
           placeholder="Dossier du coffre…"
-          options={folderPaths.map((p) => ({ key: p, label: p }))}
+          options={folderPaths.filter((p) => !linkConflict(vaultId, p)).map((p) => ({ key: p, label: p }))}
           selectedKey={vaultFolder || undefined}
           onSelectionChange={setVaultFolder}
           className="sm:w-72"

@@ -1,6 +1,6 @@
 # Communication
 
-*Last Updated: 2026-11-27*
+*Last Updated: 2026-12-01*
 
 Trois canaux : le thread principal parle au worker, le worker parle au thread principal, et l'application parle au serveur de synchronisation.
 
@@ -85,6 +85,8 @@ Même mécanique de jeton que Gmail via `googleRequest`, état de reconnexion su
 ## Synchro dossier ↔ Google Drive
 
 Un dossier du coffre lié à un dossier Drive (clic droit sur le dossier, ou Réglages → Google Drive), synchronisé dans les deux sens. Liaisons par appareil en `localStorage` (`supernote.driveSync.links`, clé par `vaultId`, `lib/drive-sync/links.ts`). Le réseau reste sur le thread principal : `lib/drive-sync/drive-api.ts` (tout via `googleRequest`, scope `drive` complet, famille de scopes `"drive"`), `engine.ts` (une passe : rapprochement par état, puis `id` de frontmatter, puis chemin + contenu ; conflit = note sœur « (conflit Drive …) » ; suppression = corbeille Drive), `DriveSyncRunner` (5 min, retour sur l'onglet, `ENTITY_CHANGE` sous un dossier lié). Comme l'agenda, rien sans jeton en cache : la liaison passe « en pause ». Côté worker, `drive-sync-routes.ts` lit le `.md` exact sur disque (hash SHA-256 stable, sinon écho) et écrit via `entities.*` pour que les hooks propagent au salon. Les Docs/Sheets/Slides du dossier lié sont reflétés en pointeurs `.gdoc`/`.gsheet`/`.gslides` (`driveSync.putPointer`, état `driveMd5 = "native"`), ouverts par `GDocViewer` ; « Nouveau Google Doc ici » passe par `lib/drive-sync/new-doc.ts`. Couvert par `tests/e2e/26-drive-sync.spec.ts` (Drive simulé).
+
+Drives partagés : `request` ajoute `supportsAllDrives=true` à tout appel `files` (sinon 404 sur ces fichiers), mais pas à `drives.list`. Une liaison dans un Drive partagé porte `driveId`, et le listage y passe en `corpora=drive&driveId=…`. Le navigateur `components/settings/drive-sync/DriveFolderBrowser.tsx` part d'une racine virtuelle « Drive » qui propose Mon Drive, « Partagés avec moi » (`sharedWithMe = true`) et les Drives partagés. Aucune racine n'est choisissable, il faut un sous-dossier. `linkConflict` refuse une liaison sur un dossier du coffre déjà couvert, parent ou enfant compris, ou sur un dossier Drive déjà lié. ⚠️ `syncLink` commence par `assertFolderAlive` : un dossier lié supprimé, à la corbeille ou plus partagé donnerait un listage vide, et le moteur supprimerait alors toutes les notes locales intactes.
 
 ## Partage par lien et co-édition
 
