@@ -1,10 +1,12 @@
 import type { DriveSyncLocalFile, DriveSyncPointer, DriveSyncStateRow } from "@supernote/ipc";
+import { getLastVaultReady } from "@/lib/trpc/browser-link";
 import { trpcVanillaClient } from "@/lib/trpc/client";
-import { linkConflict, type DriveSyncLink } from "./links";
+import { linkConflict, readLinks, type DriveSyncLink } from "./links";
 import {
   assertFolderAlive,
   downloadText,
   ensureFolderPath,
+  isTrashed,
   listFolderTree,
   moveRename,
   trash,
@@ -25,6 +27,9 @@ export interface DriveSyncReport {
 }
 
 const rpc = trpcVanillaClient.driveSync;
+
+/** Coffre ou dossier lié changé en cours de passe : rien d'anormal, le runner relance. */
+export class PassInterrupted extends Error {}
 
 const dirOf = (rel: string) => (rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "");
 const baseOf = (rel: string) => rel.slice(rel.lastIndexOf("/") + 1);
@@ -80,7 +85,7 @@ export async function syncLink(clientId: string, vaultId: string, link: DriveSyn
       const stateIds = new Set(state.map((s) => s.entityId));
       const refused =
         linkConflict(vaultId, moved, undefined, link.id) ??
-        ([...movedLocal, ...movedPointers].some((l) => !stateIds.has(l.entityId)) ? `« ${moved} » contient d'autres notes.` : null);
+        (movedLocal.some((l) => !stateIds.has(l.entityId)) ? `« ${moved} » contient d'autres notes.` : null);
       if (refused) throw new Error(`Les notes de « ${prefix} » sont passées dans « ${moved} ». ${refused} Rien n'a été supprimé ; reliez le bon dossier.`);
       prefix = moved;
       [local, pointers] = [movedLocal, movedPointers];
@@ -181,7 +186,17 @@ export async function syncLink(clientId: string, vaultId: string, link: DriveSyn
     return conflict(l, r, content);
   };
 
+  // Coffre changé ou dossier lié renommé pendant la passe : elle s'arrête, sinon elle écrirait dans le mauvais coffre
+  // ou ramènerait des notes sous l'ancien chemin.
+  const assertCurrent = () => {
+    const current = readLinks(vaultId).find((l) => l.id === link.id);
+    if (getLastVaultReady()?.vaultId !== vaultId || current?.vaultFolder !== link.vaultFolder) {
+      throw new PassInterrupted("Passe interrompue : coffre ou dossier lié changé entre-temps");
+    }
+  };
+
   const guarded = async (what: string, fn: () => Promise<unknown>) => {
+    assertCurrent();
     try {
       await fn();
     } catch (err) {
@@ -201,14 +216,15 @@ export async function syncLink(clientId: string, vaultId: string, link: DriveSyn
       const forget = () => rpc.stateRemove.mutate({ linkId: link.id, driveFileId: s.driveFileId });
       if (!l && !r) return forget();
       if (l) {
-        // Disparu de Drive : supprimer seulement une note restée telle quelle, sinon la renvoyer.
-        if (l.fileHash === s.localHash) {
+        // Disparu de Drive : supprimer seulement une note restée telle quelle ET dans la corbeille Drive, seul filet.
+        // Déplacée hors de portée ou plus partagée, elle ne se récupère nulle part : on la garde, et la passe suivante
+        // l'envoie, ou adopte par son id le fichier qu'un autre appareil aura renvoyé entre-temps.
+        if (l.fileHash === s.localHash && (await isTrashed(clientId, s.driveFileId))) {
           await rpc.deleteLocal.mutate({ entityId: l.entityId, expectedHash: l.fileHash });
           await forget();
           report.deleted++;
         } else {
           await forget();
-          await pushNew(l);
         }
       } else if (r) {
         if (elsewhere.has(s.entityId)) return;
@@ -241,6 +257,7 @@ export async function syncLink(clientId: string, vaultId: string, link: DriveSyn
     if (!claimedLocal.has(l.entityId)) await guarded(l.filePath, () => pushNew(l));
   }
 
+  assertCurrent();
   await syncNatives(clientId, link.id, prefix, pointers, natives, nativeState, elsewhere, report);
   return report;
 }

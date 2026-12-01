@@ -48,6 +48,7 @@ import {
   writeVaultFileBinary,
   deleteVaultFile,
   deleteVaultDirectory,
+  deleteEmptyVaultDirectory,
   hashContent,
   generateId,
 } from "./fsa-file-io";
@@ -462,10 +463,20 @@ export function buildRouter(
       };
       const content = serializeFrontmatter(frontmatter, (r["body"] as string) ?? "");
       try {
-        await writeVaultFile(vaultHandle, newFilePath.split("/"), content);
-        await deleteVaultFile(vaultHandle, oldFilePath.split("/"));
+        // Pièce jointe (PDF, image, pointeur .gdoc…) : le fichier fait foi et voyage tel quel ; le réécrire en markdown
+        // détruisait son contenu.
+        if (/\.(md|markdown)$/i.test(oldFilePath)) {
+          await writeVaultFile(vaultHandle, newFilePath.split("/"), content);
+          await moveExcalidrawSibling(vaultHandle, oldFilePath, newFilePath);
+        } else if (await fileExistsAt(oldFilePath)) {
+          await writeVaultFileBinary(vaultHandle, newFilePath.split("/"), await readVaultFileBinary(vaultHandle, oldFilePath.split("/")));
+        }
+        // Ligne reçue par la synchro sans fichier local : rien à retirer, la ligne suit quand même.
+        if (await fileExistsAt(oldFilePath)) await deleteVaultFile(vaultHandle, oldFilePath.split("/"));
       } catch (err) {
+        // La ligne garde l'ancien chemin, où le fichier est resté.
         console.warn("[folders.rename] file move failed", oldFilePath, "→", newFilePath, err);
+        continue;
       }
       const previous = await entitiesGet({ id: r["id"] as string }).catch(() => null);
       db.run(
@@ -479,7 +490,8 @@ export function buildRouter(
     // 2. Try to drop the now-empty old directory. Best-effort: if there are
     //    leftover non-vault files we just leave them.
     try {
-      await deleteVaultDirectory(vaultHandle, oldCleaned.split("/"));
+      // Seulement ce qui est vide : un fichier non déplacé (échec, fichier hors coffre) y survit.
+      await deleteEmptyVaultDirectory(vaultHandle, oldCleaned.split("/"));
     } catch (err) {
       console.warn("[folders.rename] old dir cleanup failed", oldCleaned, err);
     }
@@ -1230,11 +1242,19 @@ export function buildRouter(
           };
         }
       } else if (isMove) {
-        // Attachment rename: move the underlying attachment file itself.
-        // We don't go through writeVaultFile — that writes markdown.
-        console.info(
-          `[entitiesUpdate] attachment rename ${oldPath} → ${effectivePath} (binary move not implemented; SQL row updated, disk file left at old path)`,
-        );
+        // Pièce jointe déplacée : ses octets suivent. Laissée en place, le reindex l'adoptait sous un nouvel id et
+        // supprimait l'entité déplacée (la synchro Drive mettait alors le vrai Google Doc à la corbeille).
+        if (await fileExistsAt(oldPath)) {
+          if (await fileExistsAt(effectivePath)) throw new Error(`Destination occupée : ${effectivePath}`);
+          await writeVaultFileBinary(vaultHandle, effectivePath.split("/"), await readVaultFileBinary(vaultHandle, oldPath.split("/")));
+        }
+        cleanupSource = async () => {
+          try {
+            await deleteVaultFile(vaultHandle, oldPath.split("/"));
+          } catch {
+            // Déjà parti (déplacement concurrent).
+          }
+        };
       }
 
       // Une seule transaction : le DELETE entity_tag commité seul puis une levée

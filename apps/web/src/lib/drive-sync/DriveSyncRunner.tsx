@@ -7,10 +7,13 @@ import { DRIVE_FULL_SCOPE, GOOGLE_TOKEN_EVENT, hasValidToken } from "@/lib/googl
 import { hasWorkerBackend } from "@/lib/trpc/client";
 import { getLastVaultReady, isWorkerReady, onWorkerMessage } from "@/lib/trpc/browser-link";
 import { DRIVE_SYNC_DONE_EVENT, DRIVE_SYNC_REQUEST_EVENT, patchLink, readLinks, type DriveSyncDone } from "./links";
-import { syncLink } from "./engine";
+import { onlineSyncCaughtUp } from "@/lib/online-sync/OnlineSyncProvider";
+import { PassInterrupted, syncLink } from "./engine";
 
 const TICK_MS = 5 * 60_000;
 const CHANGE_DEBOUNCE_MS = 10_000;
+// Rejeu d'un gros retard au réveil compris.
+const CATCH_UP_TIMEOUT_MS = 60_000;
 
 /**
  * Passes de synchro des dossiers liés à Drive. Seulement avec un jeton Drive en
@@ -36,13 +39,23 @@ export function DriveSyncRunner() {
       }
       running = true;
       try {
-        for (const link of readLinks(vaultId)) {
-          if (!link.enabled || (onlyLinkId && link.id !== onlyLinkId)) continue;
-          const done = (error?: string) =>
-            window.dispatchEvent(new CustomEvent<DriveSyncDone>(DRIVE_SYNC_DONE_EVENT, { detail: { linkId: link.id, error } }));
+        const links = readLinks(vaultId).filter((l) => l.enabled && (!onlyLinkId || l.id === onlyLinkId));
+        const done = (linkId: string, error?: string) =>
+          window.dispatchEvent(new CustomEvent<DriveSyncDone>(DRIVE_SYNC_DONE_EVENT, { detail: { linkId, error } }));
+        // Un appareil en retard (téléphone qui se réveille) prendrait Drive pour plus récent que des modifications pas
+        // encore reçues : il les écraserait, ou supprimerait une note déplacée ailleurs.
+        const behind = links.length ? await onlineSyncCaughtUp(CATCH_UP_TIMEOUT_MS) : null;
+        if (behind) {
+          for (const link of links) {
+            patchLink(vaultId, link.id, { lastError: behind });
+            done(link.id, behind);
+          }
+          return;
+        }
+        for (const link of links) {
           if (!hasValidToken(clientId, DRIVE_FULL_SCOPE)) {
             patchLink(vaultId, link.id, { lastError: "pause" });
-            done("pause");
+            done(link.id, "pause");
             continue;
           }
           try {
@@ -55,12 +68,17 @@ export function DriveSyncRunner() {
             // Seulement si la passe a suivi le dossier : un renommage fait pendant la passe a déjà recâblé la liaison.
             const followed = report.vaultFolder !== link.vaultFolder ? { vaultFolder: report.vaultFolder } : {};
             patchLink(vaultId, link.id, { lastSyncAt: Date.now(), lastError, ...followed });
-            done(lastError);
+            done(link.id, lastError);
           } catch (err) {
+            // La relance rendra son verdict, et `done` avec.
+            if (err instanceof PassInterrupted) {
+              again = true;
+              continue;
+            }
             console.warn("[drive-sync]", link.vaultFolder, err);
             const message = err instanceof Error ? err.message : String(err);
             patchLink(vaultId, link.id, { lastError: message });
-            done(message);
+            done(link.id, message);
           }
         }
       } finally {

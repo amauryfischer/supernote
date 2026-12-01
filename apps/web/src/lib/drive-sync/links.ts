@@ -63,11 +63,10 @@ export function patchLink(vaultId: string, id: string, patch: Partial<DriveSyncL
 export function followFolderRename(oldPath: string, newPath: string): void {
   const vaultId = getLastVaultReady()?.vaultId;
   if (!vaultId) return;
-  for (const l of readLinks(vaultId)) {
-    if (covers(oldPath, l.vaultFolder)) {
-      patchLink(vaultId, l.id, { vaultFolder: newPath + l.vaultFolder.slice(oldPath.length) });
-    }
-  }
+  const moved = readLinks(vaultId).filter((l) => covers(oldPath, l.vaultFolder));
+  for (const l of moved) patchLink(vaultId, l.id, { vaultFolder: newPath + l.vaultFolder.slice(oldPath.length) });
+  // Une passe en cours s'interrompt en voyant le dossier changer : on la relance sur le nouveau.
+  if (moved.length) requestDriveSync();
 }
 
 export function requestDriveSync(linkId?: string): void {

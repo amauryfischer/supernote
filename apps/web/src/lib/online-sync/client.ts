@@ -19,7 +19,7 @@
  * tRPC client or React.
  */
 
-import type { EntityOp, StoredOp, SyncInfo, PushResponse, SyncStreamEvent } from "@supernote/sync";
+import type { EntityOp, StoredOp, SyncInfo, PullResponse, PushResponse, SyncStreamEvent } from "@supernote/sync";
 import { dedupeByOpId, rejectOwnOps, maxSeq } from "@supernote/sync";
 
 export type OnlineSyncStatus =
@@ -59,6 +59,8 @@ export interface OnlineSyncClientOptions {
 const PUSH_DEBOUNCE_MS = 800;
 const RECONNECT_BASE_MS = 2_000;
 const RECONNECT_MAX_MS = 30_000;
+// Deux pings serveur (25 s chacun) sans rien recevoir.
+const STALE_STREAM_MS = 50_000;
 
 export class OnlineSyncClient {
   private readonly opts: OnlineSyncClientOptions;
@@ -73,6 +75,8 @@ export class OnlineSyncClient {
   private pushTimer: ReturnType<typeof setTimeout> | null = null;
   private pushing: Promise<void> = Promise.resolve();
   private applying: Promise<void> = Promise.resolve();
+  /** Dernier événement du flux, pings compris : un flux muet au-delà de deux pings est mort. */
+  private lastEventAt = 0;
 
   constructor(opts: OnlineSyncClientOptions) {
     this.opts = opts;
@@ -154,6 +158,39 @@ export class OnlineSyncClient {
       this.opts.onEpochChange(info.epoch);
     }
     this.openStream();
+  }
+
+  /**
+   * `null` une fois appliqué tout ce que le serveur avait au moment de l'appel, sinon la raison. Un flux resté
+   * « ouvert » pendant la veille du téléphone ne prouve rien : on demande la tête au serveur.
+   */
+  async caughtUp(timeoutMs: number): Promise<string | null> {
+    const deadline = Date.now() + timeoutMs;
+    let head: number;
+    try {
+      // `since` au-delà de toute séquence : seule la tête revient, sans ops.
+      const params = new URLSearchParams({ vault: this.opts.vaultKey, since: String(Number.MAX_SAFE_INTEGER) });
+      const res = await fetch(`${this.base()}/api/sync/pull?${params.toString()}`, {
+        headers: this.headers(),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.status === 401) return "Salon de synchro verrouillé : mot de passe à saisir (Réglages › Synchronisation)";
+      if (!res.ok) return `Serveur de synchro en erreur (${res.status})`;
+      head = ((await res.json()) as PullResponse).headSeq;
+    } catch {
+      return "Serveur de synchro injoignable";
+    }
+    while (this.seq < head) {
+      if (this.stopped) return "Synchro en ligne arrêtée";
+      if (Date.now() > deadline) {
+        // Flux mort sans erreur (réseau changé pendant la veille) : on le rouvre depuis le curseur. Pas avant le
+        // premier envoi du coffre, que la réouverture relancerait.
+        if (this.seeded && Date.now() - this.lastEventAt > STALE_STREAM_MS) this.openStream();
+        return "Synchro en ligne en retard, nouvel essai à la prochaine passe";
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    return null;
   }
 
   stop(): void {
@@ -250,6 +287,7 @@ export class OnlineSyncClient {
     };
 
     es.onmessage = (ev) => {
+      this.lastEventAt = Date.now();
       // Serialise batch handling. The server replays the backlog in
       // back-to-back batches; handling them concurrently piles worker RPCs
       // and main-thread JSON work on top of each other right after first

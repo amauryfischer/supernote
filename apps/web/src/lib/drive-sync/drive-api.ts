@@ -1,4 +1,4 @@
-import { googleRequest } from "@/lib/google-api";
+import { GoogleApiError, googleRequest } from "@/lib/google-api";
 import { DRIVE_FULL_SCOPE } from "@/lib/google-drive";
 
 const API = "https://www.googleapis.com/drive/v3";
@@ -122,6 +122,18 @@ export async function listFolderTree(
 export async function assertFolderAlive(clientId: string, folderId: string): Promise<void> {
   const folder = await call<{ trashed?: boolean }>(clientId, `${API}/files/${folderId}?fields=id,trashed`);
   if (folder.trashed) throw new Error("Dossier Drive mis à la corbeille");
+}
+
+/** Vrai si le fichier est dans la corbeille Drive ; faux s'il a disparu ou n'est plus accessible. Lève sur toute autre erreur. */
+export async function isTrashed(clientId: string, fileId: string): Promise<boolean> {
+  try {
+    return !!(await call<{ trashed?: boolean }>(clientId, `${API}/files/${fileId}?fields=trashed`)).trashed;
+  } catch (err) {
+    // Réseau, quota ou jeton : on ne sait pas, et l'appelant doit garder son état plutôt que conclure.
+    const gone = err instanceof GoogleApiError && (err.status === 404 || (err.status === 403 && !/rateLimit|quota/i.test(err.message)));
+    if (gone) return false;
+    throw err;
+  }
 }
 
 export async function createFolder(clientId: string, name: string, parentId: string): Promise<string> {

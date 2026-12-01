@@ -56,6 +56,20 @@ export interface OnlineSyncState {
 
 const OnlineSyncContext = createContext<OnlineSyncState | null>(null);
 
+/** Client du coffre courant, pour ceux qui vivent hors du provider (synchro Drive). */
+let mainClient: OnlineSyncClient | null = null;
+
+/** `null` si le coffre est à jour de la synchro en ligne (ou n'en a pas), sinon la raison. */
+export async function onlineSyncCaughtUp(timeoutMs: number): Promise<string | null> {
+  const deadline = Date.now() + timeoutMs;
+  // Au démarrage, le client naît juste après VAULT_READY.
+  while (!mainClient && loadOnlineSyncConfig().enabled) {
+    if (Date.now() > deadline) return "Synchro en ligne pas démarrée";
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return mainClient ? mainClient.caughtUp(Math.max(1, deadline - Date.now())) : null;
+}
+
 export function OnlineSyncProvider({ children }: { children: React.ReactNode }) {
   const vault = useVault();
   const [config, setConfig] = useState<OnlineSyncConfig>(() => loadOnlineSyncConfig());
@@ -234,6 +248,7 @@ export function OnlineSyncProvider({ children }: { children: React.ReactNode }) 
       },
     });
     clientRef.current = client;
+    mainClient = client;
     void client.start();
 
     // Forward local entity mutations from the worker to the client.
@@ -275,6 +290,7 @@ export function OnlineSyncProvider({ children }: { children: React.ReactNode }) 
       window.removeEventListener("supernote:vault-unready", onUnready);
       client.stop();
       clientRef.current = null;
+      if (mainClient === client) mainClient = null;
     };
     // We intentionally re-init on the identity of these fields.
     // eslint-disable-next-line react-hooks/exhaustive-deps

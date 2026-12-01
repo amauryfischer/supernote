@@ -295,6 +295,28 @@ export async function deleteVaultDirectory(
   }
 }
 
+/** Supprime le dossier et ses sous-dossiers vides ; tout fichier restant le garde, lui et ses parents. Vrai si supprimé. */
+export async function deleteEmptyVaultDirectory(
+  vaultHandle: FileSystemDirectoryHandle,
+  pathSegments: string[],
+): Promise<boolean> {
+  let dir: FileSystemDirectoryHandle = vaultHandle;
+  try {
+    for (const seg of pathSegments) dir = await dir.getDirectoryHandle(seg);
+  } catch {
+    return true;
+  }
+  // Listé d'abord : supprimer pendant l'itération d'un dossier FSA n'est pas défini.
+  const children: Array<[string, FileSystemHandle]> = [];
+  for await (const entry of dir as unknown as AsyncIterable<[string, FileSystemHandle]>) children.push(entry);
+  let empty = true;
+  for (const [name, handle] of children) {
+    if (handle.kind === "file" || !(await deleteEmptyVaultDirectory(vaultHandle, [...pathSegments, name]))) empty = false;
+  }
+  if (empty) await deleteVaultDirectory(vaultHandle, pathSegments);
+  return empty;
+}
+
 export interface MarkdownFile {
   name: string;
   /** Path relative to vault root, using "/" separator */
