@@ -370,16 +370,19 @@ function Notice({ text, detail, onExit, lit = false }: { text: string; detail?: 
 /** Mode actif : la page fournit les mails déjà classés et l'archivage (« Fait ») ; les tâches se cochent ici. */
 export function ActiveTunnel({
   mails,
+  mailsOnly,
   onMailDone,
   ...rest
 }: {
   mails: readonly TunnelEntry[] | null;
+  /** Dépilage : la pile seule, sans les tâches du jour. */
+  mailsOnly?: boolean;
   onMailDone: (threadId: string) => Promise<void>;
   renderThread: TunnelProps["renderThread"];
   onCurrent: TunnelProps["onCurrent"];
   onExit: () => void;
 }) {
-  const queue = useTunnelQueue(useActiveTunnelSource(mails));
+  const queue = useTunnelQueue(useActiveTunnelSource(mails, mailsOnly));
   const utils = trpc.useUtils();
   const onDone = useCallback(
     async (e: TunnelEntry) => {

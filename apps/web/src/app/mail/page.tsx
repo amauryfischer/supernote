@@ -47,8 +47,10 @@ import { SUBJECT_PREFIX, rememberSubjectTally, strayReplies as strayRepliesOf, s
 import { TourDeTable } from "@/components/mail/TourDeTable";
 import { useSubjectThreads } from "@/components/mail/useSubjectThreads";
 import { useTourTallies } from "@/components/mail/useTourTallies";
-import { AGENDA_HORIZON_MS, meetingAgendas, meetingWhen, topicsWithPeople, type PersonTopics } from "@/lib/mail-agenda";
-import { MeetingAgendaStrip } from "@/components/mail/MeetingAgendaStrip";
+import { topicsWithPeople, type PersonTopics } from "@/lib/mail-agenda";
+import { buildPiles, detectPiles, inPileAndRead, PILE_HORIZON_MS, type Pile } from "@/lib/mail-piles";
+import { Etabli, PilesNow } from "@/components/mail/Piles";
+import { usePileTotals } from "@/components/mail/usePileTotals";
 import { PersonTopicsBanner } from "@/components/mail/PersonTopicsBanner";
 import { AttachmentGallery, type GalleryScope } from "@/components/mail/AttachmentGallery";
 import { useAgendaData } from "@/components/agenda/useAgendaData";
@@ -344,6 +346,7 @@ export default function MailPage() {
   // Refs lues par les reconstructions d'overlay (callbacks stables).
   const mailTabRef = useRef(mailTab);
   const groupsRef = useRef(groups);
+  const pileIdsRef = useRef<ReadonlySet<string>>(new Set());
   useEffect(() => {
     mailTabRef.current = mailTab;
   }, [mailTab]);
@@ -548,12 +551,14 @@ export default function MailPage() {
   // Items visibles pour l'onglet ACTIF (lit des refs → callback stable).
   const computeVisible = useCallback((items: ThreadListItem[]): ThreadListItem[] => {
     // Onglet « En attente » : aucune ligne d'inbox derrière, sinon j/k/e agiraient sur des fils invisibles.
-    if (mailTabRef.current === "waiting") return [];
+    if (mailTabRef.current === "waiting" || mailTabRef.current === "etabli") return [];
     const groupId = groupIdFromTab(mailTabRef.current);
     if (groupId !== null) {
       return filterGroupItems(items, groupsRef.current.find((g) => g.id === groupId));
     }
-    return filterInboxItems(items, groupsRef.current);
+    // « À trier » : un fil rangé dans une pile attend son moment dans l'Établi, sauf s'il reçoit du nouveau.
+    const piles = pileIdsRef.current;
+    return filterInboxItems(items, groupsRef.current).filter((it) => !inPileAndRead(it, piles));
   }, []);
 
   const resetSelection = useCallback(() => {
@@ -614,6 +619,21 @@ export default function MailPage() {
 
   const todoLabelIds = useMemo(() => resolveTodoLabelIds(labelNames), [labelNames]);
   const cendresLabelId = useMemo(() => resolveCendresLabelId(labelNames), [labelNames]);
+  const inboxLabelIds = useMemo(
+    () => [...new Set(cumItems.flatMap((it) => it.labelIds.filter((id) => labelNames.has(id))))],
+    [cumItems, labelNames],
+  );
+  const labelTotals = usePileTotals(clientId, accountId, inboxLabelIds);
+  const pileIds = useMemo(
+    () => detectPiles(cumItems, labelNames, labelTotals, [cendresLabelId]),
+    [cumItems, labelNames, labelTotals, cendresLabelId],
+  );
+  // Clé de contenu : la liste ne se reconstruit que si l'ensemble des piles change vraiment.
+  const pileKey = [...pileIds].sort().join(",");
+  useEffect(() => {
+    pileIdsRef.current = pileIds;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pileKey]);
   const coolingMarks = useCoolingMarks();
   // ⚠️ Le résultat ne doit pas recomposer les sections : une demande détectée en fond marque sa
   // ligne tout de suite, mais ne rejoint « On attend » qu'au prochain changement de la liste,
@@ -639,28 +659,47 @@ export default function MailPage() {
     () => flattenSections(mailSections, collapsedSections),
     [mailSections, collapsedSections],
   );
-  // Le Tunnel prend les fils dans l'ordre de priorité de la boîte : Todo, Étoilés, À toi.
   const [listSeen, setListSeen] = useState(false);
   useEffect(() => {
     if (listLoading) setListSeen(true);
   }, [listLoading]);
+  const tunnelPile = isTunnel ? searchParams.get("pile") : null;
   const tunnelMails = useMemo<TunnelEntry[] | null>(() => {
     if (!isTunnel || tunnelMode !== "active") return null;
-    if (connected && rows.length === 0 && !listError && (!listSeen || listLoading)) return null;
-    const byId = new Map(mailSections.map((sec) => [sec.id, sec.rows]));
+    if (connected && cumItems.length === 0 && !listError && (!listSeen || listLoading)) return null;
+    const toEntry = (it: ThreadListItem): TunnelEntry => ({
+      kind: "mail",
+      threadId: it.id,
+      subject: it.subject || "(sans objet)",
+      from: it.from.name || it.from.email,
+    });
+    // Dépiler : la pile seule, du plus ancien au plus récent.
+    if (tunnelPile) {
+      return cumItems.filter((it) => it.labelIds.includes(tunnelPile)).sort((a, b) => a.date.localeCompare(b.date)).map(toEntry);
+    }
+    // Sinon toute la boîte, piles comprises, dans l'ordre de priorité : Todo, Étoilés, À toi.
+    const sections = buildMailSections(
+      buildMailOverlay(filterInboxItems(cumItems, groups), labelNames, selfAddresses),
+      Date.now(),
+      todoLabelIdSet(todoLabelIds),
+      (it) => awaitsMyReply(it, selfAddresses),
+      (it) => Boolean(subjectTally(it.id)) || it.labelIds.some((id) => Boolean(subjectTally(id))),
+      cendresLabelId,
+    );
+    const byId = new Map(sections.map((sec) => [sec.id, sec.rows]));
     return (["todo", "starred", "awaiting"] as const)
       .flatMap((id) => byId.get(id) ?? [])
       .flatMap((r) => (r.kind === "single" ? [r.item] : r.items))
-      .map((it) => ({ kind: "mail", threadId: it.id, subject: it.subject || "(sans objet)", from: it.from.name || it.from.email }));
-  }, [isTunnel, tunnelMode, connected, rows.length, listError, listSeen, listLoading, mailSections]);
-  // Rangé (Todo, étoilé, cendres) ou en attente des autres : ça ne refroidit pas.
+      .map(toEntry);
+  }, [isTunnel, tunnelMode, tunnelPile, connected, listError, listSeen, listLoading, cumItems, groups, labelNames, selfAddresses, todoLabelIds, cendresLabelId]);
+  // Rangé (Todo, étoilé, cendres, pile) ou en attente des autres : ça ne refroidit pas.
   const coolStagesRef = useRef<ReadonlyMap<string, MailCool>>(new Map());
   const coolStages = useMemo(() => {
     const now = Date.now();
     const todoIds = todoLabelIdSet(todoLabelIds);
     const next = new Map<string, MailCool>();
     for (const it of cumItems) {
-      if (it.labelIds.some((id) => id === "STARRED" || id === cendresLabelId || todoIds.has(id)) || subjectTally(it.id)) continue;
+      if (it.labelIds.some((id) => id === "STARRED" || id === cendresLabelId || todoIds.has(id) || pileIds.has(id)) || subjectTally(it.id)) continue;
       const touched = touchedAtOf(Date.parse(it.date), "mail", it.id, coolingMarks);
       const stage = coolStage(touched, now);
       if (stage !== "hot") next.set(it.id, { stage, days: coldForDays(touched, now) });
@@ -673,7 +712,7 @@ export default function MailPage() {
     if (!same) coolStagesRef.current = next;
     return coolStagesRef.current;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cumItems, todoLabelIds, cendresLabelId, coolingMarks, today]);
+  }, [cumItems, todoLabelIds, cendresLabelId, coolingMarks, today, pileKey]);
   const threadPosition = useMemo(() => {
     if (!selectedThreadId) return null;
     const singles = displayRows.flatMap((r) => (r.kind === "single" ? [r.item.id] : []));
@@ -731,7 +770,7 @@ export default function MailPage() {
       buildMailOverlay(computeVisible(cumItems), labelNames, selfAddresses, flatLabelIds()),
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mailTab, groups, cumItems, labelNames, selfAddresses, computeVisible, flatLabelIds]);
+  }, [mailTab, groups, cumItems, labelNames, selfAddresses, computeVisible, flatLabelIds, pileKey]);
 
   // Resynchro pendant la session : la liste suit Gmail sans rechargement. Jamais
   // sous une recherche, une sélection multiple ou un chargement, et jamais sans
@@ -984,13 +1023,15 @@ export default function MailPage() {
   const agendaNow = useMemo(() => Date.now(), [cumItems]); // eslint-disable-line react-hooks/exhaustive-deps
   const agendaRange = useMemo(() => {
     const from = new Date(agendaNow).setHours(0, 0, 0, 0);
-    return { from, to: from + AGENDA_HORIZON_MS + 86_400_000 };
+    return { from, to: from + PILE_HORIZON_MS + 86_400_000 };
   }, [Math.floor(agendaNow / 86_400_000)]); // eslint-disable-line react-hooks/exhaustive-deps
   const agendaEvents = useAgendaData(agendaRange, { checklists: false }).events;
-  const agendas = useMemo(
-    () => meetingAgendas(agendaEvents, cumItems, labelNames, agendaNow),
-    [agendaEvents, cumItems, labelNames, agendaNow],
+  const piles = useMemo(
+    () => buildPiles(cumItems, labelNames, pileIds, agendaEvents, agendaNow, selfAddresses),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [cumItems, labelNames, pileKey, agendaEvents, agendaNow, selfAddresses],
   );
+  const depilePile = useCallback((p: Pile) => navigate(`/tunnel?pile=${encodeURIComponent(p.labelId)}`), [navigate]);
   const personTopics = useMemo(() => {
     if (!thread) return [];
     const self = new Set(selfAddresses.map((a) => a.toLowerCase()));
@@ -1015,19 +1056,21 @@ export default function MailPage() {
     },
     [openThread],
   );
-  const openTopics = useCallback(
-    (t: PersonTopics) =>
+  const openLabelGroup = useCallback(
+    (labelId: string, title: string, items: ThreadListItem[]) =>
       onPick({
         kind: "group",
         groupType: "label",
-        key: `label:${t.labelId}`,
-        title: t.labelName,
-        count: t.items.length,
-        items: t.items,
-        date: t.items.at(-1)?.date ?? "",
+        key: `label:${labelId}`,
+        title,
+        count: items.length,
+        items,
+        date: items.at(-1)?.date ?? "",
       }),
     [onPick],
   );
+  const openTopics = useCallback((t: PersonTopics) => openLabelGroup(t.labelId, t.labelName, t.items), [openLabelGroup]);
+  const openPile = useCallback((p: Pile) => openLabelGroup(p.labelId, p.name, p.items), [openLabelGroup]);
 
   // Retire un fil (par id) de la liste + désélectionne s'il était ouvert.
   const dropThreadFromList = useCallback(
@@ -1342,6 +1385,8 @@ export default function MailPage() {
       toast,
     ],
   );
+  // Lot complet : tout sort de la boîte d'un coup, le label reste dans Gmail ; la pastille Annuler couvre l'erreur.
+  const releasePile = useCallback((p: Pile) => void runBulkAction("archive", p.items.map((it) => it.id)), [runBulkAction]);
 
   const triageGroup = useCallback(
     (group: GroupRow, kind: "archive" | "delete") => {
@@ -1406,26 +1451,6 @@ export default function MailPage() {
     [labelNames, selfAddresses, computeVisible, flatLabelIds, setRows, setCumItems],
   );
 
-  // Ordre du jour traité : le label part, les fils restent dans la boîte. `on` remet le label (Annuler).
-  const setThreadsLabel = useCallback(
-    (ids: string[], labelId: string, on: boolean) => {
-      if (!clientId) return;
-      for (const id of ids) {
-        const it = cumItems.find((c) => c.id === id);
-        if (!it || it.labelIds.includes(labelId) === on) continue;
-        const before = it.labelIds;
-        syncThreadLabels(id, on ? [...before, labelId] : before.filter((l) => l !== labelId));
-        const change = on ? { addLabelIds: [labelId] } : { removeLabelIds: [labelId] };
-        void commitMutation({ threadId: id, kind: "modifyLabels", ...change }, () =>
-          modifyThreadLabels(clientId, id, change),
-        ).catch((err) => {
-          console.error(err);
-          syncThreadLabels(id, before);
-        });
-      }
-    },
-    [clientId, cumItems, syncThreadLabels, commitMutation],
-  );
 
   const handleApplyLabel = useCallback(
     (threadId: string, labelId: string) => {
@@ -2501,10 +2526,12 @@ export default function MailPage() {
   const unreadOf = (items: readonly { labelIds: string[] }[]) =>
     items.filter((it) => it.labelIds.includes("UNREAD")).length;
   const waitingOf = (items: readonly ThreadListItem[]) => items.filter((it) => awaitsMyReply(it, selfAddresses)).length;
-  const inboxItems = filterInboxItems(cumItems, groups);
+  const inboxItems = filterInboxItems(cumItems, groups).filter((it) => !inPileAndRead(it, pileIds));
+  const pileItems = cumItems.filter((it) => it.labelIds.some((id) => pileIds.has(id)));
   const todoItems = todoCards.map((c) => c.item);
   const tabs: { id: string; label: string; count?: number; unread: number; waiting: number }[] = [
-    { id: "inbox", label: "Inbox", count: inboxItems.length || undefined, unread: unreadOf(inboxItems), waiting: waitingOf(inboxItems) },
+    { id: "inbox", label: "À trier", count: inboxItems.length || undefined, unread: unreadOf(inboxItems), waiting: waitingOf(inboxItems) },
+    { id: "etabli", label: "Établi", count: piles.length || undefined, unread: unreadOf(pileItems), waiting: 0 },
     {
       id: "todo",
       label: "Todo",
@@ -2768,8 +2795,13 @@ export default function MailPage() {
     <div className="flex flex-col items-center justify-center gap-2 px-6 py-14 text-center">
       <Confetti size={34} weight="duotone" style={{ color: "var(--accent)" }} aria-hidden />
       <p className="text-base font-semibold" style={{ color: "var(--text-primary)" }}>
-        Boîte vide — tu es à jour.
+        Rien à trier.
       </p>
+      {piles.length > 0 && (
+        <Button variant="ghost" size="sm" onPress={() => setMailTab("etabli")}>
+          {piles.length} pile{piles.length > 1 ? "s" : ""} t&apos;attendent sur l&apos;établi
+        </Button>
+      )}
       {dayStats.triaged > 0 && (
         <p className="text-sm" style={{ color: "var(--text-muted)" }}>
           {dayStats.triaged} email{dayStats.triaged > 1 ? "s" : ""} traité
@@ -2795,6 +2827,13 @@ export default function MailPage() {
             summaries={listSummaries.summaries}
             onOpen={handleTodoOpen}
           />
+        </div>
+      </div>
+    ) : mailTab === "etabli" ? (
+      <div className="flex h-full flex-col overflow-hidden" style={{ borderRight: "1px solid var(--border-subtle)" }}>
+        {isMobile && tabStrip}
+        <div className="flex-1 overflow-y-auto">
+          <Etabli piles={piles} now={agendaNow} onOpen={openPile} onDepile={depilePile} onRelease={releasePile} />
         </div>
       </div>
     ) : mailTab === "waiting" ? (
@@ -2832,23 +2871,7 @@ export default function MailPage() {
         {isMobile ? mobileSearchOpen && searchBox : !searchSlot && searchBox}
         {!activeGroup && bulkBar}
         {mailTab === "inbox" && query === DEFAULT_MAIL_QUERY && (
-          <MeetingAgendaStrip
-            agendas={agendas}
-            now={agendaNow}
-            annotations={annotations}
-            onSetLabel={clientId ? setThreadsLabel : undefined}
-            onOpen={(a) =>
-              onPick({
-                kind: "group",
-                groupType: "label",
-                key: `label:${a.labelId}`,
-                title: `${a.event.summary} · ${meetingWhen(a.event.startAt, agendaNow)}`,
-                count: a.items.length,
-                items: a.items,
-                date: a.items.at(-1)?.date ?? "",
-              })
-            }
-          />
+          <PilesNow piles={piles} now={agendaNow} onOpen={openPile} onDepile={depilePile} />
         )}
         {/* `relative` = bloc englobant : sans ça, un descendant `position:absolute`
             (ex. span interne de la Checkbox HeroUI) prend `html` comme référent,
@@ -3454,6 +3477,7 @@ export default function MailPage() {
         ) : (
           <ActiveTunnel
             mails={tunnelMails}
+            mailsOnly={tunnelPile !== null}
             onMailDone={async (id) => triageThread(id, "archive")}
             renderThread={renderTunnelThread}
             onCurrent={onTunnelCurrent}

@@ -117,6 +117,12 @@ export async function getInboxCounts(
   };
 }
 
+/** Nombre total de fils d'un label (boîte comprise). */
+export async function getLabelThreadTotal(clientId: string, labelId: string): Promise<number> {
+  const json = await gmailFetch<{ threadsTotal?: number }>(clientId, `/labels/${encodeURIComponent(labelId)}`);
+  return json.threadsTotal !== undefined && Number.isFinite(json.threadsTotal) ? Math.max(0, json.threadsTotal) : 0;
+}
+
 // ─── Types & parseurs purs (P1) ───────────────────────────────────────────────
 
 export interface EmailAddress {

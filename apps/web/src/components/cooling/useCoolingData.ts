@@ -10,6 +10,8 @@ import { mirrorAvailable, mirrorListLabels, mirrorListThreads } from "@/lib/mail
 import { resolveTodoLabelIds, todoLabelIdSet } from "@/lib/mail-eisenhower";
 import { resolveCendresLabelId } from "@/lib/mail-cendres";
 import { subjectTally } from "@/lib/mail-tour";
+import { detectPiles } from "@/lib/mail-piles";
+import { cachedLabelTotals } from "@/components/mail/usePileTotals";
 import type { ThreadListItem } from "@/lib/gmail";
 import type { CalEventRow } from "@supernote/ipc";
 import { useCoolingMarks } from "./useCoolingMarks";
@@ -28,6 +30,7 @@ export interface CoolingData {
 export interface Sources {
   threads: ThreadListItem[];
   labels: Array<readonly [string, string]>;
+  labelTotals: ReadonlyMap<string, number>;
   todos: Array<{ id: string; text: string; updatedAt: string; dueDate: string | null }>;
   notes: Array<{ id: string; title: string; excerpt: string; updatedAt: string }>;
 }
@@ -65,7 +68,7 @@ export async function loadSources(accountId: string): Promise<Sources> {
     const excerpt = (e.body ?? "").replace(/[#>*_`\[\]-]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 160);
     return [{ id: n.id, title: n.title, excerpt, updatedAt: n.updatedAt }];
   });
-  return { threads, labels: labels.map((l) => [l.id, l.name] as const), todos, notes };
+  return { threads, labels: labels.map((l) => [l.id, l.name] as const), labelTotals: cachedLabelTotals(accountId), todos, notes };
 }
 
 /** Ce qui est froid, rangés exclus ; `week` ne garde que ce qui a refroidi depuis le dernier feu de camp. */
@@ -80,6 +83,8 @@ export function computeCoolItems(
   const todayIso = new Date(now).toISOString().slice(0, 10);
   const todoIds = todoLabelIdSet(resolveTodoLabelIds(sources.labels));
   const cendresId = resolveCendresLabelId(sources.labels);
+  // Rangé dans une pile = mis de côté exprès : seul le sas refroidit.
+  const pileIds = detectPiles(sources.threads, new Map(sources.labels), sources.labelTotals, [cendresId]);
   const out: CoolItem[] = [];
   const keep = (item: CoolItem) => {
     if (coolStage(item.touchedAt, now) !== "cold") return;
@@ -87,8 +92,8 @@ export function computeCoolItems(
     out.push(item);
   };
   for (const t of sources.threads) {
-    // Rangé (Todo, étoilé, cendres) ou en attente des autres : ça ne refroidit pas.
-    if (t.labelIds.some((id) => id === "STARRED" || id === cendresId || todoIds.has(id)) || subjectTally(t.id)) continue;
+    // Rangé (Todo, étoilé, cendres, pile) ou en attente des autres : ça ne refroidit pas.
+    if (t.labelIds.some((id) => id === "STARRED" || id === cendresId || todoIds.has(id) || pileIds.has(id)) || subjectTally(t.id)) continue;
     keep({
       kind: "mail",
       id: t.id,
