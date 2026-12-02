@@ -448,7 +448,7 @@ export function getSupernoteSlashMenuItems(
     title: "Artefact HTML",
     subtext: "Colle une page HTML (artefact Claude) et rends-la dans la note",
     group: "Media",
-    aliases: ["html", "artefact", "artifact", "iframe", "page", "web", "claude"],
+    aliases: ["html", "artefact", "artifact", "iframe", "web", "claude"],
     icon: <span aria-hidden="true">{"<>"}</span>,
     onItemClick() {
       const inserted = editor.insertBlocks(
