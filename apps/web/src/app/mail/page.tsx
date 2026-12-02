@@ -23,6 +23,7 @@ import {
   Tag,
   CalendarBlank,
   Spiral,
+  Fire,
   CaretDown,
   AddressBook,
   ListChecks,
@@ -57,6 +58,7 @@ import { useCoolingMarks } from "@/components/cooling/useCoolingMarks";
 import { coldForDays, coolStage, markRef, touchedAtOf } from "@/lib/cooling";
 import { setCoolingMarks } from "@/lib/cooling-marks";
 import { cendresOps, resolveCendresLabelId } from "@/lib/mail-cendres";
+import { useColdCount } from "@/components/cooling/useColdCount";
 import { MailGroupList } from "@/components/mail/MailGroupList";
 import { useAwaitingOthers } from "@/components/mail/useAwaitingOthers";
 import { ThreadDossier, threadCorrespondent, useThreadContact } from "@/components/mail/ThreadDossier";
@@ -247,6 +249,8 @@ export default function MailPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const isMobile = useIsMobile();
   const isTunnel = useLocation().pathname === "/tunnel";
+  const coldCount = useColdCount();
+  const coldLabel = coldCount > 0 ? `Feu de camp · ${coldCount} froid${coldCount > 1 ? "s" : ""}` : "Feu de camp";
   const tunnelMode = searchParams.get("mode") === "campfire" ? "campfire" : "active";
   const tunnelScope = searchParams.get("scope") === "all" ? "all" : "week";
   const [todayOpen, setTodayOpen] = useState(() => {
@@ -524,6 +528,7 @@ export default function MailPage() {
             onPress: () => setTodaySheet(true),
           },
           { id: "mail-tunnel", icon: Spiral, label: "Tunnel", onPress: () => navigate("/tunnel") },
+          { id: "mail-campfire", icon: Fire, label: coldLabel, onPress: () => navigate("/feu-de-camp") },
           ...(settings.gmail.listSummary && aiConfigured
             ? [
                 {
@@ -2592,6 +2597,19 @@ export default function MailPage() {
         <Tooltip content="Tunnel : un élément à la fois">
           <Button size="icon" variant="ghost" onPress={() => navigate("/tunnel")} aria-label="Tunnel" className="shrink-0">
             <Spiral size={16} />
+          </Button>
+        </Tooltip>
+      )}
+      {!isMobile && (
+        <Tooltip content={coldLabel}>
+          {/* Compte en ligne, pas en pastille : la barre rogne ce qui dépasse en haut. */}
+          <Button size="sm" variant="ghost" onPress={() => navigate("/feu-de-camp")} aria-label={coldLabel} className="h-8 shrink-0 gap-1 px-2">
+            <Fire size={16} style={{ width: 16, height: 16 }} />
+            {coldCount > 0 && (
+              <span aria-hidden className="font-mono text-[12px] font-semibold tabular-nums" style={{ color: "var(--sn-ember-ink)" }}>
+                {coldCount > 99 ? "99+" : coldCount}
+              </span>
+            )}
           </Button>
         </Tooltip>
       )}
