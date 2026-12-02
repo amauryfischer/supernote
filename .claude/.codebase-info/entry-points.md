@@ -42,7 +42,7 @@ La boîte mail est l'accueil : `/` et le repli `*` redirigent vers `/mail` par u
 
 `/agenda` (`app/agenda/page.tsx`) : vues jour, semaine, mois, liste, sur le miroir Google Agenda ; `?new=1` ouvre l'éditeur (commande de palette « Nouvel événement »). Le panneau « Aujourd'hui » de `/mail` (`components/agenda/TodayPanel.tsx`) n'y charge pas les checklists des notes, pour ne pas lire toutes les notes sur l'accueil.
 
-`/tunnel` n'a pas de page propre : `app/mail/page.tsx` le rend quand `pathname === "/tunnel"` (plein écran `components/tunnel/Tunnel.tsx`, porté sur `body` en z-50 ; `?mode=campfire&scope=week|all` = passage un par un du feu de camp ; `?pile=<labelId>` = dépiler une pile de l'Établi). `/feu-de-camp` (`app/feu-de-camp/page.tsx`) : liste hebdomadaire de ce qui a refroidi (mails, tâches, notes Inbox), « Laisser mourir » en Cendres ; push du lundi 9 h via la clé `campfire:lundi` du planning push.
+`/tunnel` n'a pas de page propre : `app/mail/page.tsx` le rend quand `pathname === "/tunnel"` (plein écran `components/tunnel/Tunnel.tsx`, porté sur `body` en z-50 ; `?mode=campfire&scope=week|all` = passage un par un du feu de camp). `/feu-de-camp` (`app/feu-de-camp/page.tsx`) : liste hebdomadaire de ce qui a refroidi (mails, tâches, notes Inbox), « Laisser mourir » en Cendres ; push du lundi 9 h via la clé `campfire:lundi` du planning push.
 
 ## Les portes de navigation ne protègent rien
 

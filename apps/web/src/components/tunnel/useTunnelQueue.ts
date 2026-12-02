@@ -34,7 +34,7 @@ export const entryKey = (e: TunnelEntry) => (e.kind === "mail" ? `mail:${e.threa
 const localDay = (d = new Date()) => d.toLocaleDateString("sv-SE");
 
 /** Mode actif : mails dans l'ordre de /mail (Todo > Étoilés > À toi), puis tâches en retard, puis du jour. */
-export function useActiveTunnelSource(mails: readonly TunnelEntry[] | null, mailsOnly = false): TunnelSource {
+export function useActiveTunnelSource(mails: readonly TunnelEntry[] | null): TunnelSource {
   const [todos, setTodos] = useState<TunnelEntry[] | null>(null);
   const ready = useWorkerReady();
   useEffect(() => {
@@ -66,11 +66,8 @@ export function useActiveTunnelSource(mails: readonly TunnelEntry[] | null, mail
     };
   }, [ready]);
   return useMemo(
-    () =>
-      mails && (todos || mailsOnly)
-        ? { status: "ready", entries: mailsOnly ? [...mails] : [...mails, ...(todos ?? [])] }
-        : { status: "loading", entries: [] },
-    [mails, todos, mailsOnly],
+    () => (mails && todos ? { status: "ready", entries: [...mails, ...todos] } : { status: "loading", entries: [] }),
+    [mails, todos],
   );
 }
 

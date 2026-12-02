@@ -141,10 +141,6 @@ Côté Ollama, tout `createOllamaClient` doit recevoir `defaultModel` (`settings
 
 Une relecture lourde (tout le miroir paginé par 500, 10 000 notes avec corps) met en file chaque requête suivante : ouvrir un fil sur /mail attend derrière. Un compteur de navigation (`components/cooling/useColdCount.ts`) se relit donc au plus tous les quarts d'heure, au retour sur l'onglet, ou après une rafale de marques calmée, jamais à chaque événement.
 
-## /mail : « À trier » et piles
-
-Un label utilisateur est une **pile** (`lib/mail-piles.ts`, `detectPiles`) si au moins 10 % de ses fils sont dans INBOX : les filtres Gmail (contact@…, Factures) en ont ≈ 2 %. Le total vient de `labels.get`, mis en cache 24 h par compte (`components/mail/usePileTotals.ts`) ; **total inconnu = pas une pile**, le fil reste à trier. L'onglet `inbox` (libellé « À trier ») exclut les fils de pile déjà lus (`inPileAndRead`, via `pileIdsRef` dans `computeVisible`) : une réponse non lue y revient jusqu'à sa lecture ; les labels `Sujet/…` ne sont jamais des piles ; l'onglet `etabli` et la bande « Maintenant » (`components/mail/Piles.tsx`) les montrent avec leur réveil, calculé depuis l'agenda par `eventFit` (`lib/mail-agenda.ts`). Le Tunnel actif garde toute la boîte, piles comprises ; `/tunnel?pile=<labelId>` dépile une seule pile. Le froid ignore les fils rangés en pile.
-
 ## ⚠️ Transactions SQL du worker : synchrones
 
 `runInTransaction` (`vault-worker/sql.ts`) fait BEGIN IMMEDIATE, puis COMMIT ou ROLLBACK, **sans await**. Le worker ne sérialise pas les RPC : un `await` dans la transaction laisse une autre requête écrire au milieu. Tout ce qui est appelé dedans doit être synchrone, `applyEntityTags` compris (`entity-helpers.ts`), et les transactions ne s'imbriquent pas. `entities.create/update/delete` et chaque op de `syncApplyOps` y passent. Les I/O (`.md` écrit avant le SQL, récursion des relations inverses) restent hors transaction. `18-entity-atomicity.spec.ts` vérifie le rollback.

@@ -72,7 +72,7 @@ export function rowHasStar(row: OverlayRow): boolean {
  * ou non dans `selfEmails` (les alias sont par appareil) : ses items retombent
  * sur leur vrai expéditeur / en lignes seules.
  */
-export const EMAIL_LIKE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const EMAIL_LIKE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 
 export function buildMailOverlay(
