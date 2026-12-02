@@ -38,6 +38,10 @@ import { renderGoogleSheet } from "./GoogleSheetView";
 import { renderGmailMessage } from "./GmailMessageView";
 import { GmailPickerModal } from "./GmailPickerModal";
 import { useCreateDraft } from "./useCreateDraft";
+import { renderSubpageCard } from "./SubpageCard";
+import { SubpageCrumbs } from "./SubpageCrumbs";
+import { useCreateSubpage } from "./useSubpages";
+import { parentIdOf } from "@/lib/subpages";
 import { useGmailConnected } from "@/hooks/useGmailConnected";
 import { Button, useToast } from "@supernote/ui";
 import { EnvelopeSimple } from "@phosphor-icons/react";
@@ -257,6 +261,8 @@ const useIsomorphicLayoutEffect =
   typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 const DEBOUNCE_MS = 1000;
+// Hors composant : survit au remontage éventuel de NoteEditor pendant la navigation vers la sous-page.
+let pendingTitleFocus: string | null = null;
 const AUTO_TITLE_DEBOUNCE_MS = 2000;
 const AUTO_TITLE_MIN_CHARS = 30;
 const AUTO_TAG_DEBOUNCE_MS = 5000;
@@ -1832,6 +1838,35 @@ export function NoteEditor({ note, dimBlocks = false }: NoteEditorProps) {
     ro.observe(el);
     return () => ro.disconnect();
   }, [title]);
+  const createSubpage = useCreateSubpage(note);
+  const subpageParentId = parentIdOf(note.fields);
+  const handleOpenSubpage = useCallback(
+    async (noteId: string) => {
+      if (debounceRef.current) {
+        clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+      }
+      lastSavedBodyRef.current = bodyRef.current;
+      try {
+        // La carte vient d'entrer dans le corps : la sauver avant de partir, sinon elle se perd.
+        await updateNote(note.id, titleRef.current, bodyRef.current);
+      } catch {
+        setSaveStatus("error");
+        showToast("Échec de l'enregistrement : la sous-page n'a pas été ouverte");
+        return;
+      }
+      pendingTitleFocus = noteId;
+      router.push(`/notes/${noteId}?folder=${encodeURIComponent(note.folderPath)}`);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- showToast est recréée à chaque rendu
+    [note.id, note.folderPath, updateNote, router],
+  );
+  useEffect(() => {
+    if (pendingTitleFocus !== note.id) return;
+    pendingTitleFocus = null;
+    titleFieldRef.current?.focus();
+    titleFieldRef.current?.select();
+  }, [note.id]);
   const { folders } = useFolderTree();
   const domainVars = useMemo(() => folderDomainVars(note.folderPath, folders), [note.folderPath, folders]);
 
@@ -2062,6 +2097,7 @@ export function NoteEditor({ note, dimBlocks = false }: NoteEditorProps) {
               onContextMenu={openBreadcrumbContextMenu}
               onLongPress={openBreadcrumbTouchMenu}
               onRenameFolder={handleRenameBreadcrumbFolder}
+              trailing={subpageParentId ? <SubpageCrumbs parentId={subpageParentId} /> : undefined}
             />
             <div className="flex items-start gap-2">
           {icon && <NoteIcon icon={icon} onChange={handleIconChange} />}
@@ -2443,6 +2479,9 @@ export function NoteEditor({ note, dimBlocks = false }: NoteEditorProps) {
               renderEmbed={renderNotePortal}
               renderDoodle={renderDoodle}
               renderGoogleSheet={renderGoogleSheet}
+              createSubpage={createSubpage}
+              onOpenSubpage={(id) => void handleOpenSubpage(id)}
+              renderSubpage={renderSubpageCard}
               gmailEmbed={gmailEmbed}
               aiClient={aiClient}
               aiPromptResolver={aiPromptResolver}
@@ -2767,6 +2806,8 @@ interface FolderBreadcrumbProps {
    *  edited segment) and the NEW leaf name. The parent computes the new full
    *  path and calls `vault.folders.rename`. */
   onRenameFolder?: (oldPath: string, newName: string) => Promise<void> | void;
+  /** Rendu après les segments (ancêtres d'une sous-page). */
+  trailing?: React.ReactNode;
 }
 
 function FolderBreadcrumb({
@@ -2774,13 +2815,14 @@ function FolderBreadcrumb({
   onContextMenu,
   onLongPress,
   onRenameFolder,
+  trailing,
 }: FolderBreadcrumbProps) {
   const segments = path.split("/").filter((s) => s.length > 0);
   // editingIndex must always be declared (hook order); guard the early-return
   // on segments below it.
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const longPressHandlers = useLongPress(onLongPress);
-  if (segments.length === 0) return null;
+  if (segments.length === 0 && !trailing) return null;
   const crumbs = segments.map((label, i) => ({
     label,
     cumulativePath: segments.slice(0, i + 1).join("/"),
@@ -2865,6 +2907,7 @@ function FolderBreadcrumb({
           )}
         </Fragment>
       ))}
+      {trailing}
     </nav>
   );
 }
