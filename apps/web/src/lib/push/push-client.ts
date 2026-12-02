@@ -5,7 +5,7 @@ import {
 } from "@/lib/online-sync/config-storage";
 import { swKvSet } from "@/lib/sw-kv";
 
-export type PushCategory = "reminder" | "event" | "followup" | "snooze" | "habit";
+export type PushCategory = "reminder" | "event" | "followup" | "snooze" | "habit" | "campfire";
 
 export interface PushScheduleRow {
   key: string;
@@ -84,6 +84,7 @@ export interface PushDevicePrefs {
   reminder: boolean;
   event: boolean;
   habit: boolean;
+  campfire: boolean;
   followup: boolean;
   quiet: { on: boolean; start: string; end: string };
 }
@@ -93,6 +94,7 @@ export const DEFAULT_DEVICE_PREFS: PushDevicePrefs = {
   reminder: true,
   event: true,
   habit: true,
+  campfire: true,
   followup: true,
   quiet: { on: true, start: "22:00", end: "07:30" },
 };

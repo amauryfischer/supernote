@@ -15,8 +15,9 @@
 import * as React from "react";
 import Link from "next/link";
 import { Checkbox, Button } from "@supernote/ui";
-import { FileText, Envelope, Bell, Clock } from "@phosphor-icons/react";
+import { FileText, Envelope, Bell, Clock, Snowflake } from "@phosphor-icons/react";
 import { useDateFormat } from "@/lib/dateFormat";
+import { localDay } from "@/lib/meeting-brief";
 import { InlineMarkdown } from "@/lib/inlineMarkdown";
 import { useLongPress } from "@/hooks/useLongPress";
 
@@ -52,6 +53,10 @@ export interface TodoRowData {
   sourceSummary?: string | null;
   /** Début du prochain bloc d'agenda réservé pour la tâche. */
   scheduledAt?: number | null;
+  /** Laissée mourir au feu de camp (epoch ms) : rangée dans le groupe Cendres. */
+  ashedAt?: number | null;
+  /** Refroidissement (lib/cooling) : absent = chaude. */
+  cool?: { stage: "warm" | "cold"; days: number } | null;
 }
 
 interface TodoRowProps {
@@ -191,6 +196,7 @@ export function TodoRow({
       onClick={handleRowClick}
       {...longPress}
       className="group relative flex items-start gap-2 rounded-md px-2 py-1.5 transition-colors hover:bg-[var(--surface-2)]"
+      data-cool={row.done ? undefined : row.cool?.stage}
       style={{
         borderLeft: isCritical
           ? "3px solid #EF4444"
@@ -427,32 +433,32 @@ export function TodoRow({
         </Button>
       )}
 
-      {/* Date display — range, single due, or single start */}
-      {row.startDate && row.dueDate && row.startDate !== row.dueDate ? (
-        <span
-          className="mt-0.5 shrink-0 text-[10px] tabular-nums"
-          style={{ color: "var(--text-muted)" }}
-          title={`Début : ${formatFullDate(row.startDate)} → Échéance : ${formatFullDate(row.dueDate)}`}
-        >
-          {formatCompactDate(row.startDate)} → {formatCompactDate(row.dueDate)}
+      {/* Givre et date en colonnes fixes : rien ne danse d'une ligne à l'autre. */}
+      <span className="flex shrink-0 items-start gap-1.5">
+        <span className="mt-[3px] flex w-[11px] justify-center">
+          {row.cool?.stage === "cold" && !row.done && (
+            <span title={row.cool.days > 0 ? `Froide depuis ${row.cool.days} j` : "Froide"}>
+              <Snowflake size={11} weight="bold" className="sn-frost" aria-hidden />
+              <span className="sr-only">{row.cool.days > 0 ? `Froide depuis ${row.cool.days} j` : "Froide"}</span>
+            </span>
+          )}
         </span>
-      ) : row.dueDate ? (
+        {/* Échéance passée en rouge, même givrée : le froid ne doit pas masquer un retard. */}
         <span
-          className="mt-0.5 shrink-0 text-[10px] tabular-nums"
-          style={{ color: "var(--text-muted)" }}
-          title={`Échéance : ${formatFullDate(row.dueDate)}`}
+          className="mt-0.5 min-w-[2.25rem] text-right text-[10px] tabular-nums"
+          style={{ color: !row.done && row.dueDate && row.dueDate.slice(0, 10) < localDay() ? "var(--color-danger)" : "var(--text-muted)" }}
         >
-          {formatCompactDate(row.dueDate)}
+          {row.startDate && row.dueDate && row.startDate !== row.dueDate ? (
+            <span title={`Début : ${formatFullDate(row.startDate)} → Échéance : ${formatFullDate(row.dueDate)}`}>
+              {formatCompactDate(row.startDate)} → {formatCompactDate(row.dueDate)}
+            </span>
+          ) : row.dueDate ? (
+            <span title={`Échéance : ${formatFullDate(row.dueDate)}`}>{formatCompactDate(row.dueDate)}</span>
+          ) : row.startDate ? (
+            <span title={`Depuis le : ${formatFullDate(row.startDate)}`}>depuis {formatCompactDate(row.startDate)}</span>
+          ) : null}
         </span>
-      ) : row.startDate ? (
-        <span
-          className="mt-0.5 shrink-0 text-[10px] tabular-nums"
-          style={{ color: "var(--text-muted)" }}
-          title={`Depuis le : ${formatFullDate(row.startDate)}`}
-        >
-          depuis {formatCompactDate(row.startDate)}
-        </span>
-      ) : null}
+      </span>
     </Root>
   );
 }

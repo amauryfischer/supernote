@@ -13,6 +13,7 @@ import { calendarAccount, isCalendarConnected } from "@/lib/calendar-sync";
 import { loadFollowups, MAIL_FOLLOWUP_EVENT } from "@/lib/mail-followup";
 import { loadSnoozed, MAIL_SNOOZE_EVENT } from "@/lib/mail-triage";
 import { HABIT_TYPE_ID, parseHabit, progressLabel, reminderSlots } from "@/lib/habits/habitData";
+import { nextCampfireAt } from "@/lib/cooling";
 import {
   ensurePushSubscription,
   sendPushSchedule,
@@ -65,6 +66,10 @@ async function computeSchedule(calendarAccountId: string): Promise<Partial<Recor
         joinUrl: "",
       })),
   };
+  const campfireAt = nextCampfireAt(now);
+  schedule.campfire = ahead(campfireAt)
+    ? [{ key: "campfire:lundi", fireAt: campfireAt, title: "Feu de camp", body: "Ce qui a refroidi t'attend", url: "/feu-de-camp", joinUrl: "" }]
+    : [];
   // Sans worker, pas de source : une liste vide effacerait celle du salon.
   if (!mirrorAvailable()) return schedule;
   const { reminders, events } = await trpcVanillaClient.push.upcoming.query({

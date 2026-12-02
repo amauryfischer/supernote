@@ -300,6 +300,14 @@ const mailCommitmentFields: SeedField[] = [
   { id: "mc_at", name: "analyzedAt", label: "Analysé le", kind: "number" },
 ];
 
+export const COOLING_MARK_TYPE_ID = "cooling_mark";
+
+// Refroidissement : date de rallumage, de mise en cendres ou du dernier feu de camp, par référence.
+const coolingMarkFields: SeedField[] = [
+  { id: "cm_ref", name: "ref", label: "Référence", kind: "text", required: true },
+  { id: "cm_at", name: "at", label: "Date", kind: "number" },
+];
+
 export const MAIL_ANNOTATION_TYPE_ID = "mail_annotation";
 
 // Repères perso posés sur un fil : jamais envoyés à Gmail, invisibles des correspondants.
@@ -368,6 +376,7 @@ export const DEFAULT_ENTITY_TYPES: SeedEntityType[] = [
   { id: EMAIL_AI_CACHE_TYPE_ID, name: "email_ai_cache", plural: "email_ai_cache", icon: "Brain", color: "#6366F1", fields: emailAiCacheFields, defaultPath: "@system/email-ai", fileNamePattern: "{threadId}" },
   { id: MAIL_COMMITMENT_TYPE_ID, name: "mail_commitment", plural: "mail_commitment", icon: "Handshake", color: "#6366F1", fields: mailCommitmentFields, defaultPath: "@system/mail-commitments", fileNamePattern: "{threadId}" },
   { id: MAIL_ANNOTATION_TYPE_ID, name: "mail_annotation", plural: "mail_annotation", icon: "NotePencil", color: "#6366F1", fields: mailAnnotationFields, defaultPath: "@system/mail-annotations", fileNamePattern: "{threadId}" },
+  { id: COOLING_MARK_TYPE_ID, name: "cooling_mark", plural: "cooling_mark", icon: "Snowflake", color: "#6366F1", fields: coolingMarkFields, defaultPath: "@system/cooling", fileNamePattern: "{ref}" },
   { id: TEMPLATE_TYPE_ID, name: "Modèle", plural: "Modèles", icon: "FileDashed", color: "#64748B", fields: templateFields, defaultPath: TEMPLATE_FOLDER, fileNamePattern: "{name}" },
 ];
 

@@ -22,12 +22,13 @@ import {
   TextAlignLeft,
   Tag,
   CalendarBlank,
+  Spiral,
   CaretDown,
   AddressBook,
   ListChecks,
   UsersThree,
 } from "@phosphor-icons/react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { createPortal } from "react-dom";
 import { TOPBAR_SEARCH_SLOT } from "@/components/shell/TopBar";
 import { useSettings } from "@/components/settings/SettingsContext";
@@ -51,7 +52,11 @@ import { PersonTopicsBanner } from "@/components/mail/PersonTopicsBanner";
 import { AttachmentGallery, type GalleryScope } from "@/components/mail/AttachmentGallery";
 import { useAgendaData } from "@/components/agenda/useAgendaData";
 import { MAIL_SENT_EVENT } from "@/lib/mail-outgoing";
-import { MailOverlayList } from "@/components/mail/MailOverlayList";
+import { MailOverlayList, type MailCool } from "@/components/mail/MailOverlayList";
+import { useCoolingMarks } from "@/components/cooling/useCoolingMarks";
+import { coldForDays, coolStage, markRef, touchedAtOf } from "@/lib/cooling";
+import { setCoolingMarks } from "@/lib/cooling-marks";
+import { cendresOps, resolveCendresLabelId } from "@/lib/mail-cendres";
 import { MailGroupList } from "@/components/mail/MailGroupList";
 import { useAwaitingOthers } from "@/components/mail/useAwaitingOthers";
 import { ThreadDossier, threadCorrespondent, useThreadContact } from "@/components/mail/ThreadDossier";
@@ -68,6 +73,8 @@ import { usePullToRefresh } from "@/components/mail/usePullToRefresh";
 import { SwipeableRow, type SwipeAction } from "@/components/mail/SwipeableRow";
 import type { ForwardThread } from "@/lib/mail-forward";
 import { useMailKeyboard } from "@/components/mail/useMailKeyboard";
+import { ActiveTunnel, CampfireTunnel } from "@/components/tunnel/Tunnel";
+import type { TunnelEntry } from "@/components/tunnel/useTunnelQueue";
 import { useMailList, DEFAULT_MAIL_QUERY } from "@/components/mail/useMailList";
 import { useMailAnnotations } from "@/components/mail/useMailAnnotations";
 import { useMailMirror } from "@/components/mail/useMailMirror";
@@ -239,6 +246,9 @@ export default function MailPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const isMobile = useIsMobile();
+  const isTunnel = useLocation().pathname === "/tunnel";
+  const tunnelMode = searchParams.get("mode") === "campfire" ? "campfire" : "active";
+  const tunnelScope = searchParams.get("scope") === "all" ? "all" : "week";
   const [todayOpen, setTodayOpen] = useState(() => {
     try {
       return window.localStorage.getItem("supernote.mail.todayPanel") === "1";
@@ -513,6 +523,7 @@ export default function MailPage() {
             label: "Aujourd'hui",
             onPress: () => setTodaySheet(true),
           },
+          { id: "mail-tunnel", icon: Spiral, label: "Tunnel", onPress: () => navigate("/tunnel") },
           ...(settings.gmail.listSummary && aiConfigured
             ? [
                 {
@@ -597,28 +608,67 @@ export default function MailPage() {
   }, [labelNames]);
 
   const todoLabelIds = useMemo(() => resolveTodoLabelIds(labelNames), [labelNames]);
+  const cendresLabelId = useMemo(() => resolveCendresLabelId(labelNames), [labelNames]);
+  const coolingMarks = useCoolingMarks();
   // ⚠️ Le résultat ne doit pas recomposer les sections : une demande détectée en fond marque sa
   // ligne tout de suite, mais ne rejoint « On attend » qu'au prochain changement de la liste,
   // sinon la liste descend d'un cran sous le doigt 1,5 s après l'ouverture.
   useTourTallies(clientId, accountId, cumItems, selfAddresses);
   // Les lignes inchangées gardent leur identité : sans ce jour en dépendance, « Aujourd'hui » survivrait à minuit.
   const today = new Date().toDateString();
-  const { rows: displayRows, markers: sectionMarkers } = useMemo(
+  const mailSections = useMemo(
     () =>
-      flattenSections(
-        buildMailSections(
-          rows,
-          Date.now(),
-          todoLabelIdSet(todoLabelIds),
-          (it) => awaitsMyReply(it, selfAddresses),
-          // Fil suivi, ou fil d'un sujet dont quelqu'un n'a pas répondu.
-          (it) => Boolean(subjectTally(it.id)) || it.labelIds.some((id) => Boolean(subjectTally(id))),
-        ),
-        collapsedSections,
+      buildMailSections(
+        rows,
+        Date.now(),
+        todoLabelIdSet(todoLabelIds),
+        (it) => awaitsMyReply(it, selfAddresses),
+        // Fil suivi, ou fil d'un sujet dont quelqu'un n'a pas répondu.
+        (it) => Boolean(subjectTally(it.id)) || it.labelIds.some((id) => Boolean(subjectTally(id))),
+        cendresLabelId,
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rows, collapsedSections, todoLabelIds, selfAddresses, today],
+    [rows, todoLabelIds, selfAddresses, today, cendresLabelId],
   );
+  const { rows: displayRows, markers: sectionMarkers } = useMemo(
+    () => flattenSections(mailSections, collapsedSections),
+    [mailSections, collapsedSections],
+  );
+  // Le Tunnel prend les fils dans l'ordre de priorité de la boîte : Todo, Étoilés, À toi.
+  const [listSeen, setListSeen] = useState(false);
+  useEffect(() => {
+    if (listLoading) setListSeen(true);
+  }, [listLoading]);
+  const tunnelMails = useMemo<TunnelEntry[] | null>(() => {
+    if (!isTunnel || tunnelMode !== "active") return null;
+    if (connected && rows.length === 0 && !listError && (!listSeen || listLoading)) return null;
+    const byId = new Map(mailSections.map((sec) => [sec.id, sec.rows]));
+    return (["todo", "starred", "awaiting"] as const)
+      .flatMap((id) => byId.get(id) ?? [])
+      .flatMap((r) => (r.kind === "single" ? [r.item] : r.items))
+      .map((it) => ({ kind: "mail", threadId: it.id, subject: it.subject || "(sans objet)", from: it.from.name || it.from.email }));
+  }, [isTunnel, tunnelMode, connected, rows.length, listError, listSeen, listLoading, mailSections]);
+  // Rangé (Todo, étoilé, cendres) ou en attente des autres : ça ne refroidit pas.
+  const coolStagesRef = useRef<ReadonlyMap<string, MailCool>>(new Map());
+  const coolStages = useMemo(() => {
+    const now = Date.now();
+    const todoIds = todoLabelIdSet(todoLabelIds);
+    const next = new Map<string, MailCool>();
+    for (const it of cumItems) {
+      if (it.labelIds.some((id) => id === "STARRED" || id === cendresLabelId || todoIds.has(id)) || subjectTally(it.id)) continue;
+      const touched = touchedAtOf(Date.parse(it.date), "mail", it.id, coolingMarks);
+      const stage = coolStage(touched, now);
+      if (stage !== "hot") next.set(it.id, { stage, days: coldForDays(touched, now) });
+    }
+    // Même contenu → même Map : une nouvelle identité redessinerait les ~1000 lignes mémoïsées.
+    const prev = coolStagesRef.current;
+    const same =
+      prev.size === next.size &&
+      [...next].every(([id, c]) => prev.get(id)?.stage === c.stage && prev.get(id)?.days === c.days);
+    if (!same) coolStagesRef.current = next;
+    return coolStagesRef.current;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cumItems, todoLabelIds, cendresLabelId, coolingMarks, today]);
   const threadPosition = useMemo(() => {
     if (!selectedThreadId) return null;
     const singles = displayRows.flatMap((r) => (r.kind === "single" ? [r.item.id] : []));
@@ -635,6 +685,27 @@ export default function MailPage() {
   );
 
   const { patchMirror, pushOutboxNow, commitMutation } = useMailMirror(clientId, accountId);
+
+  // Une réponse arrivée sur un fil en cendres le rallume : sinon elle resterait dans une section repliée.
+  const rekindlingRef = useRef(new Set<string>());
+  useEffect(() => {
+    if (!cendresLabelId || !clientId) return;
+    const revived = cumItems.filter(
+      (it) =>
+        it.labelIds.includes(cendresLabelId) &&
+        !rekindlingRef.current.has(it.id) &&
+        Date.parse(it.date) > (coolingMarks.get(markRef.ash("mail", it.id)) ?? Infinity),
+    );
+    if (revived.length === 0) return;
+    const ops = cendresOps(cendresLabelId, false);
+    for (const it of revived) {
+      rekindlingRef.current.add(it.id);
+      void commitMutation({ threadId: it.id, kind: "modifyLabels", ...ops }, () => modifyThreadLabels(clientId, it.id, ops))
+        .catch(() => rekindlingRef.current.delete(it.id));
+    }
+    const now = Date.now();
+    void setCoolingMarks(revived.map((it) => ({ ref: markRef.rekindle("mail", it.id), at: now }))).catch(() => {});
+  }, [cumItems, cendresLabelId, clientId, coolingMarks, commitMutation]);
   const drafts = useMailDrafts(thread, settings.gmail.connectedEmail, selfAddresses);
 
   useEffect(() => {
@@ -796,9 +867,10 @@ export default function MailPage() {
   }, []);
 
   // Mobile : fil et groupe s'empilent sans route propre → le retour vit dans
-  // la barre du haut.
+  // la barre du haut. Pas dans le Tunnel : fermer un fil y faisait un history.back()
+  // dont le popstate refermait le fil suivant.
   useMobileBack(
-    !isMobile
+    !isMobile || isTunnel
       ? null
       : selectedThreadId
         ? closeThread
@@ -2516,6 +2588,13 @@ export default function MailPage() {
           </Button>
         </Tooltip>
       )}
+      {!isMobile && (
+        <Tooltip content="Tunnel : un élément à la fois">
+          <Button size="icon" variant="ghost" onPress={() => navigate("/tunnel")} aria-label="Tunnel" className="shrink-0">
+            <Spiral size={16} />
+          </Button>
+        </Tooltip>
+      )}
       {/* IA regroupée sous un libellé : classer, résumer, interroger la boîte. */}
       {aiConfigured && (
         <DropdownMenu
@@ -2844,6 +2923,8 @@ export default function MailPage() {
                 selfEmails={selfAddresses}
                 selfNoteIds={selfNotes?.ids}
                 sections={sectionMarkers}
+                coolStages={coolStages}
+                ashedLabelId={cendresLabelId}
                 onToggleSection={toggleSection}
                 onMarkSectionRead={markThreadsRead}
                 menuRequest={rowMenuRequest}
@@ -3053,6 +3134,53 @@ export default function MailPage() {
     </div>
   );
 
+  const threadView = thread ? (
+    <EmailThreadView
+      ref={threadRef}
+      thread={thread}
+      listSummary={listSummaries.summaries.get(thread.id)}
+      onClose={isMobile || isTunnel ? undefined : closeThread}
+      tunnel={isTunnel}
+      cold={coolStages.get(thread.id)?.stage === "cold"}
+      selfEmail={settings.gmail.connectedEmail}
+      subjectTour={subjectLabelId && openThreadLabelIds.includes(subjectLabelId) ? subjectTour : null}
+      onRemindElsewhere={remindFromSubject}
+      onOpenThread={(id) => void openThread(id)}
+      onOpenAttachments={(who) => setGallery({ kind: "person", email: who.email, name: who.name })}
+      topSlot={
+        personTopics.length > 0 ? (
+          <PersonTopicsBanner
+            topics={personTopics}
+            annotations={annotations}
+            onOpenThread={(id) => void openThread(id)}
+            onOpenLabel={openTopics}
+          />
+        ) : undefined
+      }
+      onGatherStray={
+        strayReplies.length > 0
+          ? { count: strayReplies.length, emails: strayReplies.map((it) => it.from.email.toLowerCase()), run: () => void gatherSubject([thread.id, ...strayReplies.map((it) => it.id)]) }
+          : undefined
+      }
+      hideTour={!isMobile && subjectStrip !== null}
+      /* La page possède le clavier (useMailKeyboard) → pas de second
+         listener dans la vue fil. */
+      enableShortcuts={false}
+      onTriaged={handleTriaged}
+      onTriage={handleThreadTriage}
+      commitMutation={commitMutation}
+      onLabelsChanged={syncThreadLabels}
+      onLabelCreated={addLabel}
+      onForward={handleForward}
+      onConvertedToTodo={handleConvertedToTodo}
+      onGenerateDrafts={() => void drafts.generate()}
+      draftsBusy={drafts.busy}
+      onCaptureNote={() => void handleCaptureNote()}
+      onToTask={() => thread && void runBulkAction("todo", [thread.id])}
+      onCaptureBase={() => setCaptureOpen(true)}
+    />
+  ) : null;
+
   const pane3 = (
     <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
       {threadLoading && (
@@ -3093,48 +3221,7 @@ export default function MailPage() {
                 aria-label="Contenu de l'email"
                 className="h-full min-w-0 overflow-y-auto px-4 outline-none"
               >
-                <EmailThreadView
-                  ref={threadRef}
-                  thread={thread}
-                  listSummary={listSummaries.summaries.get(thread.id)}
-                  onClose={isMobile ? undefined : closeThread}
-                  selfEmail={settings.gmail.connectedEmail}
-                  subjectTour={subjectLabelId && openThreadLabelIds.includes(subjectLabelId) ? subjectTour : null}
-                  onRemindElsewhere={remindFromSubject}
-                  onOpenThread={(id) => void openThread(id)}
-                  onOpenAttachments={(who) => setGallery({ kind: "person", email: who.email, name: who.name })}
-                  topSlot={
-                    personTopics.length > 0 ? (
-                      <PersonTopicsBanner
-                        topics={personTopics}
-                        annotations={annotations}
-                        onOpenThread={(id) => void openThread(id)}
-                        onOpenLabel={openTopics}
-                      />
-                    ) : undefined
-                  }
-                  onGatherStray={
-                    strayReplies.length > 0
-                      ? { count: strayReplies.length, emails: strayReplies.map((it) => it.from.email.toLowerCase()), run: () => void gatherSubject([thread.id, ...strayReplies.map((it) => it.id)]) }
-                      : undefined
-                  }
-                  hideTour={!isMobile && subjectStrip !== null}
-                  /* La page possède le clavier (useMailKeyboard) → pas de second
-                     listener dans la vue fil. */
-                  enableShortcuts={false}
-                  onTriaged={handleTriaged}
-                  onTriage={handleThreadTriage}
-                  commitMutation={commitMutation}
-                  onLabelsChanged={syncThreadLabels}
-                  onLabelCreated={addLabel}
-                  onForward={handleForward}
-                  onConvertedToTodo={handleConvertedToTodo}
-                  onGenerateDrafts={() => void drafts.generate()}
-                  draftsBusy={drafts.busy}
-                  onCaptureNote={() => void handleCaptureNote()}
-                  onToTask={() => thread && void runBulkAction("todo", [thread.id])}
-                  onCaptureBase={() => setCaptureOpen(true)}
-                />
+                {threadView}
               </div>
             </SwipeableRow>
             {draftsOpen && !isMobile && (
@@ -3159,6 +3246,29 @@ export default function MailPage() {
       )}
     </div>
   );
+
+  const renderTunnelThread = (threadId: string) =>
+    threadLoading || (!thread && !threadError) ? (
+      <div className="flex h-full items-center justify-center">
+        <Spinner aria-label="Chargement de l'email" />
+      </div>
+    ) : threadError ? (
+      <div role="alert" className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
+        <p className="text-sm" style={{ color: "var(--danger)" }}>
+          {threadError}
+        </p>
+        <Button size="sm" variant="ghost" onPress={() => void openThread(threadId)}>
+          Réessayer
+        </Button>
+      </div>
+    ) : (
+      threadView
+    );
+  const onTunnelCurrent = (e: TunnelEntry | null) => {
+    if (e?.kind === "mail") void openThread(e.threadId);
+    else closeThread();
+  };
+  const exitTunnel = () => navigate(tunnelMode === "campfire" ? "/feu-de-camp" : "/mail");
 
   // Surfaces globales (modales, annonces) montées quel que soit le layout.
   const overlays = (
@@ -3268,8 +3378,15 @@ export default function MailPage() {
       {undoBanner && (
         <div
           // Fil ouvert sur bureau : à gauche, sinon la pastille recouvre la barre d'envoi.
-          className={`pointer-events-none sn-pop-in fixed inset-x-0 z-50 flex px-4 ${!isMobile && selectedThreadId ? "justify-start pl-20" : "justify-center"}`}
-          style={{ bottom: isMobile ? "calc(64px + env(safe-area-inset-bottom, 0px))" : "1rem" }}
+          // Tunnel : sa scène est portée sur body en z-50 ; la pastille passe au-dessus, sans couvrir pied ni barre du fil.
+          className={`pointer-events-none sn-pop-in fixed inset-x-0 flex px-4 ${isTunnel ? "z-[60]" : "z-50"} ${!isMobile && selectedThreadId && !isTunnel ? "justify-start pl-20" : "justify-center"}`}
+          style={{
+            bottom: isTunnel
+              ? "calc(8rem + env(safe-area-inset-bottom, 0px))"
+              : isMobile
+                ? "calc(64px + env(safe-area-inset-bottom, 0px))"
+                : "1rem",
+          }}
         >
           <div
             className="pointer-events-auto flex items-center gap-2 rounded-full py-1.5 pl-4 pr-1.5 text-sm shadow-lg"
@@ -3307,6 +3424,25 @@ export default function MailPage() {
             <Button variant="primary" onPress={() => navigate("/parametres")}>Connecter Gmail</Button>
           </div>
         </div>
+      </AppShell>
+    );
+  }
+
+  if (isTunnel) {
+    return (
+      <AppShell>
+        {tunnelMode === "campfire" ? (
+          <CampfireTunnel scope={tunnelScope} renderThread={renderTunnelThread} onCurrent={onTunnelCurrent} onExit={exitTunnel} />
+        ) : (
+          <ActiveTunnel
+            mails={tunnelMails}
+            onMailDone={async (id) => triageThread(id, "archive")}
+            renderThread={renderTunnelThread}
+            onCurrent={onTunnelCurrent}
+            onExit={exitTunnel}
+          />
+        )}
+        {overlays}
       </AppShell>
     );
   }

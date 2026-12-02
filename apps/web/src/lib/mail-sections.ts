@@ -31,7 +31,8 @@ export type MailSectionId =
   | "yesterday"
   | "week"
   | "month"
-  | "older";
+  | "older"
+  | "cendres";
 
 export interface MailSection {
   id: MailSectionId;
@@ -50,6 +51,7 @@ const SECTION_TITLES: Record<MailSectionId, string> = {
   week: "7 derniers jours",
   month: "30 derniers jours",
   older: "Plus ancien",
+  cendres: "Cendres",
 };
 
 /** Ordre canonique des sections. */
@@ -65,6 +67,7 @@ const SECTION_ORDER: readonly MailSectionId[] = [
   "week",
   "month",
   "older",
+  "cendres",
 ];
 
 /** Date la plus récente d'une ligne (ISO ; `""` si inconnue). PUR. */
@@ -157,22 +160,29 @@ export function buildMailSections(
   todoLabelIds: ReadonlySet<string>,
   isAwaiting: (it: RowItem) => boolean = () => false,
   isPending: (it: RowItem) => boolean = () => false,
+  cendresLabelId: string | null = null,
 ): MailSection[] {
   // Une demande à plusieurs encore ouverte passe avant Étoilés et Todo : rangée là, elle resterait
   // cachée dans une section repliée. Si c'est à moi de répondre, « À toi » garde la main.
   const waitsOnThem = (it: RowItem) => isPending(it) && !isAwaiting(it);
   const isTodo = (it: RowItem) => it.labelIds.some((id) => todoLabelIds.has(id));
+  const isAshed = (it: RowItem) => cendresLabelId !== null && it.labelIds.includes(cendresLabelId);
   const isStarred = (it: RowItem) => it.labelIds.includes("STARRED");
   const buckets = new Map<MailSectionId, OverlayRow[]>();
   // Étoiler ou passer en Todo, c'est ranger : le fil quitte « À toi » pour sa section.
   const onThem = (r: OverlayRow) => rowItems(r).some(waitsOnThem);
+  // Les cendres passent avant tout : rangées ailleurs, elles reviendraient sous les yeux au lieu de rester à part.
+  const ashed = (r: OverlayRow) => rowItems(r).some(isAshed);
   const split = rows
-    .flatMap((r) => splitRow(r, waitsOnThem, "#pend"))
-    .flatMap((r) => (onThem(r) ? [r] : splitRow(r, isTodo, "#todo")))
-    .flatMap((r) => (onThem(r) || rowItems(r).some(isTodo) ? [r] : splitRow(r, isStarred, "#star")))
-    .flatMap((r) => (onThem(r) || rowItems(r).some(isTodo) || rowHasStar(r) ? [r] : splitRow(r, isAwaiting, "#await")));
+    .flatMap((r) => splitRow(r, isAshed, "#ash"))
+    .flatMap((r) => (ashed(r) ? [r] : splitRow(r, waitsOnThem, "#pend")))
+    .flatMap((r) => (ashed(r) || onThem(r) ? [r] : splitRow(r, isTodo, "#todo")))
+    .flatMap((r) => (ashed(r) || onThem(r) || rowItems(r).some(isTodo) ? [r] : splitRow(r, isStarred, "#star")))
+    .flatMap((r) => (ashed(r) || onThem(r) || rowItems(r).some(isTodo) || rowHasStar(r) ? [r] : splitRow(r, isAwaiting, "#await")));
   for (const row of split) {
-    const id = onThem(row)
+    const id = ashed(row)
+      ? "cendres"
+      : onThem(row)
       ? "pending"
       : rowItems(row).some(isTodo)
       ? "todo"
@@ -186,8 +196,9 @@ export function buildMailSections(
     else buckets.set(id, [row]);
   }
   return SECTION_ORDER.flatMap((id) => {
-    const rowsOf = buckets.get(id);
-    if (!rowsOf || rowsOf.length === 0) return [];
+    const rowsOf = buckets.get(id) ?? [];
+    // La section Cendres reste affichée même vide : rien de ce qu'on y met ne doit sembler perdu.
+    if (rowsOf.length === 0 && !(id === "cendres" && cendresLabelId !== null)) return [];
     return [{ id, title: SECTION_TITLES[id], rows: rowsOf }];
   });
 }
@@ -251,7 +262,7 @@ const COLLAPSED_KEY = "supernote.mail.collapsedSections";
 
 // Le stockage garde les ÉCARTS à ce défaut, pas l'état brut : une valeur
 // enregistrée avant l'ajout d'une section repliée par défaut reste valable.
-const DEFAULT_COLLAPSED: readonly MailSectionId[] = ["todo", "starred"];
+const DEFAULT_COLLAPSED: readonly MailSectionId[] = ["todo", "starred", "cendres"];
 
 function flipDefaults(ids: Iterable<MailSectionId>): Set<MailSectionId> {
   const out = new Set(DEFAULT_COLLAPSED);
@@ -285,3 +296,8 @@ export function saveCollapsedSections(ids: ReadonlySet<MailSectionId>): void {
     /* quota — best-effort */
   }
 }
+
+console.assert(
+  buildMailSections([], Date.now(), new Set(), undefined, undefined, "L").some((x) => x.id === "cendres" && x.rows.length === 0) &&
+    buildMailSections([], Date.now(), new Set()).length === 0,
+);

@@ -86,6 +86,22 @@ export function buildSeedCommands(deps: SeedCommandDeps): Command[] {
       run: () => navigate("/habits"),
     },
     {
+      id: "nav.tunnel",
+      label: "Entrer dans le Tunnel",
+      icon: "spiral",
+      group: "navigation",
+      keywords: ["tunnel", "focus", "un par un", "inbox zero"],
+      run: () => navigate("/tunnel"),
+    },
+    {
+      id: "nav.campfire",
+      label: "Aller au Feu de camp",
+      icon: "fire",
+      group: "navigation",
+      keywords: ["feu de camp", "froid", "cendres", "refroidi", "campfire"],
+      run: () => navigate("/feu-de-camp"),
+    },
+    {
       id: "nav.routines",
       label: "Aller aux Routines",
       icon: "zap",

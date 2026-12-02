@@ -34,6 +34,8 @@ const ROUTE_LABELS: Record<string, string> = {
   archive: "Archive",
   todos: "Todos",
   habits: "Habitudes",
+  "feu-de-camp": "Feu de camp",
+  tunnel: "Tunnel",
   tags: "Tags",
   ai: "Assistant IA",
   pomodoro: "Pomodoro",

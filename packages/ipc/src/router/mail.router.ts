@@ -29,6 +29,8 @@ import {
   SetCommitmentsOutput,
   SetAnnotationInput,
   SetAnnotationOutput,
+  SetCoolingMarksInput,
+  SetCoolingMarksOutput,
   GetAiCacheInput,
   GetAiCacheOutput,
 } from "../schemas/mail.js";
@@ -153,6 +155,14 @@ export const mailRouter = router({
     .output(SetAnnotationOutput)
     .mutation(() => {
       throw notImplemented("mail.setAnnotation");
+    }),
+
+  /** Upsert cooling marks (cooling_mark entities, synced, no file). */
+  setCoolingMarks: publicProcedure
+    .input(SetCoolingMarksInput)
+    .output(SetCoolingMarksOutput)
+    .mutation(() => {
+      throw notImplemented("mail.setCoolingMarks");
     }),
 
   /** Bulk read AI classification + summary for a set of threads. */

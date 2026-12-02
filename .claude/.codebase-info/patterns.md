@@ -1,6 +1,6 @@
 # Motifs et pièges
 
-*Last Updated: 2026-11-08*
+*Last Updated: 2026-12-02*
 
 Les motifs récurrents du dépôt, et surtout les contraintes que le code ne dit pas tout seul. Commence par la section sur les propriétés de champ qui disparaissent si tu touches aux champs, c'est le piège le plus coûteux. Les pièges de la co-édition sont dans [sharing.md](sharing.md).
 
@@ -90,6 +90,10 @@ Le mode de saisie se décide **au pointeur, jamais à la largeur** : `.sn-reveal
 
 ⚠️ `.sn-pressable` est défini **après** `.sn-motion-colors`. Empiler les deux fait gagner la transition de la première et perdre l'ease couleur.
 
+⚠️ Glisser horizontal sur une carte qui contient un conteneur défilant : Chromium rend le panoramique horizontal à chaque scroller, le geste finit en `pointercancel`. Poser `touch-action: pan-y` sur **tous** les descendants (`.sn-tunnel-card *`), pas seulement la carte. Sinon, le motif touch events non passifs de `SwipeableRow`.
+
+⚠️ `useMobileBack` fait `history.back()` quand la vue se ferme, et le `popstate` rappelle le handler : une vue qui enchaîne les fils (Tunnel) referme le suivant et tourne sans fin. Le passer à `null` dans ce cas.
+
 ## Design system : `@supernote/ui` d'abord, garde `pnpm lint`
 
 `apps/web/src` passe par les wrappers de `@supernote/ui` (`Button`, `Input`, `Textarea`, `Select`, `Badge`, `Card`, `Tooltip`…). Il n'importe de `@heroui/react` que neuf noms en liste blanche : `Spinner`, `Popover`, `ListBox`, `ListBoxItem`, `ProgressBar`, `TabsRoot`, `TabList`, `Tab`, `Key`. Ces noms n'ont pas de wrapper. `apps/web/scripts/check-ui-imports.mjs`, lancé par `pnpm lint` en CI, échoue sur tout autre nom, y compris en import multi-ligne, aliasé ou `import type`. Pour un composant HeroUI hors liste, ajoute d'abord un wrapper dans `packages/ui`, ou étends la liste en connaissance de cause.
@@ -97,6 +101,8 @@ Le mode de saisie se décide **au pointeur, jamais à la largeur** : `.sn-reveal
 Géométrie décidée : `Button size="sm"` = `h-9 md:h-8`, `text-sm`, coins `radius-md`. Le `Select` du wrapper affiche la valeur choisie. Il accepte `renderValue(option)` pour une valeur riche (pastille) et `triggerClassName` pour un déclencheur compact.
 
 ⚠️ Le `Button` de `@supernote/ui` rend toujours un `HeroButton variant="ghost"`, dont `.button--ghost` (hors `@layer`) écrase les fonds Tailwind. Seules primary, secondary, tertiary et danger portent `!` ; ghost (défaut) et outline n'en ont pas, pour que les couleurs passées en `style` inline gagnent.
+
+⚠️ La règle svg du `Button` HeroUI étire toute icône à 24 px : dans une ligne-bouton (liste /mail), une icône sans `style={{ width, height }}` inline grandit la ligne de 4 px.
 
 ⚠️ La règle globale `:focus-visible` de `globals.css` est hors `@layer` : elle bat `focus-visible:outline-none`. Un champ « nu » qui signale son focus autrement (soulignement de la ligne, cf. `ComposeModal.tsx`) doit écrire `focus-visible:outline-none!`.
 
@@ -130,6 +136,10 @@ Pour retirer un ancien défaut, ajoute-le à une migration du type `migrateIa` (
 Pour **forcer** un nouveau défaut une seule fois, pose un drapeau et lis-le dans le JSON **brut**, pas dans l'objet fusionné avec les défauts (qui porte déjà le drapeau à `true`) : `migrateNotifications(n, parsed.notifications?.pushDefaultApplied === true)` réactive `pushSubscribed` une fois par appareil, puis respecte le choix de l'utilisateur.
 
 Côté Ollama, tout `createOllamaClient` doit recevoir `defaultModel` (`settings.ia.ollamaModel` ou `getAiSettings().model`). Sans lui, le client choisit seul dans `PREFERRED_MODELS` de `@supernote/ai`, `llama3.2:3b` en tête, et ignore les réglages.
+
+## ⚠️ Le worker est un fil unique
+
+Une relecture lourde (tout le miroir paginé par 500, 10 000 notes avec corps) met en file chaque requête suivante : ouvrir un fil sur /mail attend derrière. Un compteur de navigation (`components/cooling/useColdCount.ts`) se relit donc au plus tous les quarts d'heure, au retour sur l'onglet, ou après une rafale de marques calmée, jamais à chaque événement.
 
 ## ⚠️ Transactions SQL du worker : synchrones
 

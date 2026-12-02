@@ -91,6 +91,10 @@ import { PromptModal } from "@/components/shell/PromptModal";
 import { TodoRow, type TodoImportance, type TodoRowData } from "@/components/todos/TodoRow";
 import { useNoteChecklistTodos, type UiTodoRow } from "@/components/todos/useNoteChecklistTodos";
 import { TodoBulkActionBar } from "@/components/todos/TodoBulkActionBar";
+import { TodoCendres } from "@/components/todos/TodoCendres";
+import { useCoolingMarks } from "@/components/cooling/useCoolingMarks";
+import { coldForDays, coolStage, markRef, touchedAtOf } from "@/lib/cooling";
+import { setCoolingMark } from "@/lib/cooling-marks";
 import { EditTodoModal, type EditTodoValues } from "@/components/todos/EditTodoModal";
 import { TodoCalendarView } from "@/components/todos/TodoCalendarView";
 import { TodoMatrix } from "@/components/todos/TodoMatrix";
@@ -402,8 +406,12 @@ export default function TodosPage() {
   );
 
 
+  const coolingMarks = useCoolingMarks();
+  const todayKey = new Date().toDateString();
   const standaloneRows: UiTodoRow[] = useMemo(() => {
     const items = todosQuery.data?.items ?? [];
+    const now = Date.now();
+    const todayIso = new Date(now).toISOString().slice(0, 10);
     return items
       .filter((e) => {
         // Skip legacy note-derived entities — they're hidden until migrated.
@@ -417,11 +425,19 @@ export default function TodosPage() {
         const text = typeof f["text"] === "string" ? (f["text"] as string) : "(sans texte)";
         // Tâches créées depuis un email avant le passage aux labels Gmail.
         const mailField = (k: string) => (typeof f[k] === "string" && f[k] ? (f[k] as string) : null);
+        const done = f["done"] === true || f["done"] === "true";
+        const dueDate = typeof f["dueDate"] === "string" ? (f["dueDate"] as string) : null;
+        const ashedAt = typeof f["ashedAt"] === "number" ? f["ashedAt"] : null;
+        // Une échéance à venir n'est pas un oubli : la tâche ne refroidit pas.
+        const touched = touchedAtOf(Date.parse(e.updatedAt), "todo", e.id, coolingMarks);
+        const stage = done || ashedAt !== null || (dueDate !== null && dueDate > todayIso) ? "hot" : coolStage(touched, now);
         return {
           kind: "standalone" as const,
           id: e.id,
           text,
-          done: f["done"] === true || f["done"] === "true",
+          done,
+          ashedAt,
+          cool: stage === "hot" ? null : { stage, days: coldForDays(touched, now) },
           sourceThreadId: mailField("mailThreadId"),
           sourceFromName: mailField("mailFromName") ?? mailField("mailFromEmail"),
           sourceSummary: mailField("mailSnippet"),
@@ -429,7 +445,7 @@ export default function TodosPage() {
           line: null,
           blockId: null,
           startDate: typeof f["startDate"] === "string" ? (f["startDate"] as string) : null,
-          dueDate: typeof f["dueDate"] === "string" ? (f["dueDate"] as string) : null,
+          dueDate,
           priority: parseStandalonePriority(f["priority"]),
           importance: parseStandaloneImportance(f["importance"]),
           // `null` = jamais fixé, ce qui laisse la matrice déduire l'urgence de
@@ -450,7 +466,8 @@ export default function TodosPage() {
           sortOrder: typeof f["sortOrder"] === "number" ? (f["sortOrder"] as number) : null,
         };
       });
-  }, [todosQuery.data]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [todosQuery.data, coolingMarks, todayKey]);
 
   const [searchParams, setSearchParams] = useSearchParams();
   // `?edit=<id>` : « Ouvrir la tâche » depuis un bloc de l'agenda ; `&done=1` : « Fait » depuis la notification de rappel.
@@ -473,9 +490,23 @@ export default function TodosPage() {
     }
   }, [searchParams, setSearchParams, todosQuery.data, standaloneRows, utils]);
 
+  // Un bloc d'agenda à venir, c'est une tâche planifiée : elle ne refroidit pas.
   const allTodos: UiTodoRow[] = useMemo(
-    () => withScheduledAt([...noteRows, ...standaloneRows], blocks),
+    () =>
+      withScheduledAt([...noteRows, ...standaloneRows], blocks).map((r) =>
+        r.cool && r.scheduledAt && r.scheduledAt > Date.now() ? { ...r, cool: null } : r,
+      ),
     [noteRows, standaloneRows, blocks],
+  );
+  const ashedTodos = useMemo(() => allTodos.filter((t) => t.ashedAt && !t.done), [allTodos]);
+  const liveTodos = useMemo(() => allTodos.filter((t) => !t.ashedAt), [allTodos]);
+  const rekindleTodo = useCallback(
+    async (row: TodoRowData) => {
+      await trpcVanillaClient.entities.update.mutate({ id: row.id, fields: { ashedAt: null } });
+      await setCoolingMark(markRef.rekindle("todo", row.id), Date.now());
+      await utils.entities.list.invalidate({ typeId: TODO_TYPE_ID });
+    },
+    [utils],
   );
 
   const availableTags = useMemo(() => {
@@ -488,6 +519,8 @@ export default function TodosPage() {
 
   const filteredTodos = useMemo(() => {
     return allTodos.filter((t) => {
+      // Une tâche en cendres cochée quitte le groupe Cendres : elle doit retrouver sa place parmi les faites.
+      if (t.ashedAt && !t.done) return false;
       // Fenêtre de grâce : une todo tout juste cochée reste dans « En
       // attente » le temps de son animation de sortie, même si un refetch
       // la renvoie déjà `done`.
@@ -591,7 +624,7 @@ export default function TodosPage() {
     () =>
       allTodos
         .filter((t) => {
-          if (t.done) return false;
+          if (t.done || t.ashedAt) return false;
           if (tagFilter.size > 0 && !t.sourceNoteTags.some((tag) => tagFilter.has(tag))) {
             return false;
           }
@@ -1247,6 +1280,15 @@ export default function TodosPage() {
   ]);
   useMobileHeaderActions(mobileActions);
 
+  const cendres = (
+    <TodoCendres
+      rows={ashedTodos}
+      onRekindle={(row) => void rekindleTodo(row).catch(() => showToast("Rallumage impossible"))}
+      onToggle={(row) => void handleToggle(row)}
+      onEdit={(row) => setEditing(row)}
+    />
+  );
+
   return (
     <AppShell>
       <div className="flex h-full flex-col">
@@ -1579,6 +1621,7 @@ export default function TodosPage() {
                 }
               />
             )}
+            {cendres}
           </div>
         )}
 
@@ -1586,7 +1629,7 @@ export default function TodosPage() {
         {viewMode === "calendar" && (
           <div className="flex flex-1 overflow-hidden">
             <TodoCalendarView
-              todos={allTodos}
+              todos={liveTodos}
               onEdit={(row) => setEditing(row as UiTodoRow)}
               onUpdateDates={async (row, { startDate: sd, dueDate: dd }) => {
                 try {
@@ -1843,6 +1886,7 @@ export default function TodosPage() {
               )}
             </div>
           )}
+          {viewMode === "list" && <div className="mx-auto max-w-3xl">{cendres}</div>}
         </div>
       </div>
 

@@ -140,10 +140,11 @@ const MAIL_MODES = [
   { value: "off", label: "Aucun", hint: "Aucune notification de mail sur cet appareil." },
 ] as const;
 
-const CATEGORY_ROWS: { key: "reminder" | "event" | "habit" | "followup"; label: string; description: string }[] = [
+const CATEGORY_ROWS: { key: "reminder" | "event" | "habit" | "campfire" | "followup"; label: string; description: string }[] = [
   { key: "reminder", label: "Rappels de tâches", description: "À l'heure du rappel, avec « Fait » et « Dans 1 h »." },
   { key: "event", label: "Agenda", description: "15 min avant chaque événement, avec « Rejoindre » s'il y a une visio." },
   { key: "habit", label: "Habitudes", description: "Les rappels réglés sur chaque habitude." },
+  { key: "campfire", label: "Feu de camp", description: "Le lundi à 9 h, ce qui a refroidi dans la semaine." },
   { key: "followup", label: "Relances et reports", description: "Mails restés sans réponse, fils reportés qui reviennent." },
 ];
 

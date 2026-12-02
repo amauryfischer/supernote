@@ -105,6 +105,8 @@ export const router: any = createBrowserRouter([
 
       // ── Habitudes (jardin de pixels) ──────────────────────────────────
       { path: "habits", lazy: lazyPage(() => import("./app/habits/page")) },
+      { path: "feu-de-camp", lazy: lazyPage(() => import("./app/feu-de-camp/page")) },
+      { path: "tunnel", lazy: lazyPage(() => import("./app/mail/page")) },
 
       // ── Contacts ──────────────────────────────────────────────────────
       { path: "contacts", lazy: lazyPage(() => import("./app/contacts/page")) },

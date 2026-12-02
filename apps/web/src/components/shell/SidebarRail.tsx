@@ -17,10 +17,11 @@ interface RailItemProps {
   active: boolean;
   label: string;
   badgeCount?: number;
+  badgeLabel?: string;
   tour?: string;
 }
 
-const RailItem = memo(function RailItem({ item, active, label, badgeCount = 0, tour }: RailItemProps) {
+const RailItem = memo(function RailItem({ item, active, label, badgeCount = 0, badgeLabel, tour }: RailItemProps) {
   const router = useRouter();
   return (
     <Tooltip content={item.shortcut ? `${label} · ${item.shortcut.toUpperCase()}` : label} placement="right" delay={150}>
@@ -38,7 +39,7 @@ const RailItem = memo(function RailItem({ item, active, label, badgeCount = 0, t
         <item.icon size={19} weight={active ? "fill" : "regular"} />
         {badgeCount > 0 && (
           <span
-            aria-label={`${badgeCount} non lu${badgeCount > 1 ? "s" : ""}`}
+            aria-label={badgeLabel ?? `${badgeCount} non lu${badgeCount > 1 ? "s" : ""}`}
             className="absolute -right-0.5 -top-0.5 min-w-4 rounded-full px-1 text-center text-[9px] font-semibold leading-4"
             style={{ backgroundColor: "var(--btn-primary-bg)", color: "var(--btn-primary-fg)" }}
           >
@@ -61,6 +62,7 @@ interface SidebarRailProps {
   labelOf: (item: NavItem) => string;
   settingsLabel: string;
   mailUnread: number;
+  coldCount: number;
   unreadNotifications: number;
   onOpenNotifications: () => void;
 }
@@ -81,6 +83,7 @@ export const SidebarRail = memo(function SidebarRail({
   labelOf,
   settingsLabel,
   mailUnread,
+  coldCount,
   unreadNotifications,
   onOpenNotifications,
 }: SidebarRailProps) {
@@ -120,7 +123,8 @@ export const SidebarRail = memo(function SidebarRail({
                 item={item}
                 active={isActive(item.href)}
                 label={labelOf(item)}
-                badgeCount={item.href === "/mail" ? mailUnread : 0}
+                badgeCount={item.href === "/mail" ? mailUnread : item.href === "/feu-de-camp" ? coldCount : 0}
+                badgeLabel={item.href === "/feu-de-camp" ? `${coldCount} froid${coldCount > 1 ? "s" : ""}` : undefined}
               />
             ))}
           </Fragment>

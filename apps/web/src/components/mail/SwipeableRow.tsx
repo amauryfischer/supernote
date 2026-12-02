@@ -27,7 +27,7 @@ const ENGAGE_PX = 10;
 export type SwipeAction = "archive" | "delete";
 
 /** Un email large défile horizontalement : le doigt y appartient au contenu. */
-function ownsHorizontalTouch(target: EventTarget | null, root: HTMLElement): boolean {
+export function ownsHorizontalTouch(target: EventTarget | null, root: HTMLElement): boolean {
   for (let n = target instanceof Element ? target : null; n && n !== root; n = n.parentElement) {
     if (n instanceof HTMLElement && n.isContentEditable) return true;
     if (n.matches("input, textarea, select")) return true;

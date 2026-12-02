@@ -1,6 +1,6 @@
 # Communication
 
-*Last Updated: 2026-12-01*
+*Last Updated: 2026-12-02*
 
 Trois canaux : le thread principal parle au worker, le worker parle au thread principal, et l'application parle au serveur de synchronisation.
 
@@ -73,6 +73,8 @@ Appels REST directs depuis le navigateur, token GIS mis en cache par couverture 
 **Quota.** Gmail compte ~15 000 unités par minute et par utilisateur, tous appareils et onglets cumulés (`threads.get` = 10). Sur un 429, ou un 403 dont le message cite « quota » ou « rateLimit », `googleRequest` refuse sur place tous les appels de la même famille : 60 s, doublés à chaque refus rapproché (max 15 min). La garde vit dans `localStorage` (`supernote.googleQuotaBlock.<famille>`), partagée par les onglets et conservée au rechargement. `fullSync` écrit chaque page dès sa lecture et ne pose le curseur que sur une passe complète ; un full sync tout-ou-rien qui échouait restait dû et se relançait à chaque tick, ce qui maintenait le quota saturé. `/mail` attend le worker avant `loadList`, sinon le repli « live » relisait une page entière de fils à chaque ouverture à froid.
 
 **Miroir partagé par le salon.** Un appareil qui lit Gmail publie son miroir en entités `email_ai_cache` (voir [database.md](database.md)) ; les autres repartent du curseur reçu, donc un simple `history.list`. ⚠️ `OnlineSyncProvider` ne pousse les ops `eac_*` (miroir **et** cache IA) que si le salon a un mot de passe (`config.token`) : un salon libre se lit avec son seul nom. À réception, il émet `MAIL_MIRROR_RECEIVED_EVENT` (`lib/mail-mirror.ts`) et `/mail` relit le miroir local (`useMailList.rereadMirror`) sans appeler Gmail. Oracle : `tests/e2e/09-mail-shared-mirror.spec.ts`.
+
+**Refroidissement.** Les marques de froid (rallumage, mise en cendres d'un mail, date du dernier feu de camp) sont des entités système `cm_<ref>` écrites par la route worker `mail.setCoolingMarks` (`lib/cooling-marks.ts`, sans `.md`), donc synchronisées comme le reste. `components/cooling/useCoolingMarks.ts` est un store partagé : relu à chaque écriture locale (`COOLING_MARKS_EVENT`) et 1,5 s après chaque `supernote:index-progress` (émis par `OnlineSyncProvider` à chaque lot reçu). « Cendres » = label Gmail `Cendres` posé par l'outbox **sans retirer INBOX** (`lib/mail-cendres.ts`) ; une réponse reçue après la marque `ash:` retire le label (auto-rallumage dans `app/mail/page.tsx`).
 
 Les écritures (triage, labels, étoile, lu) passent par l'outbox `mail_outbox` : échec réseau, jeton, 429 ou 5xx ne comptent pas comme tentative, un refus 4xx attend avec backoff. Pas de poll : la vidange part sur `MAIL_OUTBOX_EVENT` (`lib/mail-mirror.ts`), `online`, `visibilitychange`, la reconnexion et le vault prêt. `MailFollowupRunner`, monté dans toute l'app, porte aussi le réveil des reports et les relances.
 

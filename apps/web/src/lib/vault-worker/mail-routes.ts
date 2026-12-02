@@ -8,7 +8,7 @@
 import type { Database } from "./sqlite-adapter";
 import type { RouteHandler, RouterLifecycleHooks } from "./worker-router";
 import { row, rows, runInTransaction, type SqlRow } from "./sql";
-import { EMAIL_AI_CACHE_TYPE_ID, MAIL_ANNOTATION_TYPE_ID, MAIL_COMMITMENT_TYPE_ID } from "./seed-default-types";
+import { COOLING_MARK_TYPE_ID, EMAIL_AI_CACHE_TYPE_ID, MAIL_ANNOTATION_TYPE_ID, MAIL_COMMITMENT_TYPE_ID } from "./seed-default-types";
 import { now, tombstoneAdd } from "./entity-helpers";
 
 /** Helpers du miroir mail dont `sync.applyOps` a besoin pour répercuter les ops reçues. */
@@ -604,6 +604,19 @@ export function buildMailRoutes(
     return { ok: true };
   };
 
+  const mailSetCoolingMarks = async (input: unknown): Promise<unknown> => {
+    const { marks } = input as { marks: Array<{ ref: string; at: number }> };
+    for (const { ref, at } of marks ?? []) {
+      if (!ref || !Number.isFinite(at)) continue;
+      const safe = ref.replace(/[^a-zA-Z0-9_-]/g, "_");
+      upsertSystemEntity(
+        { typeId: COOLING_MARK_TYPE_ID, entityId: `cm_${safe}`, filePath: `@system/cooling/${safe}`, base: { cm_ref: ref } },
+        { cm_at: at },
+      );
+    }
+    return { ok: true };
+  };
+
   const mailGetAiCache = async (input: unknown): Promise<unknown> => {
     const { accountId, threadIds } = input as { accountId: string; threadIds: string[] };
     if (!accountId || !threadIds?.length) return { items: [] };
@@ -968,6 +981,7 @@ export function buildMailRoutes(
       "mail.setAiSummary": mailSetAiSummary,
       "mail.setCommitments": mailSetCommitments,
       "mail.setAnnotation": mailSetAnnotation,
+      "mail.setCoolingMarks": mailSetCoolingMarks,
       "mail.getAiCache": mailGetAiCache,
       "mail.syncUpsert": mailSyncUpsert,
       "mail.applyLocalMutation": mailApplyLocalMutation,

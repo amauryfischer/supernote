@@ -1265,6 +1265,305 @@ html, body {
   }
 }
 
+/* ── Refroidissement (lib/cooling.ts) ──────────────────────────────────────
+ * Le froid a son propre signe, distinct de la braise : la ligne perd du contraste
+ * (tiède puis froid) et un givre remplace la pastille. Le titre reste ≥ 4,5:1. */
+:root {
+  --sn-frost: oklch(0.6 0.09 230);
+}
+[data-theme="dark"] {
+  --sn-frost: oklch(0.78 0.08 225);
+}
+.sn-frost {
+  color: var(--sn-frost);
+  flex-shrink: 0;
+}
+/* Remap des rôles de texte plutôt qu'une opacité : --text-muted tient déjà 4,5:1 en clair et en sombre. */
+[data-cool="warm"] {
+  --text-primary: var(--text-secondary);
+}
+[data-cool="cold"],
+[data-cool="ashed"] {
+  --text-primary: var(--text-muted);
+  --text-secondary: var(--text-muted);
+}
+
+/* ── Tunnel (/tunnel) ────────────────────────────────────────────────────────
+ * La file recule vers le haut (perspective-origin au-dessus de la scène) ; au
+ * point de fuite, un disque de lumière de couleur fixe grandit avec la progression. */
+.sn-tunnel {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-0);
+  color: var(--text-primary);
+  overflow: hidden;
+  --sn-tunnel-light: oklch(0.86 0.13 78);
+}
+/* En sombre, une braise ambre et non une crème : mélangée au fond gris-bleu, la crème virait au kaki. */
+[data-theme="dark"] .sn-tunnel {
+  --sn-tunnel-light: oklch(0.8 0.14 68);
+}
+.sn-tunnel-stage {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  perspective: 900px;
+  perspective-origin: 50% 0;
+}
+/* Hors de la scène : l'en-tête est transparent, la lumière passe dessous au lieu d'être rognée. */
+.sn-tunnel-light {
+  position: absolute;
+  left: 50%;
+  top: calc(3.5rem + 36px);
+  width: 260px;
+  height: 260px;
+  margin: -130px 0 0 -130px;
+  border-radius: 9999px;
+  background: radial-gradient(
+    closest-side,
+    var(--sn-tunnel-light) 18%,
+    color-mix(in oklab, var(--sn-tunnel-light) 80%, transparent) 36%,
+    color-mix(in oklab, var(--sn-tunnel-light) 35%, transparent) 62%,
+    color-mix(in oklab, var(--sn-tunnel-light) 10%, transparent) 82%,
+    transparent
+  );
+  transform: scale(calc(0.6 + var(--p, 0) * 1.4));
+  transition:
+    transform var(--sn-dur-4) var(--sn-ease-glide),
+    top var(--sn-dur-5) var(--sn-ease-glide);
+  pointer-events: none;
+}
+/* Arrivée : la lumière vient au centre et porte le bilan, sans recouvrir tout l'écran. */
+.sn-tunnel[data-finished] .sn-tunnel-light {
+  top: calc(50% + 1.75rem);
+  transform: scale(2.4);
+}
+@media (max-width: 767px) {
+  .sn-tunnel[data-finished] .sn-tunnel-light {
+    transform: scale(2.1);
+  }
+}
+/* À l'arrivée, un disque à bord net s'allume dans le halo : une source, pas une surface teintée. */
+.sn-tunnel-light::after {
+  content: "";
+  position: absolute;
+  inset: 21%;
+  border-radius: inherit;
+  background: var(--sn-tunnel-light);
+  opacity: 0;
+  transition: opacity var(--sn-dur-5) var(--sn-ease-standard);
+}
+.sn-tunnel[data-finished] .sn-tunnel-light::after {
+  opacity: 1;
+}
+.sn-tunnel-done {
+  color: oklch(0.24 0.03 60);
+}
+.sn-tunnel-card {
+  --k: 0;
+  position: absolute;
+  top: 100px;
+  inset-inline: 0;
+  /* Une carte, pas un panneau : elle épouse son contenu et garde ses quatre bords. */
+  display: flex;
+  flex-direction: column;
+  min-height: min(340px, calc(100% - 124px));
+  max-height: calc(100% - 124px);
+  overflow: hidden;
+  margin-inline: auto;
+  width: min(780px, calc(100% - 24px));
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface-1);
+  box-shadow:
+    0 -10px 30px -18px color-mix(in oklab, var(--text-primary) 30%, transparent),
+    0 28px 56px -32px color-mix(in oklab, var(--text-primary) 45%, transparent);
+  transform-origin: 50% 0;
+  transform: translate3d(0, calc(var(--k) * -18px), calc(var(--k) * -100px));
+  touch-action: pan-y;
+  transition:
+    transform var(--sn-dur-4) var(--sn-ease-glide),
+    opacity var(--sn-dur-4) var(--sn-ease-standard),
+    filter var(--sn-dur-4) var(--sn-ease-standard);
+}
+/* Chromium rend le panoramique horizontal à chaque conteneur qui défile : sans ça, le glisser finit en pointercancel. */
+.sn-tunnel-card * {
+  touch-action: pan-y;
+}
+/* Plus loin, plus près de la lumière : les cartes du fond en prennent la teinte. */
+.sn-tunnel-card[data-depth="1"] { background: color-mix(in oklab, var(--surface-1), var(--sn-tunnel-light) 8%); }
+.sn-tunnel-card[data-depth="2"] { background: color-mix(in oklab, var(--surface-1), var(--sn-tunnel-light) 24%); opacity: 0.8; }
+.sn-tunnel-card[data-depth="3"] { background: color-mix(in oklab, var(--surface-1), var(--sn-tunnel-light) 42%); opacity: 0.55; }
+.sn-tunnel-card[data-dragging] {
+  transition: none;
+  box-shadow: inset 0 0 0 calc(1px + var(--pull, 0) * 2px) color-mix(in oklab, var(--tint) calc(var(--pull, 0) * 100%), transparent);
+}
+/* Fait / Laisser mourir : la carte vient vers soi et sort du cadre. Pas maintenant / Rallumer : elle recule au fond. */
+.sn-tunnel-card[data-leave="forward"] {
+  transform: translate3d(0, 8%, 180px);
+  opacity: 0;
+}
+.sn-tunnel-card[data-leave="back"] {
+  transform: translate3d(0, -48px, -460px);
+  opacity: 0;
+}
+.sn-tunnel-kbd {
+  margin-left: 2px;
+  padding: 0 5px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  line-height: 16px;
+  opacity: 0.55;
+}
+@media (hover: none) {
+  .sn-tunnel-kbd { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sn-tunnel-card,
+  .sn-tunnel-light,
+  .sn-tunnel[data-finished] .sn-tunnel-light {
+    transition: none;
+  }
+}
+
+/* ── Feu de camp (/feu-de-camp) ──────────────────────────────────────────────
+ * Scène de nuit, fond UNI (pas de dégradé de surface) : la seule lumière vient
+ * du foyer, un élément posé en bas. Même scène en clair et en sombre. */
+.sn-campfire-scene {
+  color-scheme: dark;
+  --sn-camp-bg: oklch(0.165 0.014 50);
+  --text-primary: oklch(0.95 0.012 75);
+  --text-secondary: oklch(0.82 0.02 65);
+  --text-muted: oklch(0.7 0.022 58);
+  --border: oklch(0.3 0.02 50);
+  --border-subtle: oklch(0.25 0.018 50);
+  --surface-2: oklch(0.215 0.016 50);
+  --surface-3: oklch(0.25 0.018 50);
+  background: var(--sn-camp-bg);
+  color: var(--text-primary);
+}
+/* Le shell mobile réserve 20 px sous la page (saillie du FAB) : sans ça, une bande claire coupe la scène. */
+main:has(.sn-campfire-scene) {
+  --surface-content: oklch(0.165 0.014 50);
+}
+.sn-campfire {
+  position: relative;
+  display: grid;
+  place-items: end center;
+  pointer-events: none;
+}
+.sn-campfire-glow {
+  position: absolute;
+  left: 50%;
+  bottom: 8%;
+  width: 340%;
+  height: 150%;
+  transform: translateX(-50%);
+  border-radius: 9999px;
+  background: radial-gradient(closest-side, color-mix(in oklab, var(--sn-ember) 42%, transparent), transparent);
+  filter: blur(18px);
+  opacity: 0.7;
+  transition: opacity var(--sn-dur-4) var(--sn-ease-standard), transform var(--sn-dur-4) var(--sn-ease-glide);
+}
+.sn-campfire svg {
+  position: relative;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+.sn-flame {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  transition: transform var(--sn-dur-4) var(--sn-ease-spring);
+}
+.sn-campfire[data-flare] .sn-flame {
+  transform: scale(1.22, 1.38);
+}
+.sn-campfire[data-flare] .sn-campfire-glow {
+  opacity: 1;
+  transform: translateX(-50%) scale(1.15);
+}
+.sn-spark {
+  position: absolute;
+  left: 50%;
+  bottom: 38%;
+  width: 3px;
+  height: 3px;
+  border-radius: 9999px;
+  background: oklch(0.86 0.15 75);
+  box-shadow: 0 0 6px 1px color-mix(in oklab, var(--sn-ember) 80%, transparent);
+  opacity: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .sn-flame--outer {
+    animation: sn-flicker 1.9s var(--sn-ease-standard) infinite;
+  }
+  .sn-flame--mid {
+    animation: sn-flicker 1.3s var(--sn-ease-standard) infinite reverse;
+  }
+  .sn-flame--core {
+    animation: sn-flicker 0.9s var(--sn-ease-standard) infinite;
+  }
+  .sn-campfire-glow {
+    animation: sn-glow-breathe 3.2s var(--sn-ease-standard) infinite;
+  }
+  .sn-spark {
+    animation: sn-spark-rise var(--d, 2.6s) var(--sn-ease-out) var(--delay, 0s) infinite;
+  }
+  .sn-campfire[data-flare] .sn-spark {
+    animation-duration: calc(var(--d, 2.6s) * 0.55);
+  }
+  .sn-campfire[data-flare] .sn-flame--outer,
+  .sn-campfire[data-flare] .sn-flame--mid,
+  .sn-campfire[data-flare] .sn-flame--core {
+    animation: none;
+  }
+  /* Laisser mourir : la ligne se cendre et tombe vers le feu. */
+  .sn-ash-out {
+    animation: sn-ash-out 520ms var(--sn-ease-standard) var(--stagger, 0ms) both;
+  }
+  /* Rallumer : la ligne prend la braise et remonte. */
+  .sn-rekindle-out {
+    animation: sn-rekindle-out 560ms var(--sn-ease-glide) both;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sn-ash-out,
+  .sn-rekindle-out {
+    opacity: 0;
+  }
+}
+@keyframes sn-flicker {
+  0%, 100% { transform: scale(1, 1) skewX(0deg); }
+  30% { transform: scale(0.97, 1.07) skewX(-2deg); }
+  60% { transform: scale(1.03, 0.95) skewX(1.5deg); }
+}
+@keyframes sn-glow-breathe {
+  50% { opacity: 0.88; }
+}
+@keyframes sn-spark-rise {
+  0% { opacity: 0; transform: translate(0, 0) scale(1); }
+  12% { opacity: 1; }
+  100% { opacity: 0; transform: translate(var(--x, 0px), -170px) scale(0.3); }
+}
+@keyframes sn-ash-out {
+  0% { opacity: 1; transform: none; filter: none; }
+  35% { opacity: 0.85; filter: grayscale(1); }
+  100% { opacity: 0; transform: translateY(16px) scale(0.97); filter: grayscale(1) blur(3px); }
+}
+@keyframes sn-rekindle-out {
+  0% { box-shadow: none; }
+  40% { box-shadow: 0 0 0 1px color-mix(in oklab, var(--sn-ember) 70%, transparent), 0 0 22px 2px color-mix(in oklab, var(--sn-ember) 40%, transparent); transform: none; opacity: 1; }
+  100% { box-shadow: 0 0 0 1px transparent; transform: translateY(-20px); opacity: 0; }
+}
+
 /* ── Gouttière latérale d'une note ───────────────────────────────────────── */
 
 /* Même arête gauche pour le titre, la barre méta, le texte et le pied. La

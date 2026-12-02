@@ -4,7 +4,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Button, Tooltip } from "@supernote/ui";
 import { Checkbox } from "@supernote/ui";
-import { Star, DotsSixVertical, Sparkle, CaretDown, Checks, Clock, ListChecks, Trash, UsersThree, ArrowBendUpLeft, NotePencil } from "@phosphor-icons/react";
+import { Star, DotsSixVertical, Sparkle, CaretDown, Checks, Clock, ListChecks, Trash, UsersThree, ArrowBendUpLeft, NotePencil, Snowflake } from "@phosphor-icons/react";
 import { displaySubject, type MailAnnotation } from "@/lib/mail-annotations";
 import { isUnsureTally, subjectTally, subjectTallyStamp } from "@/lib/mail-tour";
 import {
@@ -33,6 +33,7 @@ import { SNOOZE_PRESETS, type TriageAction } from "@/lib/mail-triage";
 import type { GmailLabelColor } from "@/lib/gmail";
 import { formatMailDate } from "@/lib/mail-date";
 import { heatLevel, spanLabel } from "@/lib/mail-age";
+import type { CoolStage } from "@/lib/cooling";
 import { avatarColor } from "@/lib/mail-avatar";
 import { PUBLIC_DOMAINS, awaitsMyReply, isSelfAddress } from "@/lib/mail-awaiting";
 import { ContactAvatar } from "@/components/contacts/ContactAvatar";
@@ -77,6 +78,16 @@ interface SharedRowProps {
   tallyStamp: string;
   /** Minute courante : l'âge et la chaleur d'une ligne avancent même quand son contenu ne bouge pas. */
   minute: number;
+  /** threadId → refroidissement (absent = chaud ou hors du froid : Todo, étoilé, en attente, en cendres). */
+  coolStages?: ReadonlyMap<string, MailCool>;
+  /** Label Gmail « Cendres » : ses fils s'éteignent et ne répètent pas l'étiquette. */
+  ashedLabelId?: string | null;
+}
+
+export interface MailCool {
+  stage: Exclude<CoolStage, "hot">;
+  /** Jours depuis que le fil est froid (0 tant qu'il n'est que tiède). */
+  days: number;
 }
 
 // distance 6px → un clic (ouvre le fil) ne déclenche pas un drag. Hors du rendu : des options neuves à chaque
@@ -96,6 +107,11 @@ const MailRow = memo(MailRowView, (a, b) => {
   }
   return true;
 });
+
+function coolLabel(cool: MailCool): string {
+  if (cool.stage === "warm") return "Refroidit";
+  return cool.days > 0 ? `Froid depuis ${cool.days} j` : "Froid";
+}
 
 // Relais stable vers le dernier rappel reçu : une ligne mémoïsée n'appelle jamais une page périmée.
 function useRelay<A extends unknown[]>(fn: ((...args: A) => void) | undefined): ((...args: A) => void) | undefined {
@@ -183,6 +199,8 @@ export function MailOverlayList({
   sections,
   onToggleSection,
   onMarkSectionRead,
+  coolStages,
+  ashedLabelId,
   menuRequest = 0,
   indexAttr = "data-mail-row-index",
   hideLabelId,
@@ -272,6 +290,9 @@ export function MailOverlayList({
   onToggleSection?: (id: MailSectionId) => void;
   /** « Tout marquer lu » sur une section (ids des fils non lus). */
   onMarkSectionRead?: (threadIds: string[]) => void;
+  /** Fils qui refroidissent (clé = threadId). Map stable : sa nouvelle identité redessine toutes les lignes. */
+  coolStages?: ReadonlyMap<string, MailCool>;
+  ashedLabelId?: string | null;
 }) {
   const selectable = Boolean(selectedThreadIds && onToggleRowSelection);
   // Au moins une coche → on garde toutes les cases visibles (mode sélection
@@ -387,6 +408,8 @@ export function MailOverlayList({
     selfNoteIds,
     tallyStamp: subjectTallyStamp(),
     minute: Math.floor(Date.now() / 60_000),
+    coolStages,
+    ashedLabelId,
   };
 
   return (
@@ -590,6 +613,8 @@ function MailRowView({ row, idx, shared }: { row: OverlayRow; idx: number; share
     annotations,
     selfEmails,
     selfNoteIds,
+    coolStages,
+    ashedLabelId,
   } = shared;
 
   const key = row.kind === "single" ? `t:${row.item.id}` : row.key;
@@ -632,6 +657,8 @@ function MailRowView({ row, idx, shared }: { row: OverlayRow; idx: number; share
   // Étoile interactive uniquement sur les lignes « single » (cible de toggle
   // non ambiguë). Pour un groupe, on n'affiche qu'un indicateur passif.
   const singleItem = row.kind === "single" ? row.item : null;
+  const cool = singleItem ? coolStages?.get(singleItem.id) : undefined;
+  const ashed = Boolean(singleItem && ashedLabelId && singleItem.labelIds.includes(ashedLabelId));
   const cursored = selectedIndex === idx;
   const checkState = selectable ? rowCheckState(row, selectedThreadIds!) : "unchecked";
   // Monogramme + aperçu : expéditeur (single / groupe sender) et 1ʳᵉ ligne
@@ -687,6 +714,10 @@ function MailRowView({ row, idx, shared }: { row: OverlayRow; idx: number; share
     awaitsMyReply(it, selfEmails),
   ).length;
   const awaiting = awaitingCount > 0;
+  // L'urgence l'emporte sur le froid (spec) : une balle froide garde sa braise, le givre s'ajoute devant l'âge.
+  // En cendres, on l'a laissée mourir : plus de braise.
+  const cold = cool?.stage === "cold";
+  const ember = awaiting && !ashed;
   const waitMs = Date.now() - new Date(date).getTime();
   const heat = heatLevel(waitMs);
   const lastFromMe = Boolean(singleItem && isSelfAddress(singleItem.from.email, selfEmails) && !selfNoteIds?.has(singleItem.id));
@@ -699,13 +730,13 @@ function MailRowView({ row, idx, shared }: { row: OverlayRow; idx: number; share
       ? { backgroundColor: "var(--accent-subtle)", boxShadow: "inset 2px 0 0 0 var(--accent)" }
       : cursored
         ? { backgroundColor: "var(--surface-2, var(--accent-subtle))", boxShadow: "inset 3px 0 0 0 var(--text-primary)" }
-        : awaiting
+        : ember
           ? { boxShadow: `inset ${heat > 2 ? 3 : 2}px 0 0 0 color-mix(in oklab, ${EMBER} ${HEAT_EDGE[heat]}, transparent)` }
           : undefined;
   const hoverActions = Boolean(singleItem && (onToggleStar || onTaskRow || onSnoozeRow || onTriageRow));
   const chips = singleItem ? (
     <RowLabelChips
-      labelIds={singleItem.labelIds.filter((id) => id !== hideLabelId && !EMAIL_LIKE.test(labelNames?.get(id) ?? ""))}
+      labelIds={singleItem.labelIds.filter((id) => id !== hideLabelId && id !== ashedLabelId && !EMAIL_LIKE.test(labelNames?.get(id) ?? ""))}
       names={labelNames}
       colors={labelColors}
     />
@@ -719,17 +750,23 @@ function MailRowView({ row, idx, shared }: { row: OverlayRow; idx: number; share
       className="h-auto min-h-0 w-full min-w-0 flex-1 justify-start whitespace-normal rounded-none px-2.5 py-1.5 text-left @xl:py-[7px]"
       aria-selected={focused}
     >
-      <span className="grid w-full min-w-0 grid-cols-[10px_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-0.5 @xl:grid-cols-[10px_144px_minmax(0,1fr)_auto] @xl:gap-x-3">
+      <span
+        className="grid w-full min-w-0 grid-cols-[10px_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-0.5 @xl:grid-cols-[10px_144px_minmax(0,1fr)_auto] @xl:gap-x-3"
+        data-cool={ashed ? "ashed" : cool?.stage}
+      >
         <span className="col-start-1 row-start-1 flex items-center justify-center" aria-hidden>
-          {awaiting ? (
+          {ember ? (
             <span className="sn-ember" data-heat={heat} />
           ) : unread ? (
             <span className="h-1.5 w-1.5 rounded-full" style={{ background: "var(--accent)" }} />
+          ) : cold ? (
+            // Taille en style : la règle svg du bouton HeroUI l'étirait à 24 px et grandissait la ligne.
+            <Snowflake size={11} weight="bold" className="sn-frost" style={{ width: 11, height: 11 }} />
           ) : null}
         </span>
-        {(unread || awaiting) && (
+        {(unread || awaiting || cool || ashed) && (
           <span className="sr-only">
-            {[unread && "Non lu", awaiting && "À toi de répondre"].filter(Boolean).join(", ")}
+            {[unread && "Non lu", awaiting && "À toi de répondre", ashed ? "En cendres" : cool && coolLabel(cool)].filter(Boolean).join(", ")}
           </span>
         )}
 
@@ -840,7 +877,7 @@ function MailRowView({ row, idx, shared }: { row: OverlayRow; idx: number; share
           )}
           <span
             className={`min-w-[3.25rem] text-right font-mono tabular-nums ${(awaiting || followed) && age ? "text-[12px] font-semibold" : "text-[11px]"}`}
-            style={{ color: awaiting || followed ? EMBER_INK : unread ? "var(--text-primary)" : "var(--text-muted)" }}
+            style={{ color: (awaiting || followed) && !ashed ? EMBER_INK : unread ? "var(--text-primary)" : "var(--text-muted)" }}
             title={
               age
                 ? `${awaiting ? "Attend ta réponse" : "Sans réponse"} depuis ${age} · ${formatMailDate(date)}`
@@ -848,7 +885,13 @@ function MailRowView({ row, idx, shared }: { row: OverlayRow; idx: number; share
             }
           >
             {/* Balle en jeu (chez moi ou chez eux) : l'âge compte plus que la date. */}
-            {age || formatMailDate(date)}
+            <span className="relative">
+              {cold && awaiting && (
+                // Hors du flux : un glyphe en ligne agrandissait la boîte de ligne de 2 px.
+                <Snowflake size={10} weight="bold" className="sn-frost absolute right-full -top-[2px] mr-1" style={{ width: 10, height: 10 }} aria-hidden />
+              )}
+              {age || formatMailDate(date)}
+            </span>
           </span>
         </span>
       </span>

@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tunnel et feu de camp</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE  : bureau graphique d'un quotidien, sec et exact, pour un développeur qui va construire.
+   IDEA   : la planche d'architecture, frontières en colonnes et flux étiquetés.
+   PICTURE: un grand schéma des quatre frontières, puis le cycle chaud → froid → cendres.
+   COLOUR : fond rose pâle, encre, teal = froid, claret = feu et cendres.
+   TYPE / LAYOUT : Libre Franklin 800 en titre, colonne de 1240 px, tableaux empilés sur mobile. */
+:root{color-scheme:light dark;--bg:light-dark(#ffe3dc,#1c1512);--ink:light-dark(#1a1817,#f3e9e4);--mute:light-dark(#5b514d,#b9aaa3);--line:light-dark(#e9c3b8,#3b2e28);--card:light-dark(#fff3ef,#251c18);--cold:light-dark(#0d7680,#4fb3bc);--fire:light-dark(#990f3d,#e0567f)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Libre Franklin",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,64px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-weight:800;font-size:clamp(30px,4.4vw,48px);line-height:1.05;text-wrap:balance;margin:0 0 14px;max-width:22ch}
+h2{font-weight:800;font-size:24px;line-height:1.15;margin:0 0 12px}
+p{max-width:68ch;margin:0 0 12px}
+.lede{font-size:17px;color:var(--mute)}
+figure{margin:24px 0 0}
+figure svg{width:100%;height:auto;display:block;color:var(--ink)}
+figcaption{font-size:14px;color:var(--mute);margin-top:10px;max-width:80ch}
+table{width:100%;border-collapse:collapse;font-size:15px;margin-top:8px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;font-size:14px;color:var(--mute)}
+code{font-size:13.5px;overflow-wrap:anywhere;background:var(--card);padding:1px 5px;border-radius:4px}
+.new{color:var(--fire);font-weight:600;white-space:nowrap}
+.mod{color:var(--cold);font-weight:600;white-space:nowrap}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:28px}
+.rule{border-left:3px solid var(--fire);padding:4px 0 4px 14px;margin:10px 0}
+.nav{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;margin-top:18px}
+.nav a{color:var(--ink)}
+pre,.scroll{overflow-x:auto}html{scroll-padding-top:24px}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+</style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script></head>
+<body>
+<header class="band"><div class="wrap">
+<h1>Rien ne quitte l'Inbox : le froid se calcule, les cendres sont un label</h1>
+<p class="lede">Architecture du Tunnel, du refroidissement et du feu de camp de Supernote, tirée de la spec du 2026-12-02 et du code existant. Les modules marqués « à créer » portent des noms proposés.</p>
+<nav class="nav"><a href="#frontieres">Frontières et flux</a><a href="#cycle">Cycle d'un élément</a><a href="#composants">Composants</a><a href="#gestes">Gestes</a><a href="#regles">Règles</a></nav>
+</div></header>
+
+<section class="band" id="frontieres" style="padding-top:0"><div class="wrap">
+<h2>Frontières et flux</h2>
+<p>Aucune donnée nouvelle ne passe par le serveur : le froid se calcule dans le navigateur, à partir des dates que le miroir mail et le worker connaissent déjà. Seuls deux écrits sortent : un label Gmail et une notification planifiée.</p>
+<figure>
+<svg viewBox="0 0 1200 520" role="img" aria-label="Quatre colonnes : Gmail API, thread principal du navigateur, worker SQLite, serveur Scalingo. Le thread principal calcule le froid, pose le label Cendres dans Gmail, écrit les rallumages dans le worker et planifie la notification du lundi sur le serveur.">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g fill="none" stroke="currentColor" stroke-opacity=".35" stroke-dasharray="4 5"><line x1="250" y1="20" x2="250" y2="500"/><line x1="790" y1="20" x2="790" y2="500"/><line x1="1000" y1="20" x2="1000" y2="500"/></g>
+<g font-size="13" font-weight="600" fill="currentColor" opacity=".6"><text x="20" y="40">GMAIL API</text><text x="270" y="40">NAVIGATEUR, THREAD PRINCIPAL</text><text x="810" y="40">WORKER SQLITE</text><text x="1020" y="40">SCALINGO</text></g>
+<g font-size="13" fill="currentColor">
+<rect x="20" y="80" width="200" height="74" rx="8" fill="none" stroke="currentColor"/><text x="34" y="108" font-weight="600">Fils + labels</text><text x="34" y="130">INBOX, Todo/…, STARRED</text>
+<rect x="20" y="300" width="200" height="74" rx="8" fill="none" stroke="var(--fire)" stroke-width="2"/><text x="34" y="328" font-weight="600" fill="var(--fire)">Label Cendres</text><text x="34" y="350">INBOX conservé</text>
+
+<rect x="270" y="80" width="230" height="74" rx="8" fill="none" stroke="currentColor"/><text x="284" y="108" font-weight="600">Miroir mail</text><text x="284" y="130">mail-overlay, mail-sections</text>
+<rect x="540" y="80" width="230" height="74" rx="8" fill="none" stroke="var(--cold)" stroke-width="2"/><text x="554" y="108" font-weight="600" fill="var(--cold)">Calcul du froid</text><text x="554" y="130">à créer · 7 j / 14 j</text>
+<rect x="270" y="210" width="230" height="74" rx="8" fill="none" stroke="currentColor"/><text x="284" y="238" font-weight="600">/tunnel</text><text x="284" y="260">file figée, un élément</text>
+<rect x="540" y="210" width="230" height="74" rx="8" fill="none" stroke="var(--fire)" stroke-width="2"/><text x="554" y="238" font-weight="600" fill="var(--fire)">/feu-de-camp</text><text x="554" y="260">semaine + tout l'arriéré</text>
+<rect x="270" y="340" width="500" height="64" rx="8" fill="none" stroke="currentColor"/><text x="284" y="366" font-weight="600">Listes existantes : /mail, /todos, arbre Inbox/</text><text x="284" y="388">signe tiède / froid, section ou dossier Cendres</text>
+<rect x="270" y="430" width="230" height="54" rx="8" fill="none" stroke="currentColor"/><text x="284" y="462" font-weight="600">PushScheduleRunner</text>
+
+<rect x="810" y="80" width="170" height="74" rx="8" fill="none" stroke="currentColor"/><text x="824" y="108" font-weight="600">Tâches, notes</text><text x="824" y="130">updatedAt, dueDate</text>
+<rect x="810" y="210" width="170" height="74" rx="8" fill="none" stroke="var(--fire)" stroke-width="2"/><text x="824" y="238" font-weight="600" fill="var(--fire)">Rallumages</text><text x="824" y="260">entité synchronisée</text>
+<rect x="1020" y="210" width="160" height="74" rx="8" fill="none" stroke="currentColor"/><text x="1034" y="238" font-weight="600">Sync cloud</text><text x="1034" y="260">salon du coffre</text>
+<rect x="1020" y="430" width="160" height="54" rx="8" fill="none" stroke="currentColor"/><text x="1034" y="454" font-weight="600">push-backend</text><text x="1034" y="474">catégorie campfire</text>
+</g>
+<g stroke="currentColor" stroke-width="1.4" fill="none" marker-end="url(#a)">
+<path d="M220 117H266"/><path d="M500 117H536"/><path d="M810 117H774"/><path d="M810 247H774"/>
+<path d="M655 154V206"/><path d="M540 140L500 206"/><path d="M655 154C700 300 700 300 700 336"/>
+<path d="M540 260C380 330 300 330 224 337"/><path d="M770 247H806"/><path d="M980 247H1016"/><path d="M500 457H1016"/>
+</g>
+<g font-size="12" fill="currentColor" opacity=".8">
+<text x="226" y="110">lit</text><text x="506" y="110">lignes</text><text x="778" y="110">dates</text><text x="560" y="182">file froide</text><text x="430" y="182">file active</text>
+<text x="300" y="318">ajoute / retire Cendres</text><text x="702" y="320">signe</text><text x="984" y="240">sync</text><text x="700" y="450">lundi 9 h, texte sans chiffre</text>
+</g>
+</svg>
+<figcaption>Le calcul du froid lit trois sources (miroir mail, tâches, notes) et les dates de rallumage. Laisser mourir un mail n'écrit qu'un label dans Gmail : le fil garde INBOX. Les rallumages vivent dans une entité du coffre, synchronisée entre appareils, jamais dans email_ai_cache.</figcaption>
+</figure>
+</div></section>
+
+<section class="band" id="cycle"><div class="wrap">
+<h2>Cycle d'un élément</h2>
+<figure>
+<svg viewBox="0 0 1200 200" role="img" aria-label="Un élément passe de chaud à tiède à 7 jours, puis à froid à 14 jours. Au feu de camp, il est soit rallumé et redevient chaud, soit laissé mourir et part en Cendres, d'où il peut aussi être rallumé.">
+<defs><marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g font-size="14" fill="currentColor" text-anchor="middle">
+<rect x="20" y="70" width="170" height="60" rx="30" fill="none" stroke="var(--fire)" stroke-width="2"/><text x="105" y="105" font-weight="600">Chaud</text>
+<rect x="270" y="70" width="170" height="60" rx="30" fill="none" stroke="currentColor"/><text x="355" y="105" font-weight="600">Tiède</text>
+<rect x="520" y="70" width="170" height="60" rx="30" fill="none" stroke="var(--cold)" stroke-width="2"/><text x="605" y="105" font-weight="600" fill="var(--cold)">Froid</text>
+<rect x="770" y="70" width="170" height="60" rx="8" fill="none" stroke="currentColor" stroke-dasharray="5 4"/><text x="855" y="105" font-weight="600">Feu de camp</text>
+<rect x="1010" y="70" width="170" height="60" rx="8" fill="none" stroke="var(--fire)" stroke-width="2"/><text x="1095" y="105" font-weight="600" fill="var(--fire)">Cendres</text>
+</g>
+<g stroke="currentColor" stroke-width="1.4" fill="none" marker-end="url(#b)">
+<path d="M190 100H266"/><path d="M440 100H516"/><path d="M690 100H766"/><path d="M940 100H1006"/>
+<path d="M855 70C855 20 105 20 105 66"/><path d="M1095 130C1095 185 105 185 105 134"/>
+</g>
+<g font-size="12" fill="currentColor" opacity=".8" text-anchor="middle">
+<text x="228" y="92">7 j</text><text x="478" y="92">14 j</text><text x="728" y="92">lundi</text><text x="975" y="92">mourir</text>
+<text x="480" y="34">rallumer</text><text x="600" y="176">rallumer depuis Cendres</text>
+</g>
+</svg>
+<figcaption>« Toucher » remet à chaud : dernier message d'un fil, modification d'une tâche ou d'une note Inbox/, ou rallumage. Ouvrir un fil ne compte pas. Une réponse reçue sur un fil en Cendres le rallume : le client retire le label à la synchro suivante. Les fils « On attend » ne refroidissent pas.</figcaption>
+</figure>
+</div></section>
+
+<section class="band" id="composants"><div class="wrap">
+<h2>Composants</h2>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Fichier</th><th>État</th><th>Rôle</th></tr></thead>
+<tbody>
+<tr><td><code>lib/</code> module du froid</td><td class="new">à créer</td><td>Seuils 7 j / 14 j, état chaud/tiède/froid d'un fil, d'une tâche ou d'une note, file du feu de camp. Pur, avec un auto-contrôle par <code>console.assert</code> comme <code>mail-age.ts</code>.</td></tr>
+<tr><td><code>app/tunnel/page.tsx</code></td><td class="new">à créer</td><td>Plein écran, pile en profondeur, gestes clavier et glisser. Deux modes : actif (Fait / Pas maintenant) et feu de camp (Rallumer / Mourir).</td></tr>
+<tr><td><code>app/feu-de-camp/page.tsx</code></td><td class="new">à créer</td><td>Liste groupée Mails / Tâches / Notes, tout coché, « Laisser mourir (n) », « Un par un » vers le Tunnel.</td></tr>
+<tr><td>Entité de rallumage</td><td class="new">à créer</td><td>Dans le worker, synchronisée par le salon cloud, sur le modèle de <code>mail_commitment</code>.</td></tr>
+<tr><td><code>lib/mail-sections.ts</code></td><td class="mod">modifié</td><td>Section « Cendres » après « Plus ancien », repliée, en-tête et compteur visibles même à 0 (aujourd'hui, une section vide est supprimée : à ajouter).</td></tr>
+<tr><td><code>components/mail/MailOverlayList.tsx</code></td><td class="mod">modifié</td><td>Signe tiède / froid sur la ligne. Les braises « À toi » restent intactes.</td></tr>
+<tr><td><code>app/todos/page.tsx</code></td><td class="mod">modifié</td><td>Signe du froid, groupe « Cendres » en bas.</td></tr>
+<tr><td><code>components/notes/FileTree.tsx</code></td><td class="mod">modifié</td><td>Signe du froid sur les notes de <code>Inbox/</code>, dossier <code>Inbox/Cendres/</code>.</td></tr>
+<tr><td><code>push-backend.mjs</code>, <code>PushScheduleRunner.tsx</code></td><td class="mod">modifié</td><td>Catégorie <code>campfire</code> (+ <code>sw.js</code>, préférences), lundi 9 h, texte figé sans chiffre, lien vers <code>/feu-de-camp</code>.</td></tr>
+<tr><td><code>router.tsx</code>, rail, <code>MoreDrawer.tsx</code></td><td class="mod">modifié</td><td>Deux routes, une entrée de navigation avec le compteur d'éléments froids sur desktop et sur mobile.</td></tr>
+</tbody></table></div>
+</div></section>
+
+<section class="band" id="gestes"><div class="wrap">
+<h2>Gestes du Tunnel</h2>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Geste</th><th>Desktop</th><th>Mobile</th><th>Effet dans Gmail</th></tr></thead>
+<tbody>
+<tr><td>Fait</td><td><code>e</code></td><td>glisser à droite</td><td>le « Fait » actuel (mail), tâche cochée</td></tr>
+<tr><td>Pas maintenant</td><td><code>→</code> ou <code>n</code></td><td>glisser à gauche</td><td>aucun : fin de file, session seulement</td></tr>
+<tr><td>Laisser mourir</td><td><code>e</code> en mode feu de camp</td><td>glisser à droite</td><td>ajoute le label Cendres, garde INBOX</td></tr>
+<tr><td>Rallumer</td><td><code>→</code> en mode feu de camp</td><td>glisser à gauche</td><td>retire Cendres, date de rallumage</td></tr>
+<tr><td>Sortir</td><td><code>Échap</code></td><td>bouton fermer</td><td>aucun</td></tr>
+</tbody></table></div>
+</div></section>
+
+<section class="band" id="regles"><div class="wrap">
+<h2>Règles qui tiennent l'ensemble</h2>
+<div class="cols">
+<div><p class="rule">Rien ne disparaît de la vue : pas d'archivage, pas de masquage. Un mail en Cendres reste dans l'Inbox Gmail, comme les labels Todo/….</p>
+<p class="rule">« Pas maintenant » n'utilise pas le « Reporter » actuel, qui sort le mail de l'Inbox et garde la date sur un seul appareil.</p></div>
+<div><p class="rule">Le froid a son propre signe (contraste, givre). La braise garde ses deux sens actuels : note récente, mail qui attend.</p>
+<p class="rule">Effets par le système motion <code>--sn-*</code>, coupés en reduced-motion. La lumière vient d'éléments, jamais d'un fond dégradé.</p></div>
+</div>
+</div></section>
+</body>
+</html>

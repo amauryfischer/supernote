@@ -302,6 +302,17 @@ export type SetAnnotationInput = z.infer<typeof SetAnnotationInput>;
 export const SetAnnotationOutput = z.object({ ok: z.boolean() });
 export type SetAnnotationOutput = z.infer<typeof SetAnnotationOutput>;
 
+// ── mail.setCoolingMarks ───────────────────────────────────────────────────
+// Dates de rallumage / mise en cendres / dernier feu de camp : entités cooling_mark, synchronisées.
+
+export const SetCoolingMarksInput = z.object({
+  marks: z.array(z.object({ ref: z.string().min(1), at: z.number() })),
+});
+export type SetCoolingMarksInput = z.infer<typeof SetCoolingMarksInput>;
+
+export const SetCoolingMarksOutput = z.object({ ok: z.boolean() });
+export type SetCoolingMarksOutput = z.infer<typeof SetCoolingMarksOutput>;
+
 // ── mail.getAiCache ────────────────────────────────────────────────────────
 // Bulk read AI classification + summary for a list of threads (used by hooks
 // to hydrate on mount without a full listThreads call).

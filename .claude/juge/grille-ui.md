@@ -38,3 +38,13 @@ Référence de comparaison : Linear, Superhuman, Shortwave. Cible 9/10.
 - Critère ajouté, à juger avant tout autre : **fonction différenciante mise en avant**. L'écran montre-t-il, sans qu'on la cherche, une chose qu'un client mail ne fait pas et qui sert son suivi réel ? Une fonction enfouie dans un menu ne compte pas.
 - Demandé par Amaury le 2026-11-26 : ordre du jour des réunions (labels rapprochés de l'agenda) et sujet à plusieurs fils (qui a répondu, qui manque). Ces deux surfaces sont donc validées dans leur principe ; leur exécution reste à juger par lui.
 - Garde-fou repris de l'aiguillage : l'ordre du jour n'existe que rattaché à une réunion à venir. Une liste permanente de labels serait l'aiguillage sous un autre nom.
+
+## Décisions verrouillées (2026-12-02, Tunnel et feu de camp)
+
+- Tunnel (un élément à la fois, deux gestes) et Tout refroidit (le non-touché pâlit, feu de camp hebdo) : validés dans leur principe par Amaury. Il les veut « sympas, jolis, immersifs, avec du caractère ».
+- Les notes à soi restent des mails (il s'en sert hors Supernote). Ne jamais proposer de les sortir de Gmail.
+- Laisser mourir ≠ archiver : un mail va dans le label Gmail `Cendres` qui **garde INBOX**, avec sa section visible dans /mail (« archive = perdu visuellement »). Rien n'est archivé ni masqué automatiquement.
+- Feu de camp : semaine (depuis le dernier feu) par défaut + « Tout l'arriéré » à tout moment ; liste groupée ET passage un par un dans le Tunnel.
+- Pas de dégradé de fond de surface : la lumière vient d'éléments (foyer, disque au point de fuite).
+- Une ligne « À toi de répondre » froide **garde sa braise** et prend le givre à côté de l'âge : l'urgence l'emporte sur le froid (spec validée, ligne 70). Ne pas demander de retirer la braise.
+- La flamme veut dire « laisser mourir » (brûler) ; « Rallumer » porte la flèche de retour.

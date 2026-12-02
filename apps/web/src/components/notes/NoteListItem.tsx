@@ -1,9 +1,10 @@
 "use client";
 
-import { Archive, ArrowUUpLeft, Copy, DotsThree, DotsSixVertical, FolderOpen, Plugs, PushPin, PushPinSlash, Trash } from "@phosphor-icons/react";
+import { Archive, ArrowUUpLeft, Copy, DotsThree, DotsSixVertical, FolderOpen, Plugs, PushPin, PushPinSlash, Snowflake, Trash } from "@phosphor-icons/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { formatRelativeDate, type Note } from "./fixtures";
+import { coolTitle, useInboxNoteCool } from "@/components/cooling/useInboxNoteCool";
 import { useTranslations } from "next-intl";
 import {
   ContextMenu,
@@ -62,6 +63,7 @@ interface NoteListItemProps {
 
 export function NoteListItem({ note, isActive, onClick, onHover, getPreview, onDelete, sortable, onRename, onArchive, onDragNote, mountLabel, parentLabel, onPin, onDuplicate, onMove }: NoteListItemProps) {
   const [hovered, setHovered] = useState(false);
+  const cool = useInboxNoteCool(note);
   const [dragging, setDragging] = useState(false);
   useEffect(() => {
     if (!dragging) return undefined;
@@ -530,7 +532,7 @@ export function NoteListItem({ note, isActive, onClick, onHover, getPreview, onD
           cursor: onDragNote && !isRenaming ? "grab" : undefined,
         }}
       >
-        <div className="px-4 py-3">
+        <div className="px-4 py-3" data-cool={isActive ? undefined : cool?.stage}>
           <div className="flex items-start justify-between gap-2">
             {isRenaming ? (
               <InlineNoteRenameInput
@@ -565,6 +567,12 @@ export function NoteListItem({ note, isActive, onClick, onHover, getPreview, onD
                     className="ml-auto mt-1 flex-shrink-0"
                     style={{ color: "var(--text-secondary)" }}
                   />
+                )}
+                {cool?.stage === "cold" && (
+                  <span className="mt-1 flex-shrink-0" title={coolTitle(cool)}>
+                    <Snowflake size={11} weight="bold" className="sn-frost" aria-hidden />
+                    <span className="sr-only">{coolTitle(cool)}</span>
+                  </span>
                 )}
                 <span
                   className="flex-shrink-0 text-[11px]"
