@@ -140,6 +140,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { isAttachmentPath } from "@/lib/attachments-path";
+import { nestSubpages } from "@/lib/subpages";
 
 // ── Persisted expanded-folder state ───────────────────────────────────────────
 //
@@ -185,6 +186,32 @@ function writeExpandedToStorage(map: Map<string, boolean>) {
       ? arr.slice(arr.length - EXPANDED_MAX_PERSISTED)
       : arr;
     window.localStorage.setItem(EXPANDED_STORAGE_KEY, JSON.stringify(trimmed));
+  } catch {
+    /* quota / disabled storage — best-effort */
+  }
+}
+
+// Notes à sous-pages : repliées par défaut (un wiki de 50 pages ne doit pas
+// encombrer l'arbre), donc on ne persiste que les ids explicitement dépliés.
+const SUBPAGES_EXPANDED_STORAGE_KEY = "supernote.notes.tree.subpagesExpanded";
+
+function readSubpagesExpanded(): Set<string> {
+  if (typeof window === "undefined") return new Set();
+  try {
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(SUBPAGES_EXPANDED_STORAGE_KEY) ?? "[]");
+    return new Set(Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function writeSubpagesExpanded(ids: Set<string>) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      SUBPAGES_EXPANDED_STORAGE_KEY,
+      JSON.stringify(Array.from(ids).slice(-EXPANDED_MAX_PERSISTED)),
+    );
   } catch {
     /* quota / disabled storage — best-effort */
   }
@@ -288,8 +315,13 @@ export interface TreeNote {
 const NOTES_PER_FOLDER_CAP = 50;
 
 interface NoteTreeContextValue {
-  /** Notes directes par chemin de dossier, déjà triées par titre. */
+  /** Notes de premier niveau par chemin de dossier, déjà triées par titre. */
   notesByFolder: Map<string, TreeNote[]>;
+  /** Sous-pages rangées sous leur parente (cf. lib/subpages), par id de parente. */
+  childrenOf: Map<string, TreeNote[]>;
+  /** Ids des notes à sous-pages dépliées. */
+  subpagesOpen: Set<string>;
+  setSubpagesOpen: ((id: string, open: boolean) => void) | null;
   selectedNoteId: string | null;
   onSelectNote: ((id: string) => void) | null;
   /** Renommage inline (double-clic / F2 / menu contextuel). */
@@ -310,6 +342,9 @@ interface NoteTreeContextValue {
 
 const NoteTreeContext = createContext<NoteTreeContextValue>({
   notesByFolder: new Map(),
+  childrenOf: new Map(),
+  subpagesOpen: new Set(),
+  setSubpagesOpen: null,
   selectedNoteId: null,
   onSelectNote: null,
   onRenameNote: null,
@@ -319,16 +354,13 @@ const NoteTreeContext = createContext<NoteTreeContextValue>({
   openContextMenuAt: null,
 });
 
-/** Indexe les notes par dossier direct, chaque bucket trié par titre. */
+/** Indexe les notes par dossier direct, ordre d'entrée conservé (déjà trié par titre). */
 function buildNotesByFolder(notes: ReadonlyArray<TreeNote>): Map<string, TreeNote[]> {
   const map = new Map<string, TreeNote[]>();
   for (const note of notes) {
     const bucket = map.get(note.folderPath);
     if (bucket) bucket.push(note);
     else map.set(note.folderPath, [note]);
-  }
-  for (const bucket of map.values()) {
-    bucket.sort((a, b) => a.title.localeCompare(b.title, "fr", { sensitivity: "base" }));
   }
   return map;
 }
@@ -369,6 +401,13 @@ const INACTIVE_FILTER: TreeFilterValue = {
 
 const TreeFilterContext = createContext<TreeFilterValue>(INACTIVE_FILTER);
 
+/** id d'une sous-page → id de sa parente. */
+function subpageParents(childrenOf: ReadonlyMap<string, TreeNote[]>): Map<string, string> {
+  const parents = new Map<string, string>();
+  for (const [parentId, kids] of childrenOf) for (const kid of kids) parents.set(kid.id, parentId);
+  return parents;
+}
+
 /**
  * Calcule l'ensemble des nœuds visibles pour une requête.
  *
@@ -382,6 +421,7 @@ function computeTreeFilter(
   query: string,
   folders: FolderType[],
   notes: ReadonlyArray<TreeNote>,
+  childrenOf: ReadonlyMap<string, TreeNote[]>,
 ): TreeFilterValue {
   const needle = foldText(query.trim());
   if (!needle) return INACTIVE_FILTER;
@@ -409,6 +449,12 @@ function computeTreeFilter(
     if (!foldText(note.title).includes(needle)) continue;
     noteIds.add(note.id);
     if (note.folderPath) keepWithAncestors(note.folderPath);
+  }
+
+  // Une sous-page qui correspond garde ses parentes, sinon elle serait déracinée.
+  const parents = subpageParents(childrenOf);
+  for (const id of [...noteIds]) {
+    for (let p = parents.get(id); p && !noteIds.has(p); p = parents.get(p)) noteIds.add(p);
   }
 
   return { query: needle, folderPaths, noteIds };
@@ -938,10 +984,46 @@ export function FileTree({
 
   // Index notes → dossier direct, calculé UNE fois par changement de liste
   // (chaque FolderNode y lit ses notes en O(1) au lieu de rescanner le tableau).
-  const notesByFolder = useMemo(() => buildNotesByFolder(notes), [notes]);
+  // Tri avant imbrication : l'ordre d'entrée est celui des fratries, enfants compris.
+  const nested = useMemo(
+    () => nestSubpages([...notes].sort((a, b) => a.title.localeCompare(b.title, "fr", { sensitivity: "base" }))),
+    [notes],
+  );
+  const notesByFolder = useMemo(() => buildNotesByFolder(nested.topLevel), [nested]);
+
+  const [subpagesOpen, setSubpagesOpenState] = useState<Set<string>>(readSubpagesExpanded);
+  useEffect(() => {
+    writeSubpagesExpanded(subpagesOpen);
+  }, [subpagesOpen]);
+  const setSubpagesOpen = useCallback((id: string, open: boolean) => {
+    setSubpagesOpenState((prev) => {
+      if (prev.has(id) === open) return prev;
+      const next = new Set(prev);
+      if (open) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+
+  // Ouvrir une sous-page déplie ses parentes, une seule fois par note : replier
+  // la branche ensuite (ou un rechargement de `notes`) ne doit pas la rouvrir.
+  const autoOpenedFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!selectedNoteId || autoOpenedFor.current === selectedNoteId) return;
+    const parents = subpageParents(nested.childrenOf);
+    const chain: string[] = [];
+    for (let p = parents.get(selectedNoteId); p; p = parents.get(p)) chain.push(p);
+    if (chain.length === 0) return;
+    autoOpenedFor.current = selectedNoteId;
+    setSubpagesOpenState((prev) => (chain.every((id) => prev.has(id)) ? prev : new Set([...prev, ...chain])));
+  }, [selectedNoteId, nested]);
+
   const noteCtx = useMemo<NoteTreeContextValue>(
     () => ({
       notesByFolder,
+      childrenOf: nested.childrenOf,
+      subpagesOpen,
+      setSubpagesOpen,
       selectedNoteId,
       onSelectNote: onSelectNote ?? null,
       onRenameNote: onRenameNote ?? null,
@@ -952,6 +1034,9 @@ export function FileTree({
     }),
     [
       notesByFolder,
+      nested.childrenOf,
+      subpagesOpen,
+      setSubpagesOpen,
       selectedNoteId,
       onSelectNote,
       onRenameNote,
@@ -1049,8 +1134,8 @@ export function FileTree({
   // ── Filtre ────────────────────────────────────────────────────────────────
   const [filterQuery, setFilterQuery] = useState("");
   const treeFilter = useMemo(
-    () => computeTreeFilter(filterQuery, folders, notes),
-    [filterQuery, folders, notes],
+    () => computeTreeFilter(filterQuery, folders, notes, nested.childrenOf),
+    [filterQuery, folders, notes, nested.childrenOf],
   );
   const filterActive = treeFilter.query.length > 0;
   const filterEmpty =
@@ -2392,7 +2477,7 @@ function NoteRows({ notes, depth, folderPath, onSelectFolder }: NoteRowsProps) {
   return (
     <>
       {visible.map((note) => (
-        <NoteRow key={note.id} note={note} depth={depth} />
+        <NoteBranch key={note.id} note={note} depth={depth} />
       ))}
       {hidden > 0 && (
         <button
@@ -2414,6 +2499,44 @@ function NoteRows({ notes, depth, folderPath, onSelectFolder }: NoteRowsProps) {
 }
 
 /**
+ * Une note et ses sous-pages. Sans enfant, c'est la rangée seule ; sinon un
+ * bloc `.sn-tree-branch` (comme un dossier) dont les rangées restent enfants
+ * DIRECTS, faute de quoi le chemin allumé ne trace pas le tronc.
+ */
+function NoteBranch({ note, depth }: { note: TreeNote; depth: number }) {
+  const { childrenOf, subpagesOpen, setSubpagesOpen } = useContext(NoteTreeContext);
+  const treeFilter = useContext(TreeFilterContext);
+  const filtering = treeFilter.query.length > 0;
+  const all = childrenOf.get(note.id);
+  const kids = filtering ? all?.filter((n) => treeFilter.noteIds.has(n.id)) : all;
+  if (!kids || kids.length === 0) return <NoteRow note={note} depth={depth} />;
+
+  // Sous filtre tout est déplié, sans écraser l'état choisi (cf. `isExpanded`).
+  const expanded = filtering || subpagesOpen.has(note.id);
+  return (
+    <div>
+      <NoteRow
+        note={note}
+        depth={depth}
+        subpages={{ expanded, toggle: () => setSubpagesOpen?.(note.id, !expanded) }}
+      />
+      {expanded && (
+        <div className="sn-tree-expand">
+          <div
+            className="sn-tree-expand__inner sn-tree-branch"
+            style={{ ["--sn-tree-guide-x" as string]: `${guideX(depth)}px` }}
+          >
+            {kids.map((kid) => (
+              <NoteBranch key={kid.id} note={kid} depth={depth + 1} />
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
  * Une note dans l'arbre. Alignée sur le titre des sous-dossiers de même
  * niveau : un espaceur de 16px occupe la colonne du chevron (une note n'a rien
  * à déplier), puis glyphe + titre. Draggable en natif (cf. `beginNoteDrag`)
@@ -2424,7 +2547,16 @@ function NoteRows({ notes, depth, folderPath, onSelectFolder }: NoteRowsProps) {
  * souris, appui long au doigt, touche Menu au clavier — comme les lignes de
  * dossier, et sans bouton « … » qui viendrait se poser sur le titre.
  */
-function NoteRow({ note, depth }: { note: TreeNote; depth: number }) {
+function NoteRow({
+  note,
+  depth,
+  subpages,
+}: {
+  note: TreeNote;
+  depth: number;
+  /** Présent seulement si la note a des sous-pages visibles. */
+  subpages?: { expanded: boolean; toggle: () => void };
+}) {
   const {
     selectedNoteId,
     onSelectNote,
@@ -2534,6 +2666,29 @@ function NoteRow({ note, depth }: { note: TreeNote; depth: number }) {
     rowRef.current?.scrollIntoView({ block: "nearest" });
   }, [isSelected]);
 
+  // Même gabarit que le chevron des dossiers (voir FolderNode : aria-hidden,
+  // l'état passe par `aria-expanded` sur la rangée). Sur téléphone la cible
+  // déborde de 8px sur la droite pour atteindre 32px de large.
+  const chevron = subpages ? (
+    <span
+      aria-hidden
+      className="relative flex w-4 flex-shrink-0 cursor-pointer items-center justify-center self-stretch before:absolute before:-inset-y-1 before:-left-2 before:right-0 before:content-[''] max-md:before:-right-2"
+      onClick={(e) => {
+        e.stopPropagation();
+        subpages.toggle();
+      }}
+    >
+      <span
+        className="sn-motion-glide flex items-center justify-center"
+        style={{ transform: subpages.expanded ? "rotate(90deg)" : "rotate(0deg)" }}
+      >
+        <CaretRight size={12} />
+      </span>
+    </span>
+  ) : (
+    <span aria-hidden className="w-4 flex-shrink-0" />
+  );
+
   return (
     <div
       ref={(el) => { rowRef.current = el; dragNodeRef(el); }}
@@ -2566,7 +2721,7 @@ function NoteRow({ note, depth }: { note: TreeNote; depth: number }) {
           className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 py-1.5 text-sm"
           style={rowStyle}
         >
-          <span aria-hidden className="w-4 flex-shrink-0" />
+          {chevron}
           <NoteGlyph note={note} color={isSelected ? "var(--sn-domain)" : "var(--text-muted)"} />
           <InlineRenameInput
             initialValue={note.title}
@@ -2591,6 +2746,17 @@ function NoteRow({ note, depth }: { note: TreeNote; depth: number }) {
             }
             onSelectNote?.(note.id);
           }}
+          aria-expanded={subpages?.expanded}
+          onKeyDown={(e) => {
+            if (!subpages) return;
+            if (e.key === "ArrowRight" && !subpages.expanded) {
+              e.preventDefault();
+              subpages.toggle();
+            } else if (e.key === "ArrowLeft" && subpages.expanded) {
+              e.preventDefault();
+              subpages.toggle();
+            }
+          }}
           {...longPress}
           // Voir FolderNode : on ré-enveloppe onTouchStart pour désarmer le
           // drapeau à chaque nouvel appui.
@@ -2606,9 +2772,9 @@ function NoteRow({ note, depth }: { note: TreeNote; depth: number }) {
           className="sn-motion-colors flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 py-1.5 text-sm hover:bg-[var(--surface-2)]"
           style={rowStyle}
         >
-          {/* Colonne du chevron, laissée vide : aligne le glyphe des notes sur
-              celui des sous-dossiers de même niveau. */}
-          <span aria-hidden className="w-4 flex-shrink-0" />
+          {/* Sans sous-page la colonne du chevron reste vide : elle aligne le
+              glyphe des notes sur celui des sous-dossiers de même niveau. */}
+          {chevron}
           <NoteGlyph note={note} color={isSelected ? "var(--sn-domain)" : "var(--text-muted)"} />
           {/* Pas de double-clic « renommer » : le premier clic navigue déjà vers la note et démonterait l'input. */}
           <span className="min-w-0 truncate text-left">{note.title || "Sans titre"}</span>
