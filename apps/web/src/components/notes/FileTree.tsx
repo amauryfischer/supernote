@@ -2514,7 +2514,7 @@ function NoteBranch({ note, depth }: { note: TreeNote; depth: number }) {
   // Sous filtre tout est déplié, sans écraser l'état choisi (cf. `isExpanded`).
   const expanded = filtering || subpagesOpen.has(note.id);
   return (
-    <div>
+    <div data-note-branch>
       <NoteRow
         note={note}
         depth={depth}
@@ -2667,12 +2667,12 @@ function NoteRow({
   }, [isSelected]);
 
   // Même gabarit que le chevron des dossiers (voir FolderNode : aria-hidden,
-  // l'état passe par `aria-expanded` sur la rangée). Sur téléphone la cible
+  // l'état passe par `aria-expanded` sur la rangée). Au doigt la cible
   // déborde de 8px sur la droite pour atteindre 32px de large.
   const chevron = subpages ? (
     <span
       aria-hidden
-      className="relative flex w-4 flex-shrink-0 cursor-pointer items-center justify-center self-stretch before:absolute before:-inset-y-1 before:-left-2 before:right-0 before:content-[''] max-md:before:-right-2"
+      className="relative flex w-4 flex-shrink-0 cursor-pointer items-center justify-center self-stretch before:absolute before:-inset-y-1 before:-left-2 before:right-0 before:content-[''] any-pointer-coarse:before:-right-2"
       onClick={(e) => {
         e.stopPropagation();
         subpages.toggle();

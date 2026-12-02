@@ -1211,6 +1211,7 @@ html, body {
   height: 16.75px;
 }
 [data-folder-drop]:has([data-tree-current]) > .sn-tree-elbow::before,
+[data-note-branch]:has([data-tree-current]) > .sn-tree-elbow::before,
 .sn-tree-elbow[data-tree-current]::before {
   height: 1.5px;
   background: var(--sn-domain);

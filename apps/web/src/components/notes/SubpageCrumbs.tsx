@@ -27,14 +27,14 @@ export function SubpageCrumbs({ parentId }: { parentId: string | null }) {
           role="img"
           aria-label={`Pages masquées : ${hidden.map((h) => h.title).join(", ")}`}
           title={hidden.map((h) => h.title).join(" › ")}
-          className="inline-flex min-h-8 items-center px-1 md:min-h-0"
+          className="inline-flex items-center px-1"
         >
           …
         </span>
       ) : (
         <Link
           href={`/notes/${a.id}?folder=${encodeURIComponent(a.folderPath)}`}
-          className="inline-flex min-h-8 max-w-[10rem] items-center rounded px-1 py-0.5 transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)] md:min-h-0 md:max-w-[16rem]"
+          className="sn-hit sn-motion-colors inline-flex max-w-[10rem] items-center rounded px-1 py-0.5 hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)] md:max-w-[16rem]"
         >
           <span className="truncate">{a.title}</span>
         </Link>
