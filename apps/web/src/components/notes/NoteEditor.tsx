@@ -40,7 +40,7 @@ import { GmailPickerModal } from "./GmailPickerModal";
 import { useCreateDraft } from "./useCreateDraft";
 import { renderSubpageCard } from "./SubpageCard";
 import { SubpageCrumbs } from "./SubpageCrumbs";
-import { useCreateSubpage } from "./useSubpages";
+import { takeTypeAhead, useCreateSubpage } from "./useSubpages";
 import { parentIdOf } from "@/lib/subpages";
 import { useGmailConnected } from "@/hooks/useGmailConnected";
 import { Button, useToast } from "@supernote/ui";
@@ -1851,6 +1851,7 @@ export function NoteEditor({ note, dimBlocks = false }: NoteEditorProps) {
         // La carte vient d'entrer dans le corps : la sauver avant de partir, sinon elle se perd.
         await updateNote(note.id, titleRef.current, bodyRef.current);
       } catch {
+        takeTypeAhead();
         setSaveStatus("error");
         showToast("Échec de l'enregistrement : la sous-page n'a pas été ouverte");
         return;
@@ -1864,8 +1865,11 @@ export function NoteEditor({ note, dimBlocks = false }: NoteEditorProps) {
   useEffect(() => {
     if (pendingTitleFocus !== note.id) return;
     pendingTitleFocus = null;
+    const typed = takeTypeAhead();
     titleFieldRef.current?.focus();
     titleFieldRef.current?.select();
+    // insertText passe par onChange : sauvegarde et liste suivent comme une vraie frappe.
+    if (typed) document.execCommand("insertText", false, typed);
   }, [note.id]);
   const { folders } = useFolderTree();
   const domainVars = useMemo(() => folderDomainVars(note.folderPath, folders), [note.folderPath, folders]);
