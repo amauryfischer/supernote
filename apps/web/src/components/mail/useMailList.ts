@@ -286,7 +286,8 @@ export function useMailList({
 
   const rereadMirror = useCallback(async (): Promise<ThreadListItem[]> => {
     if (!mirrorAvailable() || !accountId) return [];
-    const reqId = ++loadReqRef.current;
+    // Sans prendre un nouveau jeton : le salon arrive pendant une synchro, dont la relecture finale doit passer.
+    const reqId = loadReqRef.current;
     const [items, labels] = await Promise.all([
       mirrorListThreads(accountId, { labelId: "INBOX", limit: 500 }),
       mirrorListLabels(accountId),

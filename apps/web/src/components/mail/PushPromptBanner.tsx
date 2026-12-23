@@ -24,7 +24,7 @@ const COPY = {
   ask: "Reçois tes mails, rappels et relances même Supernote fermé.",
   protect: "Protège ton salon par un mot de passe pour recevoir les notifications app fermée.",
   install: "Ajoute Supernote à l'écran d'accueil pour recevoir les notifications.",
-  grant: "Affiche l'expéditeur et l'objet des mails dans les notifications, même Supernote fermé.",
+  grant: "Garde ta boîte à jour et affiche l'expéditeur et l'objet dans les notifications, même Supernote fermé.",
 } as const;
 
 export function PushPromptBanner({ onOpenSync }: { onOpenSync: () => void }) {

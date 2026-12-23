@@ -81,9 +81,13 @@ export async function createPushStore() {
   const db = await openDb();
   await db.exec(SCHEMA);
   // SQLite n'a pas de « ADD COLUMN IF NOT EXISTS » : on tente, et une colonne déjà là n'est pas une erreur.
-  for (const column of ["label TEXT", "prefs TEXT"]) {
+  for (const [table, column] of [
+    ["push_subscription", "label TEXT"],
+    ["push_subscription", "prefs TEXT"],
+    ["push_mail_watch", "mirrorhistoryid TEXT"],
+  ]) {
     try {
-      await db.exec(`ALTER TABLE push_subscription ADD COLUMN ${column}`);
+      await db.exec(`ALTER TABLE ${table} ADD COLUMN ${column}`);
     } catch (err) {
       // 42701 = duplicate_column chez Postgres, indépendant de la langue du serveur.
       if (err?.code !== "42701" && !/duplicate|already exists/i.test(String(err?.message ?? err))) throw err;
@@ -153,6 +157,10 @@ export async function createPushStore() {
       ),
     listMailWatchVaults: async (email) =>
       (await db.all(`SELECT vault FROM push_mail_watch WHERE email = ?`, [email])).map((r) => r.vault),
+    getMirrorCursor: async (email, vault) =>
+      (await db.all(`SELECT mirrorhistoryid FROM push_mail_watch WHERE email = ? AND vault = ?`, [email, vault]))[0]?.mirrorhistoryid ?? null,
+    setMirrorCursor: (email, vault, historyId) =>
+      db.run(`UPDATE push_mail_watch SET mirrorhistoryid = ? WHERE email = ? AND vault = ?`, [historyId, email, vault]),
     purgeMailWatch: (before) => db.run(`DELETE FROM push_mail_watch WHERE updatedat < ?`, [before]),
     touchMailWatch: (email) =>
       db.run(`UPDATE push_mail_watch SET updatedat = ? WHERE email = ?`, [Date.now(), email]),
@@ -166,6 +174,7 @@ export async function createPushStore() {
       ),
     getMailGrant: async (email) =>
       (await db.all(`SELECT email, clientid, refreshtoken, lasthistoryid FROM push_mail_grant WHERE email = ?`, [email]))[0] ?? null,
+    listMailGrantEmails: async () => (await db.all(`SELECT email FROM push_mail_grant`, [])).map((r) => r.email),
     setMailGrantHistory: (email, historyId) =>
       db.run(`UPDATE push_mail_grant SET lasthistoryid = ? WHERE email = ?`, [historyId, email]),
     listStaleMailGrants: (before) =>

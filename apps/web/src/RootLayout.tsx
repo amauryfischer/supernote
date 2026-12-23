@@ -33,6 +33,7 @@ import { InboxAutoSort } from "@/lib/ai/InboxAutoSort";
 import { MailOutgoingRunner } from "@/components/mail/MailOutgoingRunner";
 import { MailFollowupRunner } from "@/components/mail/MailFollowupRunner";
 import { CommitmentsRunner } from "@/components/mail/CommitmentsRunner";
+import { MailSyncRunner } from "@/components/mail/MailSyncRunner";
 import { CalendarRunner } from "@/components/agenda/CalendarRunner";
 import { DriveSyncRunner } from "@/lib/drive-sync/DriveSyncRunner";
 import { DriveSyncPicker } from "@/lib/drive-sync/DriveSyncPicker";
@@ -79,6 +80,8 @@ export function RootLayout() {
                 {/* Engagements : la détection tourne au repos, hors de /mail aussi. */}
                 <CommitmentsRunner />
                 <GoogleTokenRunner />
+                {/* Récupération des mails hors de /mail, pour une boîte à jour dès l'ouverture. */}
+                <MailSyncRunner />
                 {/* Miroir de l'agenda : synchro et file d'écriture, hors de /agenda aussi. */}
                 <CalendarRunner />
                 <DriveSyncRunner />

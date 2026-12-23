@@ -113,11 +113,11 @@ function MailGrantRow() {
   return (
     <>
       <SettingRow
-        label="Mails détaillés app fermée"
+        label="Mails app fermée"
         description={
           email
-            ? `Actif pour ${email} : expéditeur et objet affichés même Supernote fermé.`
-            : "Affiche l'expéditeur et l'objet même quand Supernote est fermé depuis plus d'une heure."
+            ? `Actif pour ${email} : expéditeur et objet affichés, et boîte tenue à jour par le serveur, même Supernote fermé.`
+            : "Affiche l'expéditeur et l'objet, et laisse le serveur tenir ta boîte à jour, même quand Supernote est fermé."
         }
       >
         <Button size="sm" variant={email ? "ghost" : undefined} isDisabled={fb.isPending} onPress={grant}>

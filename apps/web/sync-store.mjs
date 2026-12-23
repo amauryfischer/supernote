@@ -15,6 +15,7 @@
  *   insertMany(vault, ops)         → { stored: StoredOp[], acks }
  *   opsSince(vault, since, limit)  → StoredOp[]
  *   headSeq(vault)                 → number
+ *   latestOp(vault, entityId)      → StoredOp | null (la plus récente, celle que gardent les appareils)
  *   compact(cutoffMs)              → number of purged rows
  *   listVaults()                   → VaultSummary[] (back-office)
  *   getVaultPassword(vault)        → "sel:hash" | null
@@ -54,7 +55,7 @@ function listVaultsSql(table) {
        SUM(CASE WHEN kind = 'upsert'
                  AND seq IN (SELECT MAX(seq) FROM ${table} GROUP BY vault, entityid)
             THEN 1 ELSE 0 END) AS entities,
-       COUNT(DISTINCT clientid) AS devices,
+       COUNT(DISTINCT CASE WHEN clientid <> 'server-mail' THEN clientid END) AS devices,
        MAX(createdat) AS lastactivity,
        COALESCE(SUM(LENGTH(payload)), 0) AS bytes
      FROM ${table} GROUP BY vault ORDER BY lastactivity DESC`;
@@ -69,6 +70,11 @@ function rowToVaultSummary(r) {
     bytes: Number(r.bytes),
   };
 }
+
+// Par `ts` et non par `seq` : un appareil qui se ré-amorce repousse de vieilles versions en fin de log.
+const latestOpSql = (table, p1, p2) =>
+  `SELECT seq, opid, clientid, kind, entityid, ts, payload FROM ${table}
+    WHERE seq = (SELECT seq FROM ${table} WHERE vault = ${p1} AND entityid = ${p2} ORDER BY ts DESC, seq DESC LIMIT 1)`;
 
 // ── SQLite engine ─────────────────────────────────────────────────────────────
 
@@ -132,6 +138,7 @@ async function createSqliteStore() {
        FROM op WHERE vault = ? AND seq > ? ORDER BY seq ASC LIMIT ?`,
   );
   const headStmt = db.prepare(`SELECT COALESCE(MAX(seq), 0) AS head FROM op WHERE vault = ?`);
+  const latestStmt = db.prepare(latestOpSql("op", "?", "?"));
   const compactStmt = db.prepare(
     `DELETE FROM op
       WHERE createdAt < ?
@@ -185,6 +192,10 @@ async function createSqliteStore() {
     opsSince: async (vault, since, limit) =>
       sinceStmt.all(vault, since, limit).map(rowToStoredOp),
     headSeq: async (vault) => Number(headStmt.get(vault).head),
+    latestOp: async (vault, entityId) => {
+      const r = latestStmt.get(vault, entityId);
+      return r ? rowToStoredOp(r) : null;
+    },
     compact: async (cutoffMs) => compactStmt.run(cutoffMs).changes,
     listVaults: async () => listVaultsStmt.all().map(rowToVaultSummary),
     getVaultPassword: async (vault) => getPwStmt.get(PW_PREFIX + vault)?.value ?? null,
@@ -313,6 +324,10 @@ async function createPgStore(url) {
         [vault],
       );
       return Number(res.rows[0].head);
+    },
+    latestOp: async (vault, entityId) => {
+      const res = await pool.query(latestOpSql("sync_op", "$1", "$2"), [vault, entityId]);
+      return res.rows.length > 0 ? rowToStoredOp(res.rows[0]) : null;
     },
     compact: async (cutoffMs) => {
       const res = await pool.query(

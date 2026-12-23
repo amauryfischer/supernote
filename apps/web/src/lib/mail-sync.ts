@@ -11,7 +11,8 @@
  *  - ensureThread     — read a thread mirror-first: zero Gmail calls when the
  *                      mirror is complete, else fetch + background-mirror.
  *  - flushOutbox    — push pending optimistic mutations to Gmail, then ack/fail.
- *  - syncMailbox    — the orchestrator: flush outbox, then pull (incremental or full).
+ *  - syncMailbox    — the orchestrator: flush outbox, take what the sync room
+ *                      already holds, then pull (incremental or full).
  *
  * Network I/O reuses gmail.ts primitives; persistence goes through the mail.*
  * tRPC procedures. A per-account in-flight guard prevents overlapping syncs.
@@ -43,6 +44,7 @@ import {
   MAIL_SYNC_PROGRESS_EVENT,
   MAIL_SYNC_STATE_EVENT,
 } from "@/lib/mail-mirror";
+import { onlineSyncCaughtUp } from "@/lib/online-sync/OnlineSyncProvider";
 import { swKvSet } from "@/lib/sw-kv";
 import { GoogleApiError, GoogleAuthError, googleQuotaBlockedUntil } from "@/lib/google-api";
 
@@ -55,6 +57,8 @@ const FULL_SYNC_PAGES = 4;
 // empêche les autres appareils de le revoir. Le full sync le rattrape.
 const FULL_RECONCILE_MS = 6 * 60 * 60_000;
 const PAGE_SIZE = 50;
+/** Attente du salon avant de tirer Gmail : au-delà, la passe part de ce qui est reçu. */
+const SHARED_MIRROR_WAIT_MS = 15_000;
 
 /** Map a Gmail list item to the mirror's thread-upsert shape. */
 function toThreadInput(it: ThreadListItem) {
@@ -195,6 +199,9 @@ export async function incrementalSync(
   const stale = hist.changedThreadIds.filter((id) => (mirrored.has(id) ? !upToDate(id) : inbox.has(id)));
   // Un fil hors miroir déjà ressorti de la boîte (archivé ailleurs) n'est ni dans `inbox` ni à lire.
   const left = new Set(hist.leftInboxThreadIds ?? []);
+  // Archivés depuis cet appareil : déjà sortis de sa liste, mais les autres adoptent son
+  // curseur et ne verraient jamais ce départ s'il n'était pas publié.
+  const leftHere = [...left].filter((id) => !mirrored.has(id));
   const gone = await leftInboxUnread(clientId, stale.filter((id) => mirrored.has(id) && left.has(id)));
   // Les plus récents d'abord : ce sont eux qu'on attend au retour.
   const at = (id: string) => (isId(touched[id]) ? BigInt(touched[id]) : 0n);
@@ -215,7 +222,7 @@ export async function incrementalSync(
   await trpcVanillaClient.mail.syncUpsert.mutate({
     accountId,
     labels: labelInput,
-    removeThreadIds: [...gone],
+    removeThreadIds: [...gone, ...leftHere],
     historyId: toRead.length === 0 ? hist.historyId : undefined,
   });
   if (gone.size > 0) emitSyncProgress();
@@ -475,9 +482,14 @@ export function syncMailbox(clientId: string, accountId: string): Promise<void> 
   if (running) return running;
 
   const pass = async () => {
-    await flushOutbox(clientId, accountId).catch(() => {
-      /* outbox push is best-effort; the pull still proceeds */
-    });
+    await Promise.all([
+      flushOutbox(clientId, accountId).catch(() => {
+        /* outbox push is best-effort; the pull still proceeds */
+      }),
+      // Le serveur et les autres appareils ont pu lire Gmail pendant l'absence : partir de
+      // l'ancien curseur sans attendre leurs fils les relirait tous (40 unités chacun).
+      onlineSyncCaughtUp(SHARED_MIRROR_WAIT_MS).catch(() => null),
+    ]);
     const state = await trpcVanillaClient.mail.getState.query({ accountId });
     // Le full sync pose le curseur courant sans voir les sorties d'INBOX au-delà de sa
     // fenêtre : l'historique en attente passe d'abord, sinon ces archivages sont perdus.

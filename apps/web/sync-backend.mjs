@@ -528,7 +528,13 @@ export async function createSyncBackend() {
     return true;
   }
 
-  return { enabled: true, handle, vaultAuthed, vaultProtected };
+  /** Ops produites par le serveur lui-même (boîte mail partagée) : même chemin qu'un appareil. */
+  async function publishOps(vault, ops) {
+    const { stored } = await store.insertMany(vault, ops);
+    if (stored.length > 0) await broadcast(vault, stored);
+  }
+
+  return { enabled: true, handle, vaultAuthed, vaultProtected, latestOp: store.latestOp, publishOps };
 }
 
 const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);

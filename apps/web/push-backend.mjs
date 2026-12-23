@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createMailMirror } from "./mail-mirror-backend.mjs";
 import { createPushStore } from "./push-store.mjs";
 
 const CATEGORIES = ["reminder", "event", "followup", "snooze", "habit", "campfire"];
@@ -190,7 +191,7 @@ async function gmailApi(token, path, init = {}) {
 
 const senderName = (from) => (from.match(/^\s*"?([^"<]+?)"?\s*</)?.[1] ?? from).trim();
 
-export async function createPushBackend({ vaultAuthed, vaultProtected }) {
+export async function createPushBackend({ vaultAuthed, vaultProtected, latestOp, publishOps }) {
   const publicKey = process.env.VAPID_PUBLIC_KEY ?? "";
   const privateKey = process.env.VAPID_PRIVATE_KEY ?? "";
   const subject = process.env.VAPID_SUBJECT ?? "";
@@ -240,6 +241,28 @@ export async function createPushBackend({ vaultAuthed, vaultProtected }) {
       }
       throw err;
     }
+  }
+
+  // Boîte partagée tenue à jour app fermée : au retour, les appareils la reçoivent au lieu de relire Gmail.
+  const mailMirror = createMailMirror({
+    gmailFor: async (email) => {
+      const grant = tokenSeal ? await store.getMailGrant(email) : null;
+      // Jeton redemandé à chaque appel (servi du cache) : une longue passe peut dépasser l'heure de validité.
+      return grant && (async (path) => gmailApi((await grantToken(grant)).token, path));
+    },
+    listVaults: store.listMailWatchVaults,
+    vaultProtected,
+    cursors: { get: store.getMirrorCursor, set: store.setMirrorCursor },
+    latestOp,
+    publishOps,
+  });
+  // Rattrape une notification Google perdue et les changements de libellés, que le push ne relit pas.
+  const MIRROR_SWEEP_MS = 15 * 60 * 1000;
+  let mirrorSweptAt = Date.now() - MIRROR_SWEEP_MS + 60_000;
+  async function sweepMirrors() {
+    if (Date.now() - mirrorSweptAt < MIRROR_SWEEP_MS) return;
+    mirrorSweptAt = Date.now();
+    for (const email of await store.listMailGrantEmails()) void mailMirror.update(email, { full: true });
   }
 
   async function detailedMail(email) {
@@ -452,7 +475,9 @@ export async function createPushBackend({ vaultAuthed, vaultProtected }) {
     entry.timer = setTimeout(() => {
       entry.timer = null;
       entry.lastSentAt = Date.now();
-      void sendMail(email, entry.historyId).catch((err) => console.warn("[push] mail", err));
+      void sendMail(email, entry.historyId)
+        .catch((err) => console.warn("[push] mail", err))
+        .then(() => mailMirror.update(email));
     }, wait);
     if (typeof entry.timer.unref === "function") entry.timer.unref();
   }
@@ -481,7 +506,10 @@ export async function createPushBackend({ vaultAuthed, vaultProtected }) {
       }
       await store.purgeSent(now - HORIZON_MS);
       await store.purgeMailWatch(now - MAIL_WATCH_TTL_MS);
-      if (tokenSeal) await renewWatches();
+      if (tokenSeal) {
+        await renewWatches();
+        await sweepMirrors();
+      }
     } catch (err) {
       console.warn("[push] tour du planificateur échoué", err);
     }
