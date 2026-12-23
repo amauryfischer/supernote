@@ -23,6 +23,7 @@ import {
   noteGoogleApiFailure,
   noteGoogleCalls,
 } from "./google-api";
+import { gmailUnits, spendGmail, type GmailPriority } from "./gmail-budget";
 
 export {
   GoogleApiError as GmailApiError,
@@ -39,13 +40,15 @@ export function gmailReconnectRequired(): boolean {
   return googleReconnectRequired("gmail");
 }
 
-function gmailRequest(
+async function gmailRequest(
   clientId: string,
   scope: string,
   path: string,
   init: { method?: string; body?: string; json?: boolean } = {},
   label = "Gmail API",
+  priority: GmailPriority = "user",
 ): Promise<Response> {
+  await spendGmail(gmailUnits(path, init.method), priority);
   return googleRequest(clientId, scope, `${GMAIL_API_BASE}${path}`, init, label);
 }
 
@@ -70,8 +73,8 @@ export function hasGmailToken(clientId: string): boolean {
   return hasValidToken(clientId, GMAIL_READONLY_SCOPE);
 }
 
-async function gmailFetch<T>(clientId: string, path: string): Promise<T> {
-  const res = await gmailRequest(clientId, GMAIL_READONLY_SCOPE, path);
+async function gmailFetch<T>(clientId: string, path: string, priority: GmailPriority = "user"): Promise<T> {
+  const res = await gmailRequest(clientId, GMAIL_READONLY_SCOPE, path, {}, undefined, priority);
   return (await res.json()) as T;
 }
 
@@ -461,7 +464,7 @@ export interface ThreadsPage {
 export async function searchThreadsPage(
   clientId: string,
   query: string,
-  opts: { maxResults?: number; pageToken?: string; labelIds?: string[] } = {},
+  opts: { maxResults?: number; pageToken?: string; labelIds?: string[]; priority?: GmailPriority } = {},
 ): Promise<ThreadsPage> {
   const maxResults = opts.maxResults ?? 20;
   const token = opts.pageToken ? `&pageToken=${encodeURIComponent(opts.pageToken)}` : "";
@@ -471,7 +474,7 @@ export async function searchThreadsPage(
   const json = await gmailFetch<{
     threads?: Array<{ id: string; snippet?: string; historyId?: string }>;
     nextPageToken?: string;
-  }>(clientId, `/threads${qs}`);
+  }>(clientId, `/threads${qs}`, opts.priority);
   return {
     items: (json.threads ?? []).map((t) => ({ id: t.id, snippet: decodeSnippet(t.snippet ?? ""), historyId: t.historyId })),
     nextPageToken: json.nextPageToken,
@@ -493,10 +496,15 @@ export async function searchThreads(
 }
 
 /** Lit un thread complet (format=full) et parse chaque message. */
-export async function getThread(clientId: string, threadId: string): Promise<EmailThread> {
+export async function getThread(
+  clientId: string,
+  threadId: string,
+  priority: GmailPriority = "user",
+): Promise<EmailThread> {
   const json = await gmailFetch<{ id: string; messages?: GmailRawMessage[] }>(
     clientId,
     `/threads/${encodeURIComponent(threadId)}?format=full`,
+    priority,
   );
   const rawMsgs = json.messages ?? [];
   return {
@@ -515,11 +523,13 @@ export async function getThread(clientId: string, threadId: string): Promise<Ema
 export async function getThreadsFull(
   clientId: string,
   threadIds: string[],
+  priority: GmailPriority = "user",
 ): Promise<{ items: EmailThread[]; missing: string[] }> {
   const missing: string[] = [];
   const batch = await gmailBatchGet<{ id: string; messages?: GmailRawMessage[] }>(
     clientId,
     threadIds.map((id) => ({ id, path: `/threads/${encodeURIComponent(id)}?format=full` })),
+    priority,
   );
   const items: EmailThread[] = [];
   for (const id of threadIds) {
@@ -545,8 +555,8 @@ export interface GmailProfile {
 }
 
 /** Profil Gmail avec historyId (point de départ d'un sync incrémental). */
-export async function getGmailProfileFull(clientId: string): Promise<GmailProfile> {
-  const json = await gmailFetch<{ emailAddress?: string; historyId?: string }>(clientId, "/profile");
+export async function getGmailProfileFull(clientId: string, priority: GmailPriority = "user"): Promise<GmailProfile> {
+  const json = await gmailFetch<{ emailAddress?: string; historyId?: string }>(clientId, "/profile", priority);
   return { emailAddress: json.emailAddress ?? "", historyId: json.historyId ?? "" };
 }
 
@@ -558,10 +568,27 @@ export interface GmailHistoryResult {
   historyId?: string;
   /** Thread ids touchés (ajout / suppression de message / changement de label). */
   changedThreadIds: string[];
-  /** Sous-ensemble entré, sorti ou resté dans l'INBOX. */
+  /** Fils dont un message touché est encore dans l'INBOX en fin d'historique. */
   inboxThreadIds?: string[];
+  /** Fils dont tous les messages touchés ont quitté l'INBOX. ⚠️ Un message plus ancien du fil peut y être resté. */
+  leftInboxThreadIds?: string[];
   /** Dernier enregistrement d'historique par fil, comparable au `historyId` d'un fil. */
   threadHistoryIds?: Record<string, string>;
+}
+
+interface HistoryMessage {
+  id?: string;
+  threadId?: string;
+  labelIds?: string[];
+}
+
+interface HistoryRecord {
+  id?: string;
+  messages?: HistoryMessage[];
+  messagesAdded?: Array<{ message?: HistoryMessage }>;
+  messagesDeleted?: Array<{ message?: HistoryMessage }>;
+  labelsAdded?: Array<{ message?: HistoryMessage; labelIds?: string[] }>;
+  labelsRemoved?: Array<{ message?: HistoryMessage; labelIds?: string[] }>;
 }
 
 /**
@@ -570,70 +597,74 @@ export interface GmailHistoryResult {
  * Sur 404 (historyId expiré, > ~1 semaine), renvoie `ok: false` pour signaler
  * au moteur de reconciliation de retomber sur un full sync.
  */
-interface HistoryMessage {
-  threadId?: string;
-  labelIds?: string[];
-}
-
 export async function listHistory(
   clientId: string,
   startHistoryId: string,
+  priority: GmailPriority = "user",
 ): Promise<GmailHistoryResult> {
   const changed = new Set<string>();
-  const inbox = new Set<string>();
+  // Fil → message → présence dans l'INBOX, rejouée dans l'ordre : lire un fil pour
+  // apprendre qu'il est archivé coûte 40 unités, l'historique le dit déjà.
+  const inInbox = new Map<string, Map<string, boolean>>();
+  const setInbox = (m: HistoryMessage | undefined, present: boolean): void => {
+    if (!m?.threadId) return;
+    let messages = inInbox.get(m.threadId);
+    if (!messages) inInbox.set(m.threadId, (messages = new Map()));
+    messages.set(m.id ?? "", present);
+  };
   const threadHistoryIds: Record<string, string> = {};
   let latest = startHistoryId;
   let pageToken: string | undefined;
   do {
-    const params = new URLSearchParams({ startHistoryId });
+    const params = new URLSearchParams({ startHistoryId, maxResults: "500" });
     if (pageToken) params.set("pageToken", pageToken);
     let res: Response;
     try {
-      res = await gmailRequest(clientId, GMAIL_READONLY_SCOPE, `/history?${params.toString()}`);
+      res = await gmailRequest(clientId, GMAIL_READONLY_SCOPE, `/history?${params.toString()}`, {}, undefined, priority);
     } catch (err) {
       if (err instanceof GoogleApiError && err.status === 404) return { ok: false, changedThreadIds: [] };
       throw err;
     }
-    const json = (await res.json()) as {
-      history?: Array<{
-        id?: string;
-        messages?: Array<{ id?: string; threadId?: string }>;
-        messagesAdded?: Array<{ message?: HistoryMessage }>;
-        messagesDeleted?: Array<{ message?: HistoryMessage }>;
-        labelsAdded?: Array<{ message?: HistoryMessage; labelIds?: string[] }>;
-        labelsRemoved?: Array<{ message?: HistoryMessage; labelIds?: string[] }>;
-      }>;
-      historyId?: string;
-      nextPageToken?: string;
-    };
+    const json = (await res.json()) as { history?: HistoryRecord[]; historyId?: string; nextPageToken?: string };
     for (const h of json.history ?? []) {
-      const pools = [
-        h.messages ?? [],
-        (h.messagesAdded ?? []).map((x) => x.message ?? {}),
-        (h.messagesDeleted ?? []).map((x) => x.message ?? {}),
-        (h.labelsAdded ?? []).map((x) => x.message ?? {}),
-        (h.labelsRemoved ?? []).map((x) => x.message ?? {}),
+      const touched = [
+        ...(h.messages ?? []),
+        ...[h.messagesAdded, h.messagesDeleted, h.labelsAdded, h.labelsRemoved].flatMap((l) =>
+          (l ?? []).map((x) => x.message ?? {}),
+        ),
       ];
-      for (const pool of pools) {
-        for (const m of pool) {
-          if (!m.threadId) continue;
-          changed.add(m.threadId);
-          if (h.id) threadHistoryIds[m.threadId] = h.id;
+      for (const m of touched) {
+        if (!m.threadId) continue;
+        changed.add(m.threadId);
+        if (h.id) threadHistoryIds[m.threadId] = h.id;
+      }
+      for (const { message } of h.messagesAdded ?? []) {
+        if (message?.labelIds) setInbox(message, message.labelIds.includes("INBOX"));
+      }
+      for (const [changes, present] of [[h.labelsAdded, true], [h.labelsRemoved, false]] as const) {
+        for (const { message, labelIds } of changes ?? []) {
+          if (labelIds?.includes("INBOX")) setInbox(message, present);
+          else if (message?.labelIds) setInbox(message, message.labelIds.includes("INBOX"));
         }
       }
-      // Pas de `messagesDeleted` : une suppression ne concerne que les fils du miroir, déjà couverts
-      // par l'appelant ; la compter relisait à chaque passe des dizaines de fils purgés (404).
-      for (const x of [...(h.messagesAdded ?? []), ...(h.labelsAdded ?? []), ...(h.labelsRemoved ?? [])]) {
-        if (x.message?.threadId && x.message.labelIds?.includes("INBOX")) inbox.add(x.message.threadId);
-      }
-      for (const x of h.labelsRemoved ?? []) {
-        if (x.message?.threadId && x.labelIds?.includes("INBOX")) inbox.add(x.message.threadId);
-      }
+      for (const { message } of h.messagesDeleted ?? []) setInbox(message, false);
     }
     if (json.historyId) latest = json.historyId;
     pageToken = json.nextPageToken;
   } while (pageToken);
-  return { ok: true, historyId: latest, changedThreadIds: [...changed], inboxThreadIds: [...inbox], threadHistoryIds };
+  const inboxThreadIds: string[] = [];
+  const leftInboxThreadIds: string[] = [];
+  for (const [id, messages] of inInbox) {
+    ([...messages.values()].includes(true) ? inboxThreadIds : leftInboxThreadIds).push(id);
+  }
+  return {
+    ok: true,
+    historyId: latest,
+    changedThreadIds: [...changed],
+    inboxThreadIds,
+    leftInboxThreadIds,
+    threadHistoryIds,
+  };
 }
 
 /**
@@ -675,8 +706,9 @@ const GMAIL_BATCH_URL = "https://gmail.googleapis.com/batch/gmail/v1";
 // Google exécute les sous-requêtes d'un lot en parallèle : au-delà d'une dizaine,
 // Gmail renvoie 429 « Too many concurrent requests for user » (vécu en prod).
 const GMAIL_BATCH_CHUNK = 10;
-// Un seul lot en vol par onglet, espacés : Gmail plafonne aussi le coût glissant
-// (~250 unités/s par utilisateur, threads.get = 10) et un full sync enchaîné le dépassait.
+// Un seul lot en vol par onglet, espacés : Gmail plafonne aussi les requêtes simultanées.
+// Le coût par minute, lui, est tenu par `spendGmail`, avant l'entrée dans la file :
+// un lot de confort qui attend son tour n'y bloque pas une recherche.
 const GMAIL_BATCH_GAP_MS = 1_000;
 let batchQueue: Promise<unknown> = Promise.resolve();
 
@@ -778,10 +810,12 @@ async function gmailBatchFetchChunkNow<T>(
 async function gmailBatchGet<T>(
   clientId: string,
   items: Array<{ id: string; path: string }>,
+  priority: GmailPriority = "user",
 ): Promise<Map<string, T | GoogleApiError>> {
   const results = new Map<string, T | GoogleApiError>();
   for (let i = 0; i < items.length; i += GMAIL_BATCH_CHUNK) {
     const chunk = items.slice(i, i + GMAIL_BATCH_CHUNK);
+    await spendGmail(chunk.reduce((sum, { path }) => sum + gmailUnits(path), 0), priority);
     let parsed: Map<string, T | GoogleApiError> | null;
     try {
       parsed = await gmailBatchFetchChunk<T>(clientId, chunk);
@@ -797,7 +831,7 @@ async function gmailBatchGet<T>(
     }
     const fallback = await mapPool(chunk, GMAIL_METADATA_CONCURRENCY, async ({ id, path }) => {
       try {
-        return [id, await gmailFetch<T>(clientId, path)] as const;
+        return [id, await gmailFetch<T>(clientId, path, priority)] as const;
       } catch (err) {
         return [id, err instanceof GoogleApiError ? err : new GoogleApiError(0, String(err))] as const;
       }
@@ -833,10 +867,12 @@ const THREAD_METADATA_QS = "format=metadata&metadataHeaders=Subject&metadataHead
 async function getThreadListItemsBatch(
   clientId: string,
   threadIds: string[],
+  priority: GmailPriority = "user",
 ): Promise<Map<string, ThreadListItem | GoogleApiError>> {
   const raw = await gmailBatchGet<{ snippet?: string; historyId?: string; messages?: GmailRawMessage[] }>(
     clientId,
     threadIds.map((id) => ({ id, path: `/threads/${encodeURIComponent(id)}?${THREAD_METADATA_QS}` })),
+    priority,
   );
   const out = new Map<string, ThreadListItem | GoogleApiError>();
   for (const [id, res] of raw) out.set(id, res instanceof GoogleApiError ? res : buildThreadListItem(id, res));
@@ -899,6 +935,7 @@ export async function listUnansweredSent(
   const self = new Set(selfAddresses.map((a) => a.toLowerCase()));
   const page = await searchThreadsPage(clientId, "in:sent -in:inbox -in:chats older_than:3d newer_than:30d", {
     maxResults: max,
+    priority: "idle",
   });
   const raw = await gmailBatchGet<{ snippet?: string; historyId?: string; messages?: GmailRawMessage[] }>(
     clientId,
@@ -906,6 +943,7 @@ export async function listUnansweredSent(
       id,
       path: `/threads/${encodeURIComponent(id)}?${THREAD_METADATA_QS}&metadataHeaders=To`,
     })),
+    "idle",
   );
   const out: ThreadListItem[] = [];
   for (const { id } of page.items) {
@@ -931,10 +969,11 @@ export async function listUnansweredSent(
 export async function getThreadSummaries(
   clientId: string,
   threadIds: string[],
+  priority: GmailPriority = "user",
 ): Promise<{ items: ThreadListItem[]; missing: string[]; failed: GoogleApiError[] }> {
   const missing: string[] = [];
   const failed: GoogleApiError[] = [];
-  const batch = await getThreadListItemsBatch(clientId, threadIds);
+  const batch = await getThreadListItemsBatch(clientId, threadIds, priority);
   const items: ThreadListItem[] = [];
   for (const id of threadIds) {
     const res = batch.get(id);
@@ -984,10 +1023,10 @@ export interface ThreadListPage {
 export async function listThreadSummariesPage(
   clientId: string,
   query: string,
-  opts: { maxResults?: number; pageToken?: string } = {},
+  opts: { maxResults?: number; pageToken?: string; priority?: GmailPriority } = {},
 ): Promise<ThreadListPage> {
   const page = await searchThreadsPage(clientId, query, opts);
-  const batch = await getThreadListItemsBatch(clientId, page.items.map((t) => t.id));
+  const batch = await getThreadListItemsBatch(clientId, page.items.map((t) => t.id), opts.priority);
   const items: ThreadListItem[] = [];
   const failed: GoogleApiError[] = [];
   for (const t of page.items) {
@@ -1030,7 +1069,7 @@ export interface GmailLabel {
 }
 
 /** Labels utilisateur (exclut les labels système Gmail). `color` inclus par labels.list. */
-export async function listLabels(clientId: string): Promise<GmailLabel[]> {
+export async function listLabels(clientId: string, priority: GmailPriority = "user"): Promise<GmailLabel[]> {
   const json = await gmailFetch<{
     labels?: Array<{
       id: string;
@@ -1038,7 +1077,7 @@ export async function listLabels(clientId: string): Promise<GmailLabel[]> {
       type?: string;
       color?: { textColor?: string; backgroundColor?: string };
     }>;
-  }>(clientId, "/labels");
+  }>(clientId, "/labels", priority);
   return (json.labels ?? [])
     .filter((l) => l.type === "user")
     .map((l) => {
@@ -1223,30 +1262,47 @@ export function markThreadSpam(clientId: string, threadId: string): Promise<void
 }
 
 /**
- * Destinataires (To/Cc) des derniers messages envoyés, du plus fréquent au plus
- * rare : les gens à qui on écrit ne sont ni dans la boîte de réception ni dans
- * le miroir (qui ne garde que le détail des fils ouverts).
+ * Destinataires (To/Cc) des derniers messages envoyés, par id de message : les gens
+ * à qui on écrit ne sont ni dans la boîte de réception ni dans le miroir (qui ne
+ * garde que le détail des fils ouverts). Seuls les messages absents de `known`
+ * sont lus : un message envoyé ne change plus.
  */
-export async function listSentRecipients(clientId: string, max = 100): Promise<EmailAddress[]> {
+export async function listSentRecipients(
+  clientId: string,
+  max: number,
+  known: Record<string, EmailAddress[]>,
+): Promise<Record<string, EmailAddress[]>> {
   const list = await gmailFetch<{ messages?: Array<{ id: string }> }>(
     clientId,
     `/messages?labelIds=SENT&maxResults=${max}`,
+    "idle",
   );
   const ids = (list.messages ?? []).map((m) => m.id);
   const batch = await gmailBatchGet<GmailRawMessage>(
     clientId,
-    ids.map((id) => ({ id, path: `/messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=To&metadataHeaders=Cc` })),
+    ids
+      .filter((id) => !known[id])
+      .map((id) => ({ id, path: `/messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=To&metadataHeaders=Cc` })),
+    "idle",
   );
-  const headers: string[] = [];
+  const out: Record<string, EmailAddress[]> = {};
   for (const id of ids) {
+    const cached = known[id];
     const res = batch.get(id);
+    if (cached) out[id] = cached;
     // Best-effort (autocomplétion) : un message disparu ou en échec entre le
     // list et le batch ne doit pas priver les autres de leur comptage.
-    if (res === undefined || res instanceof GoogleApiError) continue;
-    headers.push((res.payload?.headers ?? []).map((h) => h.value).join(","));
+    else if (res !== undefined && !(res instanceof GoogleApiError)) {
+      out[id] = parseAddressList((res.payload?.headers ?? []).map((h) => h.value).join(","));
+    }
   }
+  return out;
+}
+
+/** Adresses dédoublonnées, de la plus fréquente à la plus rare. */
+export function rankRecipients(byMessage: Record<string, EmailAddress[]>): EmailAddress[] {
   const counts = new Map<string, { address: EmailAddress; n: number }>();
-  for (const address of headers.flatMap(parseAddressList)) {
+  for (const address of Object.values(byMessage).flat()) {
     const key = address.email.toLowerCase();
     const hit = counts.get(key);
     if (hit) hit.n++;

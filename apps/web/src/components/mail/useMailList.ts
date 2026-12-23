@@ -29,6 +29,7 @@ import {
   mirrorListThreads,
   mirrorListLabels,
   mirrorSearchThreads,
+  MAIL_SYNC_PROGRESS_EVENT,
 } from "@/lib/mail-mirror";
 import { parseMailQuery } from "@/lib/mail-search";
 import { syncMailbox, prefetchThreadBodies, PREFETCH_THREAD_COUNT } from "@/lib/mail-sync";
@@ -170,14 +171,33 @@ export function useMailList({
   // Sync Gmail → mirror puis relecture ; `reqId` écarte une réponse dépassée.
   const syncAndReread = useCallback(
     async (reqId: number) => {
-      await syncMailbox(clientId, accountId);
+      const reread = async () => {
+        const [items, labels] = await Promise.all([
+          mirrorListThreads(accountId, { labelId: "INBOX", limit: 500 }),
+          mirrorListLabels(accountId),
+        ]);
+        if (reqId !== loadReqRef.current) return null;
+        applyListData(items, labels, undefined);
+        return items;
+      };
+      // Une grosse passe s'étale pour tenir le quota : montrer les fils à mesure.
+      const onProgress = () => {
+        if (reqId !== loadReqRef.current) return;
+        void reread()
+          .then((items) => {
+            if (items && items.length > 0) setListLoading(false);
+          })
+          .catch(() => undefined);
+      };
+      window.addEventListener(MAIL_SYNC_PROGRESS_EVENT, onProgress);
+      try {
+        await syncMailbox(clientId, accountId);
+      } finally {
+        window.removeEventListener(MAIL_SYNC_PROGRESS_EVENT, onProgress);
+      }
       if (reqId !== loadReqRef.current) return;
-      const [items, labels] = await Promise.all([
-        mirrorListThreads(accountId, { labelId: "INBOX", limit: 500 }),
-        mirrorListLabels(accountId),
-      ]);
-      if (reqId !== loadReqRef.current) return;
-      applyListData(items, labels, undefined);
+      const items = await reread();
+      if (!items) return;
       setListError(null);
       void prefetchThreadBodies(clientId, accountId, items.slice(0, PREFETCH_THREAD_COUNT).map((it) => it.id)).catch(
         (err) => console.warn("[mail] préchargement des corps échoué", err),

@@ -48,7 +48,7 @@ export function useSelfNotes(clientId: string, account: string, listLoaded: bool
     // Jamais de popup d'auth pour une lecture de fond : on attend un jeton déjà là.
     if ((cached && Date.now() - cached.at < TTL_MS) || !hasGmailToken(clientId)) return;
     let stale = false;
-    searchThreadsPage(clientId, "in:inbox from:me to:me", { maxResults: 200 })
+    searchThreadsPage(clientId, "in:inbox from:me to:me", { maxResults: 200, priority: "sync" })
       .then((page) => {
         if (stale) return;
         const cache: Cache = { account, at: Date.now(), ids: page.items.map((t) => t.id) };

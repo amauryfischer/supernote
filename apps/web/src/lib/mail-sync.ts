@@ -5,8 +5,9 @@
  *
  *  - fullSync       — seed the inbox + labels, stamp the account historyId cursor.
  *  - incrementalSync — pull deltas via history.list since the stored historyId,
- *                      re-fetch only the touched threads, upsert. Falls back to
- *                      a full sync when the historyId expired (404).
+ *                      re-fetch only the touched threads still in the inbox,
+ *                      upsert. Falls back to a full sync when the historyId
+ *                      expired (404).
  *  - ensureThread     — read a thread mirror-first: zero Gmail calls when the
  *                      mirror is complete, else fetch + background-mirror.
  *  - flushOutbox    — push pending optimistic mutations to Gmail, then ack/fail.
@@ -32,12 +33,14 @@ import {
   type EmailThread,
   type GmailLabel,
 } from "@/lib/gmail";
+import type { GmailPriority } from "@/lib/gmail-budget";
 import { trpcVanillaClient } from "@/lib/trpc/client";
 import {
   emitOutboxChange,
   mirrorAvailable,
   mirrorGetThread,
   MAIL_SYNCED_EVENT,
+  MAIL_SYNC_PROGRESS_EVENT,
   MAIL_SYNC_STATE_EVENT,
 } from "@/lib/mail-mirror";
 import { swKvSet } from "@/lib/sw-kv";
@@ -92,6 +95,9 @@ export function computeFullSyncRemovals(
   return absent.filter((t) => (Date.parse(t.date) || 0) > cutoff).map((t) => t.id);
 }
 
+/** Des fils viennent d'être écrits en cours de passe : la liste peut les montrer sans attendre la fin. */
+const emitSyncProgress = () => window.dispatchEvent(new CustomEvent(MAIL_SYNC_PROGRESS_EVENT));
+
 // ── Per-account in-flight guard ─────────────────────────────────────────────
 const inFlight = new Map<string, Promise<void>>();
 
@@ -99,11 +105,11 @@ const inFlight = new Map<string, Promise<void>>();
  * Full reseed of the inbox + labels; stamps the historyId cursor. Chaque page
  * est écrite dès sa lecture : un refus de quota en cours de route garde ce qui
  * est lu, et le curseur n'est posé que sur une passe complète. Seuls les fils
- * dont le historyId diffère du miroir sont relus (threads.get coûte 10 unités).
+ * dont le historyId diffère du miroir sont relus (threads.get coûte 40 unités).
  */
 export async function fullSync(clientId: string, accountId: string): Promise<void> {
-  const profile = await getGmailProfileFull(clientId);
-  const labels = await listLabels(clientId).catch(() => [] as GmailLabel[]);
+  const profile = await getGmailProfileFull(clientId, "sync");
+  const labels = await listLabels(clientId, "sync").catch(() => [] as GmailLabel[]);
   const mirrorHistory = new Map(
     await trpcVanillaClient.mail.listThreads
       .query({ accountId, labelId: "INBOX", limit: 500 })
@@ -119,9 +125,9 @@ export async function fullSync(clientId: string, accountId: string): Promise<voi
     let page: Awaited<ReturnType<typeof searchThreadsPage>>;
     let summaries: Awaited<ReturnType<typeof getThreadSummaries>>;
     try {
-      page = await searchThreadsPage(clientId, MIRROR_SYNC_QUERY, { maxResults: PAGE_SIZE, pageToken });
+      page = await searchThreadsPage(clientId, MIRROR_SYNC_QUERY, { maxResults: PAGE_SIZE, pageToken, priority: "sync" });
       const stale = page.items.filter((t) => !t.historyId || mirrorHistory.get(t.id) !== t.historyId).map((t) => t.id);
-      summaries = await getThreadSummaries(clientId, stale);
+      summaries = await getThreadSummaries(clientId, stale, "sync");
     } catch (err) {
       firstFailure = err instanceof Error ? err : new Error(String(err));
       break;
@@ -134,6 +140,7 @@ export async function fullSync(clientId: string, accountId: string): Promise<voi
       threads: summaries.items.map(toThreadInput),
       ...(i === 0 && labels.length ? { labels: labels.map(toLabelInput) } : {}),
     });
+    if (summaries.items.length > 0) emitSyncProgress();
     if (firstFailure) break;
     pageToken = page.nextPageToken;
     if (!pageToken) {
@@ -165,7 +172,7 @@ export async function incrementalSync(
   accountId: string,
   startHistoryId: string,
 ): Promise<boolean> {
-  const hist = await listHistory(clientId, startHistoryId);
+  const hist = await listHistory(clientId, startHistoryId, "sync");
   if (!hist.ok) return false;
   // L'historique couvre toute la boîte (envoyés, archives, labels) : relire chaque fil
   // touché dépassait le quota Gmail par minute, figeait le curseur et rejouait la même
@@ -185,10 +192,14 @@ export async function incrementalSync(
     const last = touched[id];
     return isId(mirror) && isId(last) && BigInt(mirror) >= BigInt(last);
   };
-  hist.changedThreadIds = hist.changedThreadIds.filter((id) =>
-    mirrored.has(id) ? !upToDate(id) : inbox.has(id),
-  );
-  if (hist.changedThreadIds.length > FULL_SYNC_PAGES * PAGE_SIZE) return false;
+  const stale = hist.changedThreadIds.filter((id) => (mirrored.has(id) ? !upToDate(id) : inbox.has(id)));
+  // Un fil hors miroir déjà ressorti de la boîte (archivé ailleurs) n'est ni dans `inbox` ni à lire.
+  const left = new Set(hist.leftInboxThreadIds ?? []);
+  const gone = await leftInboxUnread(clientId, stale.filter((id) => mirrored.has(id) && left.has(id)));
+  // Les plus récents d'abord : ce sont eux qu'on attend au retour.
+  const at = (id: string) => (isId(touched[id]) ? BigInt(touched[id]) : 0n);
+  const toRead = stale.filter((id) => !gone.has(id)).sort((a, b) => (at(b) > at(a) ? 1 : at(b) < at(a) ? -1 : 0));
+  if (toRead.length > FULL_SYNC_PAGES * PAGE_SIZE) return false;
 
   // Rafraîchir AUSSI la liste des labels : l'historique Gmail couvre les
   // changements d'appartenance (label posé/retiré sur un fil) mais PAS la
@@ -196,40 +207,58 @@ export async function incrementalSync(
   // full sync n'atteindrait jamais le mirror → les fils qui le portent ont un
   // labelId sans nom → ils ne se regroupent pas (buildMailOverlay skippe) et le
   // label est absent du picker des groupes. Un seul appel léger (`labels.list`).
-  const labels = await listLabels(clientId).catch(() => [] as GmailLabel[]);
+  const labels = await listLabels(clientId, "sync").catch(() => [] as GmailLabel[]);
   const labelInput = labels.length ? labels.map(toLabelInput) : undefined;
 
-  if (hist.changedThreadIds.length === 0) {
-    // Aucun fil changé — on avance le curseur + lastSyncAt, mais on pousse quand
-    // même les labels rafraîchis (ils ont pu changer sans toucher un fil).
-    await trpcVanillaClient.mail.syncUpsert.mutate({
-      accountId,
-      labels: labelInput,
-      historyId: hist.historyId,
-    });
-    return true;
-  }
-
-  const { items, missing, failed } = await getThreadSummaries(clientId, hist.changedThreadIds);
-  // "Inbox zero" model: the mirror only holds threads still to handle (in:inbox).
-  // A touched thread that left the inbox is "done"/archived → drop it from the
-  // mirror (row + messages) to reclaim space, instead of keeping a stale row.
-  const stillInbox = items.filter((it) => it.labelIds.includes("INBOX"));
-  const leftInbox = items.filter((it) => !it.labelIds.includes("INBOX")).map((it) => it.id);
+  // Départs et labels ne coûtent aucune lecture : écrits d'abord. Le curseur, lui,
+  // n'avance qu'une fois tous les fils relus.
   await trpcVanillaClient.mail.syncUpsert.mutate({
     accountId,
-    threads: stillInbox.map(toThreadInput),
     labels: labelInput,
-    removeThreadIds: [...missing, ...leftInbox],
-    // Curseur figé tant qu'un fil n'a pu être relu : le prochain passage le reprend.
-    historyId: failed.length ? undefined : hist.historyId,
+    removeThreadIds: [...gone],
+    historyId: toRead.length === 0 ? hist.historyId : undefined,
   });
-  if (failed[0]) throw failed[0];
+  if (gone.size > 0) emitSyncProgress();
+
+  // Par tranches écrites aussitôt : une passe interrompue garde ce qu'elle a lu, et la
+  // suivante saute ces fils (`upToDate`).
+  for (let i = 0; i < toRead.length; i += PAGE_SIZE) {
+    const { items, missing, failed } = await getThreadSummaries(clientId, toRead.slice(i, i + PAGE_SIZE), "sync");
+    // "Inbox zero" model: the mirror only holds threads still to handle (in:inbox).
+    // A touched thread that left the inbox is "done"/archived → drop it from the
+    // mirror (row + messages) to reclaim space, instead of keeping a stale row.
+    const stillInbox = items.filter((it) => it.labelIds.includes("INBOX"));
+    const leftInbox = items.filter((it) => !it.labelIds.includes("INBOX")).map((it) => it.id);
+    const last = i + PAGE_SIZE >= toRead.length;
+    await trpcVanillaClient.mail.syncUpsert.mutate({
+      accountId,
+      threads: stillInbox.map(toThreadInput),
+      removeThreadIds: [...missing, ...leftInbox],
+      // Curseur figé tant qu'un fil n'a pu être relu : le prochain passage le reprend.
+      historyId: last && failed.length === 0 ? hist.historyId : undefined,
+    });
+    if (failed[0]) throw failed[0];
+    emitSyncProgress();
+  }
   return true;
 }
 
+/**
+ * Parmi des fils du miroir que l'historique dit sortis de l'INBOX, ceux que la liste
+ * Gmail confirme absents : un appel (10 unités) au lieu d'une lecture par fil (40).
+ * Les deux sources doivent concorder, l'historique seul ignore un message plus ancien
+ * resté en boîte et la liste peut retarder. Au moindre doute, le fil est relu.
+ */
+async function leftInboxUnread(clientId: string, candidates: readonly string[]): Promise<Set<string>> {
+  if (candidates.length === 0) return new Set();
+  const page = await searchThreadsPage(clientId, MIRROR_SYNC_QUERY, { maxResults: 500, priority: "sync" });
+  if (page.nextPageToken) return new Set();
+  const listed = new Set(page.items.map((t) => t.id));
+  return new Set(candidates.filter((id) => !listed.has(id)));
+}
+
 // Dédup des lectures Gmail concurrentes du même fil (montage + clic rapide,
-// plusieurs lecteurs sur le même thread) par "accountId:threadId".
+// plusieurs lecteurs sur le même thread) par "accountId:threadId:priorité".
 const threadFetchInFlight = new Map<string, Promise<EmailThread>>();
 
 /**
@@ -242,7 +271,7 @@ export async function ensureThread(
   clientId: string,
   accountId: string,
   threadId: string,
-  opts: { refresh?: boolean } = {},
+  opts: { refresh?: boolean; priority?: GmailPriority } = {},
 ): Promise<EmailThread> {
   const canMirror = mirrorAvailable() && !!accountId;
   let cached: { thread: EmailThread; complete: boolean } | null = null;
@@ -251,10 +280,11 @@ export async function ensureThread(
     if (cached?.complete && !opts.refresh) return cached.thread;
   }
 
-  const key = `${accountId}:${threadId}`;
+  // Priorité dans la clé : un clic ne doit pas hériter de l'attente d'une lecture de fond.
+  const key = `${accountId}:${threadId}:${opts.priority ?? "user"}`;
   let fetch = threadFetchInFlight.get(key);
   if (!fetch) {
-    fetch = getThread(clientId, threadId).finally(() => {
+    fetch = getThread(clientId, threadId, opts.priority).finally(() => {
       threadFetchInFlight.delete(key);
     });
     threadFetchInFlight.set(key, fetch);
@@ -297,12 +327,17 @@ interface NetworkInformationLike {
 /** Nombre de fils dont le corps est anticipé après un sync (tête de la liste affichée). */
 export const PREFETCH_THREAD_COUNT = 20;
 
+/** Corps lus par tranche de préchargement : 600 unités, assez peu pour passer entre deux synchros. */
+const PREFETCH_SLICE = 5;
+const prefetching = new Set<string>();
+
 /**
  * Précharge en tâche de fond le corps complet des `threadIds` pas encore
  * mirrorés (ou dont seul le résumé l'est) : ouvrir le fil ensuite lit le
  * miroir au lieu d'attendre Gmail. Best-effort — appelé fire-and-forget par
  * les déclencheurs (après `syncMailbox`, sur `MAIL_MIRROR_RECEIVED_EVENT`),
  * l'appelant journalise l'échec (`console.warn`) plutôt que de le propager.
+ * Priorité `idle` : étalé sur quelques minutes quand Gmail est déjà sollicité.
  */
 export async function prefetchThreadBodies(
   clientId: string,
@@ -312,24 +347,33 @@ export async function prefetchThreadBodies(
   if (!clientId || !accountId || threadIds.length === 0) return;
   const connection = (navigator as Navigator & { connection?: NetworkInformationLike }).connection;
   if (connection?.saveData) return;
-
-  const toFetch: string[] = [];
-  for (const id of threadIds) {
-    const cached = await mirrorGetThread(accountId, id).catch(() => null);
-    if (!cached || cached.complete !== true) toFetch.push(id);
+  // Une passe peut attendre son tour : la suivante relirait les mêmes corps.
+  if (prefetching.has(accountId)) return;
+  prefetching.add(accountId);
+  try {
+    const toFetch: string[] = [];
+    for (const id of threadIds) {
+      const cached = await mirrorGetThread(accountId, id).catch(() => null);
+      if (!cached || cached.complete !== true) toFetch.push(id);
+    }
+    for (let i = 0; i < toFetch.length; i += PREFETCH_SLICE) {
+      const { items } = await getThreadsFull(clientId, toFetch.slice(i, i + PREFETCH_SLICE), "idle");
+      // Archivé pendant l'attente : sans ligne de fil, ses messages resteraient orphelins.
+      const kept: EmailThread[] = [];
+      for (const t of items) if (await mirrorGetThread(accountId, t.id).catch(() => null)) kept.push(t);
+      if (kept.length === 0) continue;
+      await trpcVanillaClient.mail.syncUpsert.mutate({
+        accountId,
+        messages: kept.map((t) => ({
+          threadId: t.id,
+          labelIds: t.labelIds,
+          items: t.messages.map((m) => ({ ...m, labelIds: t.labelIds, internalDate: Date.parse(m.date) || 0 })),
+        })),
+      });
+    }
+  } finally {
+    prefetching.delete(accountId);
   }
-  if (toFetch.length === 0) return;
-
-  const { items } = await getThreadsFull(clientId, toFetch);
-  if (items.length === 0) return;
-  await trpcVanillaClient.mail.syncUpsert.mutate({
-    accountId,
-    messages: items.map((t) => ({
-      threadId: t.id,
-      labelIds: t.labelIds,
-      items: t.messages.map((m) => ({ ...m, labelIds: t.labelIds, internalDate: Date.parse(m.date) || 0 })),
-    })),
-  });
 }
 
 // Per-account in-flight guard so concurrent pushes (e.g. a bulk action firing
@@ -437,7 +481,7 @@ export function syncMailbox(clientId: string, accountId: string): Promise<void> 
     const state = await trpcVanillaClient.mail.getState.query({ accountId });
     // Le full sync pose le curseur courant sans voir les sorties d'INBOX au-delà de sa
     // fenêtre : l'historique en attente passe d'abord, sinon ces archivages sont perdus.
-    // ponytail: absence longue (> 200 fils touchés ou curseur expiré) → seule la fenêtre du full sync est rattrapée
+    // ponytail: absence longue (> 200 fils à relire ou curseur expiré) → seule la fenêtre du full sync est rattrapée
     const caughtUp =
       !!state.historyId && state.threadCount > 0 && (await incrementalSync(clientId, accountId, state.historyId));
     if (!caughtUp || Date.now() - (state.lastFullSyncAt ?? 0) > FULL_RECONCILE_MS) {

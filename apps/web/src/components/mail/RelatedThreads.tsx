@@ -48,10 +48,10 @@ export function RelatedThreads({
     const timer = window.setTimeout(() => {
       const quoted = base.replace(/"/g, " ").trim();
       const bySubject = quoted.length >= 6
-        ? listThreadSummariesPage(clientId, `subject:"${quoted}" -in:inbox`, { maxResults: PER_QUERY + 1 }).then((p) => p.items)
+        ? listThreadSummariesPage(clientId, `subject:"${quoted}" -in:inbox`, { maxResults: PER_QUERY + 1, priority: "sync" }).then((p) => p.items)
         : Promise.resolve([]);
       const byPerson = email
-        ? listThreadSummariesPage(clientId, `{from:${email} to:${email}} -in:inbox`, { maxResults: PER_QUERY + 1 }).then((p) => p.items)
+        ? listThreadSummariesPage(clientId, `{from:${email} to:${email}} -in:inbox`, { maxResults: PER_QUERY + 1, priority: "sync" }).then((p) => p.items)
         : Promise.resolve([]);
       void Promise.allSettled([bySubject, byPerson]).then(([s, p]) => {
         const sameSubject = (s.status === "fulfilled" ? s.value : []).filter((t) => t.id !== threadId).slice(0, PER_QUERY);

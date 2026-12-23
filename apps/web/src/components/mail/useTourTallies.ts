@@ -58,7 +58,7 @@ export function useTourTallies(
         const mine = isSelfAddress(it.from.email, selfEmails);
         if (!thread && mine && fetched.current < FETCH_LIMIT && !googleQuotaBlockedUntil("gmail")) {
           fetched.current += 1;
-          thread = await ensureThread(clientId, accountId, it.id).catch(() => null);
+          thread = await ensureThread(clientId, accountId, it.id, { priority: "idle" }).catch(() => null);
         }
         if (!thread) continue;
         seen.current.set(it.id, it.date);

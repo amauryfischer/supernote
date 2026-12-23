@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { GMAIL_AUTH_EVENT, hasGmailToken, listUnansweredSent, type ThreadListItem } from "@/lib/gmail";
 
 const CACHE_KEY = "supernote.mail.awaitingOthers";
-// ~26 appels Gmail par relecture : quatre fois par jour suffisent, la liste bouge en jours.
+// Jusqu'à 1 600 unités de quota par relecture : quatre fois par jour suffisent, la liste bouge en jours.
 const TTL_MS = 6 * 3_600_000;
 
 interface Cache {

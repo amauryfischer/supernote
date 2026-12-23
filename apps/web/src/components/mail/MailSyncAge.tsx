@@ -8,6 +8,7 @@ import { useSettings } from "@/components/settings/SettingsContext";
 import { trpcVanillaClient } from "@/lib/trpc/client";
 import { MAIL_SYNCED_EVENT, MAIL_SYNC_STATE_EVENT, mirrorAvailable } from "@/lib/mail-mirror";
 import { isMailSyncing, mailSyncFailure, mailSyncFailureLabel } from "@/lib/mail-sync";
+import { gmailUnitsSpent } from "@/lib/gmail-budget";
 import { googleCallStats } from "@/lib/google-api";
 import { formatAgo } from "@/lib/dateFormat";
 
@@ -69,7 +70,7 @@ export function MailSyncAge() {
   const label = [
     failed ? `${failed} — dernière réussie : ${age ?? "jamais"}` : age ? `Synchronisé ${age}` : "Jamais synchronisé",
     calls &&
-      `${calls.minute === Math.floor(Date.now() / 60_000) ? calls.count : 0} appels Gmail cette minute, pic ${calls.peak} (${formatAgo(calls.peakAt)})`,
+      `${calls.minute === Math.floor(Date.now() / 60_000) ? calls.count : 0} appels Gmail cette minute (${gmailUnitsSpent()} unités de quota), pic ${calls.peak} (${formatAgo(calls.peakAt)})`,
   ]
     .filter(Boolean)
     .join(" · ");

@@ -365,6 +365,8 @@ export function buildMailRoutes(
       [accountId, threadId],
     ));
 
+  const isHistoryId = (v: unknown): v is string => typeof v === "string" && /^\d+$/.test(v);
+
   type MirrorLabel = { id: string; name?: string; color?: { textColor: string; backgroundColor: string }; type?: string };
 
   const replaceMailLabels = (accountId: string, labels: MirrorLabel[], ts: number): void => {
@@ -391,9 +393,12 @@ export function buildMailRoutes(
     if (typeof f["eac_label_ids"] !== "string" || hasPendingMailOp(accountId, threadId)) return;
     db.run(
       `INSERT INTO mail_thread
-         (accountId, id, subject, fromName, fromEmail, snippet, lastDate, lastInternalDate, labelIds, messagesLoaded, updatedAt)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+         (accountId, id, historyId, subject, fromName, fromEmail, snippet, lastDate, lastInternalDate, labelIds, messagesLoaded, updatedAt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
        ON CONFLICT(accountId, id) DO UPDATE SET
+         -- Version du résumé reçu, NULL comprise (appareil pas à jour) : garder
+         -- l'ancienne ferait passer ce résumé pour relu depuis Gmail.
+         historyId = excluded.historyId,
          subject = excluded.subject,
          fromName = excluded.fromName,
          fromEmail = excluded.fromEmail,
@@ -411,6 +416,7 @@ export function buildMailRoutes(
       [
         accountId,
         threadId,
+        isHistoryId(f["eac_thread_history_id"]) ? f["eac_thread_history_id"] : null,
         String(f["eac_subject"] ?? ""),
         String(f["eac_from_name"] ?? ""),
         String(f["eac_from_email"] ?? ""),
@@ -432,8 +438,6 @@ export function buildMailRoutes(
     db.run(`DELETE FROM mail_message WHERE accountId = ? AND threadId = ?`, [acct, tid]);
     db.run(`DELETE FROM mail_thread WHERE accountId = ? AND id = ?`, [acct, tid]);
   };
-
-  const isHistoryId = (v: unknown): v is string => typeof v === "string" && /^\d+$/.test(v);
 
   const adoptSharedMailState = (accountId: string, f: Record<string, unknown>): void => {
     const ts = Date.now();
@@ -690,9 +694,8 @@ export function buildMailRoutes(
       // message du résumé diffère de celle déjà mirrorée, un message est
       // arrivé/reparti sans que le détail stocké le sache → on invalide
       // "complete" (cf. mailGetThread) pour forcer un refetch au lieu de servir
-      // un fil périmé. ThreadListItem ne porte ni compte de messages ni
-      // historyId par fil (`t.historyId` reste toujours null côté appelant) :
-      // la date du dernier message est le seul signal disponible ici.
+      // un fil périmé. Le historyId du fil ne suffit pas comme signal : il bouge
+      // aussi pour un simple changement de label.
       db.run(
         `INSERT INTO mail_thread
            (accountId, id, historyId, subject, fromName, fromEmail, snippet, lastDate, lastInternalDate, labelIds, messagesLoaded, updatedAt)
@@ -805,6 +808,8 @@ export function buildMailRoutes(
           eac_date: t.date ?? "",
           eac_internal_date: t.internalDate ?? 0,
           eac_label_ids: JSON.stringify(t.labelIds ?? []),
+          // Sans elle, l'appareil receveur relit tout à sa réconciliation de 6 h.
+          eac_thread_history_id: t.historyId ?? "",
         });
       }
       for (const id of removeThreadIds ?? []) deleteEmailAiCacheEntity(accountId, id);

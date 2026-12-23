@@ -56,7 +56,7 @@ import {
   MAX_ATTACHMENTS_BYTES,
   type PendingAttachment,
 } from "@/lib/mail-attachments";
-import { formatBytes, listSentRecipients, type EmailAddress } from "@/lib/gmail";
+import { formatBytes, listSentRecipients, rankRecipients, type EmailAddress } from "@/lib/gmail";
 import { useContactsSource } from "@/components/contacts/useContactsSource";
 import { useMailTemplates } from "./useMailTemplates";
 import { TemplatePicker } from "./TemplatePicker";
@@ -934,39 +934,53 @@ function Pill({
   );
 }
 
-// Une seule tentative par session, même en échec : ~50 requêtes metadata, et rejouer
-// sur un 403 de quota l'entretiendrait.
+// Une seule tentative par session, même en échec : rejouer sur un refus de quota l'entretiendrait.
 let sentRecipientsCache: Promise<EmailAddress[]> | null = null;
 
-// Sans ce cache, chaque ouverture de page relisait 50 messages envoyés (~250 unités de quota Gmail).
+// Gardé par id de message : une relecture ne lit que les envois inconnus, à 20 unités de quota pièce.
 const SENT_RECIPIENTS_KEY = "supernote.mail.sentRecipients";
 const SENT_RECIPIENTS_TTL_MS = 24 * 3_600_000;
 
-async function loadSentRecipients(clientId: string, account: string): Promise<EmailAddress[]> {
+interface SentRecipientsCache {
+  account: string;
+  at: number;
+  byMessage: Record<string, EmailAddress[]>;
+}
+
+function readSentRecipients(account: string): SentRecipientsCache | null {
   try {
-    const c = JSON.parse(localStorage.getItem(SENT_RECIPIENTS_KEY) ?? "null") as { account: string; at: number; list: EmailAddress[] } | null;
-    if (c?.account === account && Date.now() - c.at < SENT_RECIPIENTS_TTL_MS) return c.list;
+    const c = JSON.parse(localStorage.getItem(SENT_RECIPIENTS_KEY) ?? "null") as Partial<SentRecipientsCache> | null;
+    return c?.account === account && c.byMessage ? { account, at: c.at ?? 0, byMessage: c.byMessage } : null;
   } catch {
-    /* cache illisible : relu chez Gmail */
+    return null;
   }
-  const list = await listSentRecipients(clientId, 50);
-  // Une liste vide est un échec (quota, hors ligne) : la figer 24 h priverait d'autocomplétion.
-  if (list.length === 0) return list;
+}
+
+function writeSentRecipients(cache: SentRecipientsCache): void {
   try {
-    localStorage.setItem(SENT_RECIPIENTS_KEY, JSON.stringify({ account, at: Date.now(), list }));
+    localStorage.setItem(SENT_RECIPIENTS_KEY, JSON.stringify(cache));
   } catch {
     /* pas de cache : relu à la prochaine ouverture */
   }
-  return list;
 }
 
-// Un envoi peut révéler un nouveau destinataire : la prochaine ouverture relit Gmail.
+async function loadSentRecipients(clientId: string, account: string): Promise<EmailAddress[]> {
+  const cached = readSentRecipients(account);
+  if (cached && Date.now() - cached.at < SENT_RECIPIENTS_TTL_MS) return rankRecipients(cached.byMessage);
+  const byMessage = await listSentRecipients(clientId, 50, cached?.byMessage ?? {});
+  // Une liste vide est un échec (quota, hors ligne) : la figer 24 h priverait d'autocomplétion.
+  if (Object.keys(byMessage).length > 0) writeSentRecipients({ account, at: Date.now(), byMessage });
+  return rankRecipients(byMessage);
+}
+
+// Un envoi peut révéler un nouveau destinataire : la prochaine ouverture relit les envois récents.
 if (typeof window !== "undefined") {
   window.addEventListener(MAIL_SENT_EVENT, () => {
     try {
-      localStorage.removeItem(SENT_RECIPIENTS_KEY);
+      const c = JSON.parse(localStorage.getItem(SENT_RECIPIENTS_KEY) ?? "null") as SentRecipientsCache | null;
+      if (c) writeSentRecipients({ ...c, at: 0 });
     } catch {
-      /* rien à purger */
+      /* rien à périmer */
     }
   });
 }
@@ -978,13 +992,16 @@ export function useRecipientSuggestions(correspondents: EmailAddress[]): EmailAd
   const { settings } = useSettings();
   const { contacts } = useContactsSource();
   const clientId = settings.googleDrive.clientId.trim();
-  const [sent, setSent] = useState<EmailAddress[]>([]);
+  // Le relevé d'avant sert tout de suite : la relecture, en priorité basse, peut attendre une minute.
+  const [sent, setSent] = useState<EmailAddress[]>(() =>
+    rankRecipients(readSentRecipients(settings.gmail.connectedEmail)?.byMessage ?? {}),
+  );
   useEffect(() => {
     if (!clientId) return undefined;
     let alive = true;
     sentRecipientsCache ??= loadSentRecipients(clientId, settings.gmail.connectedEmail).catch(() => []);
     void sentRecipientsCache.then((list) => {
-      if (alive) setSent(list);
+      if (alive && list.length > 0) setSent(list);
     });
     return () => {
       alive = false;

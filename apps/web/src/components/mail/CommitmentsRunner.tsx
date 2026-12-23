@@ -43,13 +43,13 @@ export function CommitmentsRunner() {
       if (!isAiRuntimeAllowed() || !isAiConfigured() || !commitmentsEnabled()) return;
       running = true;
       try {
-        const page = await searchThreadsPage(clientId, QUERY, { maxResults: 30 });
+        const page = await searchThreadsPage(clientId, QUERY, { maxResults: 30, priority: "idle" });
         const stale = page.items
           .filter((t) => isStale(byThreadRef.current.get(t.id), threadFingerprint(t.snippet)))
           .slice(0, BATCH);
         for (const t of stale) {
           if (Date.now() - lastInput < 2_000) break;
-          const thread = await ensureThread(clientId, accountId, t.id);
+          const thread = await ensureThread(clientId, accountId, t.id, { priority: "idle" });
           await analyzeAndSave(thread, accountId, selfRef.current, threadFingerprint(t.snippet));
         }
       } catch {

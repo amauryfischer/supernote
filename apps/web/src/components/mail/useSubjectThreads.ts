@@ -21,8 +21,8 @@ export function useSubjectThreads(
     if (!clientId || !labelId) return;
     let stale = false;
     let timer = 0;
-    searchThreadsPage(clientId, "", { maxResults: 30, labelIds: [labelId] })
-      .then((page) => Promise.all(page.items.map((t) => ensureThread(clientId, accountId, t.id))))
+    searchThreadsPage(clientId, "", { maxResults: 30, labelIds: [labelId], priority: "sync" })
+      .then((page) => Promise.all(page.items.map((t) => ensureThread(clientId, accountId, t.id, { priority: "sync" }))))
       .then((list) => {
         if (stale) return;
         setThreads(list);

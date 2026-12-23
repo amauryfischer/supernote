@@ -50,7 +50,7 @@ export function MailFollowupRunner() {
         inFlightRef.current.add(entry.threadId);
         // refresh:true — vérification "source de vérité" à l'échéance : un mirror
         // pas encore rafraîchi ferait manquer une réponse arrivée entre-temps.
-        void ensureThread(clientId, accountId, entry.threadId, { refresh: true })
+        void ensureThread(clientId, accountId, entry.threadId, { refresh: true, priority: "sync" })
           .then(async (t) => {
             if (hasNewMessages(entry, t.messages.length)) {
               // Réponse arrivée : le rappel n'a plus d'objet.
