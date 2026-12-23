@@ -98,3 +98,43 @@ export async function deleteExcalidrawSibling(
     // best-effort: missing sibling is OK
   }
 }
+
+/**
+ * Two field names carry a serialized CanvasDocument JSON:
+ *  - canvas standalone entities use `data`
+ *  - notes with a canvas view use `canvas`
+ *
+ * Returns `{ fieldName, json }` when one is present with non-empty
+ * JSON-looking content, otherwise null.
+ */
+export function extractCanvasField(
+  fields: Record<string, unknown>,
+): { fieldName: "data" | "canvas"; json: string } | null {
+  for (const name of ["data", "canvas"] as const) {
+    const v = fields[name];
+    if (
+      typeof v === "string" &&
+      v.trim().length > 0 &&
+      v.trim().startsWith("{")
+    ) {
+      return { fieldName: name, json: v };
+    }
+  }
+  return null;
+}
+
+/** Parse a frontmatter-stored canvas JSON into the shape expected by the bridge. */
+export function parseCanvasJson(json: string): CanvasDocument {
+  try {
+    const parsed = JSON.parse(json) as Partial<Record<keyof CanvasDocument, unknown>>;
+    return {
+      nodes: Array.isArray(parsed.nodes) ? (parsed.nodes as CanvasDocument["nodes"]) : [],
+      edges: Array.isArray(parsed.edges) ? (parsed.edges as CanvasDocument["edges"]) : [],
+      ...(Array.isArray(parsed.excalidrawElements)
+        ? { excalidrawElements: parsed.excalidrawElements as NonNullable<CanvasDocument["excalidrawElements"]> }
+        : {}),
+    };
+  } catch {
+    return { nodes: [], edges: [] };
+  }
+}

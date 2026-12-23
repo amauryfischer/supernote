@@ -11,10 +11,20 @@ import {
   serializeFrontmatter,
   writeVaultFile,
   deleteVaultFile,
+  writeVaultFileBinary,
+  readVaultFileBinary,
   hashContent,
   generateId,
 } from "./fsa-file-io";
-import { moveExcalidrawSibling, deleteExcalidrawSibling } from "./canvas-excalidraw-io";
+import {
+  moveExcalidrawSibling,
+  deleteExcalidrawSibling,
+  readExcalidrawSibling,
+  writeExcalidrawSibling,
+  extractCanvasField,
+  parseCanvasJson,
+} from "./canvas-excalidraw-io";
+import { isSyncedAttachment, sha256Hex } from "../attachments-path";
 import { resolveMountWrite, crossProvenanceCollision } from "./mount-provenance";
 import { decodeTagPaths } from "./tag-paths";
 import { derivePath } from "./path-utils";
@@ -39,7 +49,12 @@ export function buildSyncRoutes(
   vaultHandle: FileSystemDirectoryHandle,
   vaultId: string,
   mail: MailMirror,
+  io: {
+    runSerialized: <T>(key: string, fn: () => Promise<T>) => Promise<T>;
+    fileExistsAt: (path: string) => Promise<boolean>;
+  },
 ): Record<string, RouteHandler> {
+  const { runSerialized, fileExistsAt } = io;
   const { MAIL_STATE_THREAD_ID, dropMirroredThread, adoptSharedMailState, upsertSharedMailThread } = mail;
 
   // ── sync.* (online realtime sync) ────────────────────────────────────────────
@@ -117,6 +132,15 @@ export function buildSyncRoutes(
         },
       };
     });
+    // Scène hydratée comme dans une op d'édition : réduite au pointeur, elle
+    // devenait la dernière op gardée par la compaction, et un appareil neuf
+    // recevait un canvas vide.
+    for (const op of ops) {
+      const p = op.payload;
+      if (!p || typeof p.fields["canvasFile"] !== "string") continue;
+      const doc = await readExcalidrawSibling(vaultHandle, p.filePath);
+      if (doc) p.fields[p.typeName === "canvas" ? "data" : "canvas"] = JSON.stringify(doc);
+    }
     return { ops, generatedAt: Date.now() };
   };
 
@@ -128,14 +152,20 @@ export function buildSyncRoutes(
 
   /** Materialise a batch of remote ops into the local vault. LWW, no echo. */
   const syncApplyOps = async (input: unknown): Promise<unknown> => {
-    const { ops, sourceVaultId } = (input as {
+    const { ops, sourceVaultId, files } = (input as {
       ops?: SyncOp[];
       sourceVaultId?: string;
+      /** Octets de pièces jointes, par id d'entité, tirés du serveur par le thread principal. */
+      files?: Record<string, ArrayBuffer>;
     }) ?? {};
     const provenance = sourceVaultId ?? null;
     let applied = 0;
     let skipped = 0;
+    const missing: string[] = [];
     for (const op of ops ?? []) {
+      // Même verrou que entitiesUpdate : une édition locale du même id ne
+      // s'intercale plus entre l'écriture du fichier et celle de la ligne.
+      const outcome = await runSerialized(op.entityId, async (): Promise<"applied" | "skipped" | "missing"> => {
       try {
         const existing = row(db.exec(
           `SELECT id, typeId, fields, filePath, updatedAt, sourceVaultId FROM entity WHERE id = ?`,
@@ -145,8 +175,7 @@ export function buildSyncRoutes(
         const opTs = op.payload ? Date.parse(op.payload.updatedAt) || op.ts : op.ts;
         // Last-write-wins: ignore ops not strictly newer than local state.
         if (existing && opTs < existingTs) {
-          skipped++;
-          continue;
+          return "skipped";
         }
 
         // Provenance invariant: never let an op of one provenance overwrite an
@@ -161,8 +190,7 @@ export function buildSyncRoutes(
           console.warn(
             `[sync.applyOps] skip ${op.entityId}: cross-provenance (local=${existing["sourceVaultId"]}, op=${provenance})`,
           );
-          skipped++;
-          continue;
+          return "skipped";
         }
 
         if (op.kind === "delete") {
@@ -184,18 +212,15 @@ export function buildSyncRoutes(
               tombstoneAdd(db, op.entityId); // block reindex resurrection
               if (existing["typeId"] === EMAIL_AI_CACHE_TYPE_ID) dropMirroredThread(existing["fields"]);
             });
-            applied++;
-          } else {
-            skipped++;
+            return "applied";
           }
-          continue;
+          return "skipped";
         }
 
         // upsert
         const payload = op.payload;
         if (!payload) {
-          skipped++;
-          continue;
+          return "skipped";
         }
         // Column defs carried by the op (`entity_type.fields`). Empty for
         // delete ops, older producers, or system types with no custom columns.
@@ -209,8 +234,7 @@ export function buildSyncRoutes(
           ? resolveMountWrite(payload.filePath, provenance).filePath
           : ((existing?.["filePath"] as string | undefined) ?? "");
         if (!storedPath) {
-          skipped++;
-          continue;
+          return "skipped";
         }
         // Guard against filePath collisions with a DIFFERENT entity (the
         // unique(vaultId, filePath) constraint). Don't clobber a local note.
@@ -222,17 +246,49 @@ export function buildSyncRoutes(
           console.warn(
             `[sync.applyOps] skip ${op.entityId}: filePath ${storedPath} owned by ${pathOwner["id"]}`,
           );
-          skipped++;
-          continue;
+          return "skipped";
         }
 
         const fields = { ...payload.fields };
         // Strip a stray filePath key so it isn't double-stored in the blob.
         delete (fields as Record<string, unknown>)["filePath"];
+        const oldPath = (existing?.["filePath"] as string | undefined) ?? "";
+        const renamed = !!existing && oldPath !== storedPath;
+        // Pièce jointe : les octets d'abord, la ligne ensuite. Une ligne sans
+        // fichier serait balayée par le reindex, puis le fichier réadopté sous un
+        // autre id. Une autre version (empreinte différente) compte comme absente.
+        const attachment = provenance === null && isSyncedAttachment(storedPath, fields);
+        if (attachment) {
+          const wanted = typeof fields["attachmentHash"] === "string" ? fields["attachmentHash"] : "";
+          const localHash = existing ? safeParseFieldsBlob((existing["fields"] as string) || "{}")["attachmentHash"] : undefined;
+          const sameVersion = !wanted || localHash === wanted;
+          const bytes = files?.[op.entityId];
+          if (bytes) {
+            if (wanted && (await sha256Hex(bytes)) !== wanted) return "missing";
+            await writeVaultFileBinary(vaultHandle, storedPath.split("/"), bytes);
+          } else if (!sameVersion || !(await fileExistsAt(storedPath))) {
+            if (!sameVersion || !renamed || !(await fileExistsAt(oldPath))) return "missing";
+            await writeVaultFileBinary(vaultHandle, storedPath.split("/"), await readVaultFileBinary(vaultHandle, oldPath.split("/")));
+          }
+        }
+        // La scène d'un canvas voyage inline (champs hydratés) : elle rejoint le
+        // `.excalidraw` voisin, comme une édition locale. Op sans scène (instantané
+        // d'ensemencement) : une scène locale encore inline y part au lieu d'être écrasée.
+        let siblingWritten = false;
+        if (provenance === null && isMarkdownPath(storedPath) && typeof fields["canvasFile"] === "string") {
+          const scene =
+            extractCanvasField(fields) ??
+            (existing ? extractCanvasField(safeParseFieldsBlob((existing["fields"] as string) || "{}")) : null);
+          if (scene) {
+            const canvasFile = await writeExcalidrawSibling(vaultHandle, storedPath, parseCanvasJson(scene.json));
+            if (canvasFile) {
+              delete fields[scene.fieldName];
+              fields["canvasFile"] = canvasFile;
+              siblingWritten = true;
+            }
+          }
+        }
         let hash = "";
-        // Only markdown entities round-trip to a file. Attachments / canvas
-        // siblings aren't transported in this MVP — we still upsert the DB
-        // row so metadata stays in sync.
         if (provenance === null && isMarkdownPath(payload.filePath)) {
           const frontmatter: Record<string, unknown> = {
             id: op.entityId,
@@ -370,27 +426,32 @@ export function buildSyncRoutes(
         // ⚠️ Renommage ou déplacement distant : l'ancien .md survivait, et le
         // reindex (toutes les 30 s) y re-pointait l'entité — ancien titre,
         // ancien dossier. Supprimé seulement une fois la transaction passée.
-        const oldPath = (existing?.["filePath"] as string | undefined) ?? "";
+        // Pièce jointe : ses octets ont été copiés au nouveau chemin. L'ancien
+        // chemin n'est vidé que si aucune autre entité ne l'a repris entre-temps.
         if (
-          existing &&
+          renamed &&
           provenance === null &&
-          oldPath !== storedPath &&
-          isMarkdownPath(oldPath) &&
-          isMarkdownPath(storedPath)
+          (attachment || (isMarkdownPath(oldPath) && isMarkdownPath(storedPath))) &&
+          !row(db.exec(`SELECT 1 FROM entity WHERE vaultId = ? AND filePath = ? LIMIT 1`, [vaultId, oldPath]))
         ) {
           try {
             await deleteVaultFile(vaultHandle, oldPath.split("/"));
           } catch {
             /* already gone */
           }
-          await moveExcalidrawSibling(vaultHandle, oldPath, storedPath);
+          if (siblingWritten) await deleteExcalidrawSibling(vaultHandle, oldPath);
+          else if (!attachment) await moveExcalidrawSibling(vaultHandle, oldPath, storedPath);
         }
 
-        applied++;
+        return "applied";
       } catch (err) {
         console.warn(`[sync.applyOps] op ${op.opId} failed (non-fatal)`, err);
-        skipped++;
+        return "skipped";
       }
+      });
+      if (outcome === "applied") applied++;
+      else skipped++;
+      if (outcome === "missing") missing.push(op.entityId);
     }
     // Gros batch (hydratation initiale d'un salon, remontage) : une op citant
     // une entité arrivée PLUS TARD dans le même batch a raté sa résolution au
@@ -404,7 +465,7 @@ export function buildSyncRoutes(
         console.warn("[sync.applyOps] mention rebuild failed (non-fatal)", err);
       }
     }
-    return { applied, skipped };
+    return { applied, skipped, missing };
   };
 
   /** Liste les montages (vault_mount) par provenance. null = montages directs

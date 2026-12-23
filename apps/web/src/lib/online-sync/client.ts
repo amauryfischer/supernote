@@ -353,8 +353,12 @@ export class OnlineSyncClient {
       // the PREVIOUS room's notes into the new room; marking seeded would
       // skip the new room's real seed. Bail at every resumption point.
       if (this.stopped) return;
-      if (ops.length > 0) {
-        await this.postOps(ops.map((op) => ({ ...op, clientId: this.opts.clientId })));
+      // Par paquets : l'instantané porte les scènes de canvas, et un seul POST
+      // dépassait la limite de 32 Mo du serveur. Il dédoublonne par opId, donc un
+      // paquet renvoyé au prochain essai est sans effet.
+      for (const chunk of chunkBySize(ops, SEED_CHUNK_BYTES)) {
+        await this.postOps(chunk.map((op) => ({ ...op, clientId: this.opts.clientId })));
+        if (this.stopped) return;
       }
       if (this.stopped) return;
       this.seeded = true;
@@ -441,6 +445,26 @@ export async function changeVaultPassword(
   if (res.status === 401) return "Mot de passe actuel refusé : reconnectez ce coffre avec le bon mot de passe.";
   if (res.status === 409) return "Ce salon n'a pas encore de mot de passe : saisissez-en un puis « Connecter ».";
   return passwordError(res);
+}
+
+const SEED_CHUNK_BYTES = 4 * 1024 * 1024;
+
+function chunkBySize(ops: EntityOp[], maxBytes: number): EntityOp[][] {
+  const chunks: EntityOp[][] = [];
+  let current: EntityOp[] = [];
+  let size = 0;
+  for (const op of ops) {
+    const n = JSON.stringify(op).length;
+    if (current.length > 0 && size + n > maxBytes) {
+      chunks.push(current);
+      current = [];
+      size = 0;
+    }
+    current.push(op);
+    size += n;
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
 }
 
 type BlobTarget = { serverUrl: string; vaultKey: string; token: string };

@@ -43,6 +43,7 @@ import {
 import { isCloudVaultActive } from "@/lib/trpc/client";
 import { loadPendingOps, savePendingOps } from "./pendingStore";
 import { OnlineSyncClient, type OnlineSyncStatus } from "./client";
+import { attachmentUpload, noteAppliedBatch, retryParked, retryUploads, scheduleUpload } from "./attachment-bytes";
 
 export interface OnlineSyncState {
   status: OnlineSyncStatus;
@@ -189,6 +190,16 @@ export function OnlineSyncProvider({ children }: { children: React.ReactNode }) 
       const cur = loadOnlineSyncConfig();
       return cur.enabled && `${cur.serverUrl}|${cur.vaultKey}` === boundRoom;
     };
+    const refreshUi = (count: number) =>
+      window.dispatchEvent(
+        new CustomEvent("supernote:index-progress", { detail: { indexed: count, total: count } }),
+      );
+    const applyWithFiles = async (ops: EntityOp[], files: Record<string, ArrayBuffer>) => {
+      if (!roomStillActive()) throw new Error("sync room changed");
+      const res = await trpcVanillaClient.sync.applyOps.mutate({ ops, files });
+      refreshUi(ops.length);
+      return res.missing ?? [];
+    };
     const client = new OnlineSyncClient({
       serverUrl: config.serverUrl,
       vaultKey: config.vaultKey,
@@ -199,14 +210,12 @@ export function OnlineSyncProvider({ children }: { children: React.ReactNode }) 
       epoch: persisted.epoch,
       applyOps: async (ops: EntityOp[]) => {
         if (!roomStillActive()) throw new Error("sync room changed");
-        await trpcVanillaClient.sync.applyOps.mutate({ ops });
+        const res = await trpcVanillaClient.sync.applyOps.mutate({ ops });
+        noteAppliedBatch(ops, res.missing ?? []);
+        void retryParked(applyWithFiles);
         // Nudge TanStack Query so the UI reflects peers' changes immediately.
         if (typeof window !== "undefined") {
-          window.dispatchEvent(
-            new CustomEvent("supernote:index-progress", {
-              detail: { indexed: ops.length, total: ops.length },
-            }),
-          );
+          refreshUi(ops.length);
           if (ops.some((op) => op.entityId.startsWith("eac_"))) {
             window.dispatchEvent(new CustomEvent(MAIL_MIRROR_RECEIVED_EVENT));
           }
@@ -250,6 +259,10 @@ export function OnlineSyncProvider({ children }: { children: React.ReactNode }) 
     clientRef.current = client;
     mainClient = client;
     void client.start();
+    void retryUploads();
+    void retryParked(applyWithFiles);
+    const parkedTimer = setInterval(() => void retryParked(applyWithFiles), 60_000);
+    const uploadTimer = setInterval(() => void retryUploads(), 5 * 60_000);
 
     // Forward local entity mutations from the worker to the client.
     const unsub = onWorkerMessage((msg) => {
@@ -265,7 +278,10 @@ export function OnlineSyncProvider({ children }: { children: React.ReactNode }) 
         // Le cache mail (objets, expéditeurs, extraits, résumés IA) ne part que
         // dans un salon protégé : un salon libre se lit avec son seul nom.
         if (m.op?.entityId.startsWith("eac_") && !config.token.trim()) return;
-        if (m.op) client.enqueue([m.op]);
+        if (!m.op) return;
+        client.enqueue([m.op]);
+        const upload = attachmentUpload(m.op);
+        if (upload) scheduleUpload(upload);
       }
     });
 
@@ -285,6 +301,8 @@ export function OnlineSyncProvider({ children }: { children: React.ReactNode }) 
 
     return () => {
       unsub();
+      clearInterval(parkedTimer);
+      clearInterval(uploadTimer);
       window.removeEventListener("pagehide", onHide);
       document.removeEventListener("visibilitychange", onHide);
       window.removeEventListener("supernote:vault-unready", onUnready);

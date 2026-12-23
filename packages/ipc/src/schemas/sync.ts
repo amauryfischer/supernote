@@ -47,12 +47,16 @@ export const ApplyOpsInput = z.object({
   ops: z.array(EntityOpSchema),
   /** Provenance : présent quand l'appel vient d'un salon monté. */
   sourceVaultId: z.string().optional(),
+  /** Octets de pièces jointes par id d'entité (ArrayBuffer, structured-clone). */
+  files: z.record(z.string(), z.unknown()).optional(),
 });
 export type ApplyOpsInput = z.infer<typeof ApplyOpsInput>;
 
 export const ApplyOpsOutput = z.object({
   applied: z.number().int().nonnegative(),
   skipped: z.number().int().nonnegative(),
+  /** Ids des pièces jointes écartées faute d'octets locaux : à retenter avec `files`. */
+  missing: z.array(z.string()).optional(),
 });
 export type ApplyOpsOutput = z.infer<typeof ApplyOpsOutput>;
 

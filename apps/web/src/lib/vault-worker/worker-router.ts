@@ -57,6 +57,8 @@ import {
   readExcalidrawSibling,
   moveExcalidrawSibling,
   deleteExcalidrawSibling,
+  extractCanvasField,
+  parseCanvasJson,
 } from "./canvas-excalidraw-io";
 import { parseFormula, evaluate, type FormulaContext, type Value as FormulaValue, type Scope, type FormulaAST } from "@supernote/formulas";
 import type { VariableInput } from "@supernote/core";
@@ -71,6 +73,7 @@ import {
   buildVaultFormulaContext,
 } from "./variables";
 import { isMountedPath } from "./mount-provenance";
+import { isSyncedAttachment, sha256Hex } from "../attachments-path";
 import { resolveFileNameStem } from "./entity-filename";
 import { decodeTagPaths } from "./tag-paths";
 import { sanitizePath, stripPathSlashes, sanitizeFolderPath, derivePath } from "./path-utils";
@@ -905,8 +908,7 @@ export function buildRouter(
       if (canvasFieldCreate) {
         try {
           const doc = parseCanvasJson(canvasFieldCreate.json);
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const canvasFile = await writeExcalidrawSibling(vaultHandle, relativePath, doc as any);
+          const canvasFile = await writeExcalidrawSibling(vaultHandle, relativePath, doc);
           if (canvasFile) {
             delete fields[canvasFieldCreate.fieldName];
             fields["canvasFile"] = canvasFile;
@@ -1157,8 +1159,7 @@ export function buildRouter(
         console.info(
           `[canvas-excalidraw] update: writing sibling for ${effectivePath} elements=${elementCount}`,
         );
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const canvasFile = await writeExcalidrawSibling(vaultHandle, effectivePath, doc as any);
+        const canvasFile = await writeExcalidrawSibling(vaultHandle, effectivePath, doc);
         if (canvasFile) {
           delete newFields[canvasFieldUpdate.fieldName];
           newFields["canvasFile"] = canvasFile;
@@ -3317,6 +3318,7 @@ export function buildRouter(
     }
 
     let indexed = 0;
+    const adoptedAttachments: string[] = [];
     let removedLegacyCanvas = 0;
     for (const file of files) {
       // For `.excalidraw` the branch below may need to UPDATE an existing
@@ -3515,6 +3517,10 @@ export function buildRouter(
             title: baseName,
             attachmentFile: file.name,
           };
+          const synced = isSyncedAttachment(file.relativePath, fields);
+          if (synced) {
+            fields["attachmentHash"] = await sha256Hex(await readVaultFileBinary(vaultHandle, file.relativePath.split("/")));
+          }
           const ts = now();
           db.run(
             `INSERT INTO entity (id, vaultId, typeId, filePath, fields, body, fileHash, createdAt, updatedAt)
@@ -3524,6 +3530,7 @@ export function buildRouter(
           const r = row(db.exec(`SELECT id, typeId, filePath, fields, body FROM entity WHERE id = ?`, [entityId]));
           if (r) ftsAdd(db, entityToDoc(r));
           existing.add(file.relativePath);
+          if (synced) adoptedAttachments.push(entityId);
           indexed++;
         }
         // Other extensions: leave untouched for now.
@@ -3580,6 +3587,8 @@ export function buildRouter(
         } catch {
           // malformed fields json — fall through to delete
         }
+        // Écrit depuis la marche (op de synchro, dépôt) : sa ligne n'est pas fantôme.
+        if (await fileExistsAt(fp)) continue;
         const id = r["id"] as string;
         db.run(`DELETE FROM entity WHERE id = ?`, [id]);
         ftsRemove(db, id);
@@ -3608,6 +3617,12 @@ export function buildRouter(
       } catch (err) {
         console.warn("[reindex] mention rebuild failed (non-fatal)", err);
       }
+    }
+
+    // Seule création qui ne passe pas par entitiesCreate : sans le hook, la
+    // pièce jointe déposée n'atteignait jamais le salon.
+    for (const id of adoptedAttachments) {
+      try { hooks.onEntityCreated?.(await entitiesGet({ id })); } catch (e) { console.warn("[hook] onEntityCreated", e); }
     }
 
     return { indexed, removed: removed + removedLegacyCanvas };
@@ -3808,19 +3823,23 @@ export function buildRouter(
           bytes instanceof Uint8Array
             ? bytes
             : new Uint8Array(bytes as ArrayBuffer);
-        // hashContent expects string; cheap detour via Blob → arrayBuffer
-        // would re-allocate, so we hash the bytes directly here. Cast to
-        // BufferSource: `subtle.digest` expects BufferSource, and TS narrows
-        // `Uint8Array` weirdly against the overload signature.
-        const hashBuf = await crypto.subtle.digest("SHA-256", u8 as BufferSource);
-        const hash = Array.from(new Uint8Array(hashBuf))
-          .map((b) => b.toString(16).padStart(2, "0"))
-          .join("");
+        const hash = await sha256Hex(u8);
         const ts = now();
         db.run(
           `UPDATE entity SET fileHash = ?, updatedAt = ? WHERE vaultId = ? AND filePath = ?`,
           [hash, ts, vaultId, clean],
         );
+        // Pièce jointe synchronisée réécrite (nouvelle version déposée sous le
+        // même nom, édition dans la visionneuse) : sans op, les autres appareils
+        // gardaient l'ancienne version.
+        const r = row(db.exec(`SELECT id, fields FROM entity WHERE vaultId = ? AND filePath = ?`, [vaultId, clean]));
+        const f = r ? safeParseFieldsBlob((r["fields"] as string) || "{}") : null;
+        if (r && f && isSyncedAttachment(clean, f) && f["attachmentHash"] !== hash) {
+          const id = r["id"] as string;
+          const previous = await entitiesGet({ id });
+          db.run(`UPDATE entity SET fields = ? WHERE id = ?`, [JSON.stringify({ ...f, attachmentHash: hash }), id]);
+          hooks.onEntityUpdated?.(await entitiesGet({ id }), previous);
+        }
       } catch (err) {
         console.warn(
           `[vault.writeFile] hash/sql update failed for ${clean} (write itself succeeded)`,
@@ -4030,59 +4049,11 @@ export function buildRouter(
     }),
     ...buildChecklistRoutes(db, vaultId),
     ...mail.routes,
-    ...buildSyncRoutes(db, vaultHandle, vaultId, mail.mirror),
+    ...buildSyncRoutes(db, vaultHandle, vaultId, mail.mirror, { runSerialized, fileExistsAt }),
   };
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
-
-/**
- * Two field names carry a serialized CanvasDocument JSON:
- *  - canvas standalone entities use `data`
- *  - notes with a canvas view use `canvas`
- *
- * Returns `{ fieldName, json }` when one is present with non-empty
- * JSON-looking content, otherwise null.
- */
-function extractCanvasField(
-  fields: Record<string, unknown>,
-): { fieldName: "data" | "canvas"; json: string } | null {
-  for (const name of ["data", "canvas"] as const) {
-    const v = fields[name];
-    if (
-      typeof v === "string" &&
-      v.trim().length > 0 &&
-      v.trim().startsWith("{")
-    ) {
-      return { fieldName: name, json: v };
-    }
-  }
-  return null;
-}
-
-/** Parse a frontmatter-stored canvas JSON into the shape expected by the bridge. */
-function parseCanvasJson(json: string): {
-  nodes: unknown[];
-  edges: unknown[];
-  excalidrawElements?: unknown[];
-} {
-  try {
-    const parsed = JSON.parse(json) as Partial<{
-      nodes: unknown;
-      edges: unknown;
-      excalidrawElements: unknown;
-    }>;
-    return {
-      nodes: Array.isArray(parsed.nodes) ? parsed.nodes : [],
-      edges: Array.isArray(parsed.edges) ? parsed.edges : [],
-      ...(Array.isArray(parsed.excalidrawElements)
-        ? { excalidrawElements: parsed.excalidrawElements }
-        : {}),
-    };
-  } catch {
-    return { nodes: [], edges: [] };
-  }
-}
 
 function entityRowToApi(r: SqlRow): unknown {
   const fields = safeParseFieldsBlob((r["fields"] as string) || "{}");
