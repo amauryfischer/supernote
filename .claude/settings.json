@@ -1,6 +1,6 @@
 {
   "enabledPlugins": {
-    "codebase-mapper@eigenwise-toolshed": true,
+    "codebase-mapper@eigenwise-toolshed": false,
     "live-rules@eigenwise-toolshed": true,
     "sidequest@eigenwise-toolshed": true,
     "observability@eigenwise-toolshed": true
