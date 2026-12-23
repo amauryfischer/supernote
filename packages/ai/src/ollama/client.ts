@@ -151,10 +151,9 @@ class OllamaClientImpl implements OllamaClient {
       // tokens de réflexion avant la réponse : 57 s au lieu de 1,3 s sur une
       // extraction. Aucune de nos tâches n'en tire parti.
       think: false,
-      // Sans ça, Ollama décharge le modèle après 5 min — soit exactement
-      // l'intervalle entre deux passes de fond, qui repaieraient 15 s de
-      // rechargement à chaque fois.
-      keep_alive: "2h",
+      // ⚠️ Court exprès : à "2h", le modèle occupait la VRAM et bloquait les
+      // autres modèles Ollama. Une passe de fond peut repayer ~15 s de chargement.
+      keep_alive: "5m",
     };
     if (opts.system) body["system"] = opts.system;
     if (opts.format) body["format"] = opts.format;

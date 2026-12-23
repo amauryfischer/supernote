@@ -293,7 +293,7 @@ export function useAutoTag(): UseAutoTagResult {
               // Pas de raisonnement (Qwen3.5 & co) et modèle maintenu en
               // VRAM : sinon chaque appel repaie ~15 s de rechargement.
               think: false,
-              keep_alive: "2h",
+              keep_alive: "5m",
               options: { temperature: 0.2 },
             }),
           },

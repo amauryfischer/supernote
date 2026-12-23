@@ -578,7 +578,7 @@ export async function analyzeBlock(opts: AnalyzeBlockOptions): Promise<BlockComm
         // modèle à raisonnement réfléchit avant chaque bloc (~57 s au lieu de
         // ~1,3 s) et son raisonnement pollue la réponse que le parseur lit.
         think: false,
-        keep_alive: "2h",
+        keep_alive: "5m",
         // Mesuré sur qwen3.5:9b : une réponse réelle tient en 26 à 64 tokens
         // (commentaire + `fix` de 128 caractères au plus). Le pire cas légitime
         // — un bloc de 800 caractères entièrement remis en forme — reste sous

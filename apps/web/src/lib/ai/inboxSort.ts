@@ -394,12 +394,10 @@ async function askFolder(
         model,
         prompt,
         stream: false,
-        // Deux appels par note : sans ces deux options, un modèle à
-        // raisonnement réfléchit avant chaque vote et Ollama décharge le
-        // modèle entre deux passes espacées de 5 min. Mesuré : 1,3 s l'appel
-        // avec, 15 à 57 s sans.
+        // Deux appels par note : sans `think: false`, un modèle à raisonnement
+        // réfléchit avant chaque vote (57 s l'appel au lieu de 1,3 s).
         think: false,
-        keep_alive: "2h",
+        keep_alive: "5m",
         options: { temperature: 0 },
       }),
       signal: ctrl.signal,
