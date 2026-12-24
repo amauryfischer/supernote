@@ -16,6 +16,12 @@ interface MinimalEntity {
   filePath: string;
 }
 
+/** Libellé d'une entrée sans titre, commun à toutes les vues d'une Base. */
+export const UNTITLED_LABEL = "Sans titre";
+
+/** Nom de fichier qui n'est qu'un identifiant généré (majuscules + chiffres, 20 à 26 caractères). */
+const GENERATED_ID_STEM = /^(?=.*\d)[0-9A-Z]{20,26}$/;
+
 const TITLE_FIELD_NAMES = ["name", "title", "titre", "nom"];
 
 const TITLE_CANDIDATE_KINDS: FieldKind[] = ["text", "longtext", "markdown"];
@@ -45,7 +51,10 @@ export function deriveCardTitle(entity: MinimalEntity, base: EntityType): string
   }
   // Fallback to filename without extension and folder prefix
   const stem = entity.filePath.split("/").pop()?.replace(/\.md$/i, "") ?? "";
-  return stem || "Sans titre";
+  // Une entrée créée sans titre est nommée d'après son identifiant
+  // (`entitiesCreate` retombe sur l'id) : ce n'est pas un titre à afficher.
+  if (!stem || GENERATED_ID_STEM.test(stem)) return UNTITLED_LABEL;
+  return stem;
 }
 
 /** A field is image-cover-able if it's an image kind, or a URL ending in
@@ -149,4 +158,19 @@ function parseDateSafe(s: string): Date | null {
   if (!s) return null;
   const d = new Date(s);
   return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/**
+ * Valeur d'un champ pour une entité lue hors `views.queryForView` (fiche,
+ * `entities.get`). Les champs système « Créé le » / « Modifié le » vivent dans
+ * les colonnes de l'entité, pas dans son blob `fields` ; `queryForView` les y
+ * injecte, les autres lectures passent par ici.
+ */
+export function fieldValueOf(
+  entity: { fields: Record<string, unknown>; createdAt?: unknown; updatedAt?: unknown },
+  field: Field,
+): unknown {
+  if (field.kind === "createdAt") return entity.createdAt ?? entity.fields[field.id];
+  if (field.kind === "updatedAt") return entity.updatedAt ?? entity.fields[field.id];
+  return entity.fields[field.id];
 }

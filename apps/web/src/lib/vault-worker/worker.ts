@@ -169,7 +169,8 @@ async function initSqlite(handle: FileSystemDirectoryHandle): Promise<Database> 
     const names: string[] =
       cols.length > 0 ? cols[0]!.values.map((row) => row[1] as string) : [];
     const add = (col: string, ddl: string) => {
-      if (!names.includes(col)) {
+      // Table absente (coffre neuf ou drop juste au-dessus) : SCHEMA_SQL la crée complète plus bas.
+      if (names.length > 0 && !names.includes(col)) {
         try {
           database.run(`ALTER TABLE "view" ADD COLUMN ${ddl};`);
         } catch (e) {

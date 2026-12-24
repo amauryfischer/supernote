@@ -21,6 +21,7 @@ import {
   useEntityMutations,
   resolveVisibleFieldIds,
 } from "./hooks";
+import { UNTITLED_LABEL } from "./entity-summary";
 
 interface DetailViewProps {
   base: EntityType;
@@ -80,7 +81,7 @@ export function DetailView({ base, view }: DetailViewProps) {
         const isCollapsed = collapsed.has(entity.id);
         const title =
           (primaryFieldId && (entity.fields?.[primaryFieldId] as string)) ||
-          "(sans titre)";
+          UNTITLED_LABEL;
         return (
           <div
             key={entity.id}
