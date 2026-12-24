@@ -475,6 +475,8 @@ test.describe("20 — QoL notes (mobile)", () => {
     await expect(palette).toHaveCount(0);
 
     await openNote(page, ids[1]!);
+    // La barre du haut n'affiche que la première action de la page : le reste est sous ⋮.
+    await page.getByRole("button", { name: "Plus d'actions" }).tap();
     await page.getByRole("button", { name: "Note précédente" }).tap();
     await expect(page).toHaveURL(new RegExp(`/notes/${ids[0]}$`));
     await expect(page.getByLabel("Titre de la note")).toHaveValue("Note A");

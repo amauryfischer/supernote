@@ -28,7 +28,8 @@ test.describe("23 — sous-pages : déplacement avec la descendance (desktop)", 
 
     await seedNote(page, { title: "Témoin", body: "", folder: "Archives" });
     await page.goto("/notes?folder=Wiki");
-    const row = page.locator("button.sn-pressable", { hasText: "Wiki racine" }).first();
+    // Ancré au début : la ligne « Domaine » porte aussi « dans Wiki racine » (légende de la parente).
+    const row = page.locator("button.sn-pressable", { hasText: /^Wiki racine/ }).first();
     await expect(row).toBeVisible({ timeout: 60_000 });
     const folder = page.locator('[data-folder-drop="Archives"] > div').first();
     await expect(folder).toBeVisible();
