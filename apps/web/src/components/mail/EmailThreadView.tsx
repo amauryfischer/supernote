@@ -2701,7 +2701,7 @@ function senderTint(key: string): { bg: string; border: string; ink: string } {
 const MAIL_FRAME_CSS = `
 html, body { margin: 0; padding: 0; overflow: hidden; }
 body { font-size: 14px; line-height: 1.5; overflow-wrap: break-word; }
-#sn-root { transform-origin: 0 0; }
+#sn-root { transform-origin: 0 0; box-sizing: border-box; }
 img { max-width: 100%; height: auto; }
 pre { white-space: pre-wrap; word-break: break-word; }
 blockquote { margin: 0.5em 0; padding-left: 0.75em; border-left: 2px solid rgb(128 128 128 / 0.4); }
@@ -2772,7 +2772,10 @@ function MailHtmlFrame({
         root.style.width = "";
         root.style.transform = "";
         const avail = iframe.clientWidth;
-        const natural = Math.max(root.scrollWidth, root.offsetWidth);
+        // scrollWidth s'arrête au bord droit du contenu : on rend la marge droite du conteneur,
+        // sinon le gabarit mis à l'échelle déborde d'autant et perd sa symétrie.
+        const padRight = parseFloat(getComputedStyle(root).paddingRight) || 0;
+        const natural = root.scrollWidth > root.offsetWidth ? root.scrollWidth + padRight : root.offsetWidth;
         const scale = natural > avail && avail > 0 ? avail / natural : 1;
         if (scale < 1) {
           root.style.width = `${natural}px`;
