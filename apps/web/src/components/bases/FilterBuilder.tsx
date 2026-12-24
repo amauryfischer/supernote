@@ -73,7 +73,7 @@ export function FilterBuilder({ base, view, onClose }: FilterBuilderProps) {
   return (
     <div
       ref={popoverRef}
-      className="absolute z-50 mt-1 rounded-lg border shadow-lg"
+      className="sn-toolbar-pop absolute z-50 mt-1 rounded-lg border shadow-lg"
       style={{
         minWidth: 460,
         backgroundColor: "var(--surface-1)",
@@ -150,7 +150,7 @@ function FilterRow({ base, clause, onChange, onRemove }: FilterRowProps) {
   if (!currentOp) return null;
 
   return (
-    <div className="flex items-center gap-1.5">
+    <div className="flex flex-wrap items-center gap-1.5 md:flex-nowrap">
       {/* Field picker */}
       <Select
         selectedKey={field.id}
@@ -176,7 +176,8 @@ function FilterRow({ base, clause, onChange, onRemove }: FilterRowProps) {
       />
 
       {/* Value editor — kind-specific */}
-      <div className="flex-1">
+      {/* min-w : sur téléphone la valeur passe à la ligne plutôt que de s'écraser à 60px. */}
+      <div className="min-w-[8rem] flex-1">
         {currentOp.needsValue ? (
           <FilterValueInput
             field={field}

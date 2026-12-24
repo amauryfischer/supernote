@@ -23,22 +23,24 @@ Tes notes, tes contacts, tes projets, tes finances — tout sur ton disque, tout
 
 ## Installation rapide
 
-**Prérequis :** Node.js 20+, pnpm 9+
+**Prérequis :** Node.js 22.x, pnpm 11.x
 
 ```bash
 git clone https://github.com/votre-org/supernote.git
 cd supernote
 pnpm install
-pnpm dev
+pnpm build:packages   # obligatoire : l'app consomme les paquets par leur dist/
+pnpm dev              # http://localhost:3100
 ```
 
-Au premier lancement, Supernote crée un vault par défaut dans `~/Documents/Supernote/`. Aucune configuration requise.
+Supernote est une PWA : pas d'application desktop à packager. Au premier lancement, l'app demande un dossier de coffre (File System Access API) ; « Continuer sans dossier » ouvre un mode dégradé suffisant pour découvrir l'interface.
 
-Pour packager l'app desktop :
+Vérifier avant de proposer un changement :
 
 ```bash
-pnpm build          # compile tous les packages
-pnpm build:desktop  # génère l'installeur Electron (Mac/Win/Linux)
+pnpm typecheck   # TypeScript strict sur tout le monorepo
+pnpm lint        # garde des imports @heroui/react
+pnpm test:e2e    # suite Playwright (chromium)
 ```
 
 ---
@@ -110,32 +112,21 @@ pnpm build:desktop  # génère l'installeur Electron (Mac/Win/Linux)
 
 | Couche | Technologie |
 |---|---|
-| Desktop | Electron 33 |
-| App | Next.js 15 + React 19 + TypeScript strict |
-| Base de données | SQLite (better-sqlite3) + Prisma 6 + FTS5 trigram |
-| Validation | Zod 4 |
-| Editeur | BlockNote (Tiptap/ProseMirror) + extensions custom |
-| Canvas | Excalidraw + React Flow |
-| Graphe | react-force-graph-2d |
-| Tableaux | TanStack Table + AG Grid Community |
-| UI | HeroUI v3 + Tailwind v4 + Lucide |
-| Animations | Motion (ex Framer Motion) |
-| State | Zustand + TanStack Query |
-| Forms | React Hook Form + Zod |
-| IPC | tRPC over Electron IPC |
-| File watcher | chokidar |
-| Markdown | remark/unified + gray-matter |
-| Recherche FTS | SQLite FTS5 (trigram tokenizer) |
-| Recherche sémantique | transformers.js + ONNX `all-MiniLM-L6-v2` |
+| App | SPA Vite 6 + React 19 + TypeScript strict, livrée en PWA (`vite-plugin-pwa`) |
+| Routage | react-router-dom 6 |
+| Base de données | SQLite WASM (`@sqlite.org/sqlite-wasm`, VFS OPFS) dans un Web Worker + FTS5 |
+| IPC | tRPC 11 entre l'onglet et le worker du coffre |
+| État | TanStack Query 5 |
+| Validation | Zod |
+| Éditeur | BlockNote (ProseMirror) + blocs custom |
+| Canvas | Excalidraw |
+| UI | HeroUI v3 + Tailwind v4 + Phosphor Icons |
+| Formules | parser + évaluateur maison (saveur Coda) |
 | IA générative | Ollama (optionnel, détection auto) |
-| Voice / OCR | whisper.cpp WASM + Tesseract.js |
-| Versioning | isomorphic-git |
-| Plugins | iframe sandbox + postMessage |
-| Formules | Lezer + parser custom |
-| Automations | node-cron + EventEmitter + DSL YAML |
-| Tests | Vitest + Playwright Electron |
-| Build | electron-builder + Turborepo + pnpm |
-| Logs | pino |
+| Co-édition / partage | Yjs + Hocuspocus |
+| Tests | Playwright (e2e uniquement, pas de tests unitaires) |
+| Build | Turborepo + pnpm workspaces |
+| Production | `apps/web/server.mjs` (statique + synchro optionnelle), hébergé sur Scalingo |
 
 ---
 
@@ -144,38 +135,40 @@ pnpm build:desktop  # génère l'installeur Electron (Mac/Win/Linux)
 ```
 supernote/
 ├── apps/
-│   ├── desktop/         # Electron main + preload
-│   └── web/             # Next.js renderer
+│   └── web/             # SPA Vite : interface, worker du coffre, serveur de prod
 ├── packages/
-│   ├── core/            # Types, schema engine, parsing (pur, sans deps Electron)
-│   ├── db/              # Prisma schema + migrations + client typé
-│   ├── ipc/             # Contrats tRPC renderer ↔ main
-│   ├── ui/              # Tokens design + wrappers HeroUI
-│   ├── editor/          # Extensions BlockNote, blocs custom
-│   ├── canvas/          # Excalidraw + React Flow
-│   ├── views/           # Table, Kanban, Galerie, Calendrier, Timeline, Graph
-│   ├── ai/              # Bridge Ollama, auto-tagging, classifieur
-│   ├── search/          # FTS5 + sémantique + langage de requête
-│   ├── automations/     # Engine de routines et automations
-│   ├── formulas/        # Parser + évaluateur de formules Coda-like
-│   ├── notifications/   # Notifications OS + in-app
-│   ├── templates/       # Engine de templates + seeds
-│   ├── tsconfig/        # Config TypeScript partagée
-│   └── eslint-config/   # Config ESLint partagée
+│   ├── core/            # Types + logique pure (schémas zod, markdown, ulid, chemins)
+│   ├── ipc/             # Contrats tRPC partagés worker ↔ client
+│   ├── formulas/        # Parser + évaluateur + stdlib de formules
+│   ├── editor/          # Wrapper BlockNote + blocs custom
+│   ├── canvas/          # Canvas Excalidraw + ponts
+│   ├── ui/              # Tokens design + wrappers HeroUI v3
+│   ├── ai/              # Pont Ollama, extraction, prompts
+│   ├── search/          # Recherche plein texte + sémantique
+│   ├── automations/     # Moteur de routines
+│   ├── notifications/   # Notifications
+│   ├── templates/       # Modèles de notes
+│   ├── sync/            # Synchronisation entre appareils
+│   ├── crypto/          # Chiffrement
+│   ├── db/              # Schéma Prisma (serveur de synchro)
+│   └── tsconfig/        # Config TypeScript partagée
+├── tests/e2e/           # Specs Playwright
 └── docs/
     ├── user/            # Documentation utilisateur
-    ├── dev/             # Documentation développeur
+    ├── dev/             # Archive : décrit l'ancienne architecture Electron
     └── ROADMAP.md
 ```
+
+Les paquets `@supernote/*` sont consommés par leur `dist/` : après modification d'un paquet, `pnpm --filter @supernote/<nom> build`.
 
 ---
 
 ## Documentation
 
 - [Documentation utilisateur](docs/user/README.md) — premiers pas, éditeur, CRM, finance, IA, sync
-- [Documentation dev](docs/dev/README.md) — architecture, packages, contributing, data model
+- [Documentation dev](docs/dev/README.md) — archive de l'architecture Electron d'origine (périmée)
 - [Roadmap](docs/ROADMAP.md) — ce qui est fait, ce qui vient, v1.0
-- [Contribuer](docs/dev/contributing.md) — setup repo, conventions, PRs
+- [Contribuer](CONTRIBUTING.md) — setup repo, conventions, PRs
 
 ---
 

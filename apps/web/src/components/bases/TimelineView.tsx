@@ -14,6 +14,7 @@ import type { TimelineConfig, View } from "@supernote/ipc";
 import { NativeSelect } from "@/components/settings/NativeSelect";
 import { useShellChrome } from "@/components/shell/shell-chrome-context";
 import { useEntitiesForView, useViewMutations, resolveVisibleFieldIds } from "./hooks";
+import { UNTITLED_LABEL } from "./entity-summary";
 
 interface TimelineViewProps {
   base: EntityType;
@@ -70,7 +71,7 @@ export function TimelineView({ base, view }: TimelineViewProps) {
       if (sTs === null) continue;
       const eTs = toTs(eRaw) ?? sTs + 86_400_000;
       const label =
-        (labelFieldId && (e.fields[labelFieldId] as string)) || "(sans titre)";
+        (labelFieldId && (e.fields[labelFieldId] as string)) || UNTITLED_LABEL;
       out.push({ id: e.id, label, startTs: sTs, endTs: Math.max(eTs, sTs + 3_600_000) });
     }
     return out.sort((a, b) => a.startTs - b.startTs);

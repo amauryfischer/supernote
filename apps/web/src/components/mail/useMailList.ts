@@ -243,8 +243,19 @@ export function useMailList({
         }
         // 2) Reconciliation en arrière-plan puis relecture du mirror.
         void syncAndReread(reqId)
-          .catch((err) => {
+          .catch(async (err) => {
             if (reqId !== loadReqRef.current) return;
+            // Le salon a pu remplir le mirror pendant la synchro échouée (l'événement
+            // de réception est ignoré tant qu'un chargement tourne) : on le relit avant d'afficher l'erreur.
+            const late = await Promise.all([
+              mirrorListThreads(accountId, { labelId: "INBOX", limit: 500 }),
+              mirrorListLabels(accountId),
+            ]).catch(() => null);
+            if (reqId !== loadReqRef.current) return;
+            if (late && late[0].length > 0) {
+              applyListData(late[0], late[1], undefined);
+              return;
+            }
             setRows((rs) => {
               // Mirror vide ET sync échoué → on remonte l'erreur ; sinon on
               // garde l'affichage mirror (offline-friendly).

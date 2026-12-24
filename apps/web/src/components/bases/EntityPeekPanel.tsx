@@ -29,7 +29,7 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 import { useConfirm } from "@/lib/confirm";
 import { Cell } from "./Cell";
 import { useEntityMutations } from "./hooks";
-import { deriveCardTitle } from "./entity-summary";
+import { deriveCardTitle, fieldValueOf } from "./entity-summary";
 import { Backlinks } from "@/components/notes/BacklinksPanel";
 
 interface EntityPeekPanelProps {
@@ -181,7 +181,7 @@ export function EntityPeekPanel({ baseId, entityId }: EntityPeekPanelProps) {
                 <div className="min-w-0">
                   <Cell
                     field={field}
-                    value={entity.fields[field.id]}
+                    value={fieldValueOf(entity, field)}
                     onChange={(next) => handleChange(field.id, next)}
                     rowFields={entity.fields}
                     baseFields={base.fields}

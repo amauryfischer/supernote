@@ -56,7 +56,12 @@ export function Modal({
   isDismissable = true,
 }: ModalProps) {
   return (
-    <ModalRoot isOpen={isOpen} onOpenChange={onOpenChange}>
+    <>
+      {/* Pas de `ModalRoot` : c'est un DialogTrigger react-aria, qui attend un
+          enfant pressable et avertit (« PressResponder was rendered without a
+          pressable child ») à chaque montage d'une modale pilotée sans
+          déclencheur. Le Backdrop (ModalOverlay) porte lui-même l'état ouvert
+          et fournit le contexte de fermeture au Dialog. */}
       {/* HeroUI v3 anatomy REQUIRES `Modal.Container` to be NESTED inside
           `Modal.Backdrop` (not a sibling). When rendered as siblings, the
           backdrop has its own presence subtree with nothing in it, so closing
@@ -65,6 +70,8 @@ export function Modal({
           and blocks the entire app until reload. Nesting ties both to the same
           open/exit lifecycle so the backdrop is removed on close. */}
       <ModalBackdrop
+        isOpen={isOpen}
+        onOpenChange={onOpenChange}
         isDismissable={isDismissable}
         className="fixed inset-0 z-[var(--z-overlay)] bg-[var(--surface-0)]/60 backdrop-blur-sm"
       >
@@ -100,7 +107,7 @@ export function Modal({
           </ModalDialog>
         </ModalContainer>
       </ModalBackdrop>
-    </ModalRoot>
+    </>
   );
 }
 

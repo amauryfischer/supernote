@@ -297,7 +297,7 @@ function KanbanColumn({
           variant="ghost"
           size="sm"
           onPress={onAdd}
-          className="rounded p-0.5 hover:bg-[var(--surface-2)]"
+          className="sn-hit rounded p-0.5 hover:bg-[var(--surface-2)]"
           style={{ color: "var(--text-muted)" }}
           aria-label="Ajouter une entrée"
         >

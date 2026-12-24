@@ -74,7 +74,7 @@ export function SortBuilder({ base, view, onClose }: SortBuilderProps) {
   return (
     <div
       ref={popoverRef}
-      className="absolute z-50 mt-1 rounded-lg border shadow-lg"
+      className="sn-toolbar-pop absolute z-50 mt-1 rounded-lg border shadow-lg"
       style={{
         minWidth: 360,
         backgroundColor: "var(--surface-1)",

@@ -16,7 +16,8 @@ test.describe("sous-pages (desktop)", () => {
 
     const card = page.locator("[data-subpage-id='01FANTOME']");
     await expect(card).toBeVisible();
-    await expect(card.locator("[data-subpage-fallback]")).toHaveText("Page");
+    // L'app fournit son rendu (SubpageCard) : une cible absente du coffre s'affiche « Page introuvable ».
+    await expect(card).toHaveText("Page introuvable");
 
     await page.locator(".bn-editor").getByText("Fin", { exact: true }).click();
     await page.keyboard.press("End");

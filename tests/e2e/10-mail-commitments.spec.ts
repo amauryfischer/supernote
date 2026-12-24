@@ -63,7 +63,10 @@ test.describe("10 — engagements mail", () => {
     await page.getByText("Devis Acme").first().click();
 
     const banner = page.getByRole("region", { name: "Engagements" });
-    await expect(banner).toContainText("Envoyer le devis signé", { timeout: 20_000 });
+    // Bandeau replié par défaut : une ligne de compte, le détail au clic.
+    await expect(banner).toContainText("1 on me doit", { timeout: 20_000 });
+    await banner.getByRole("button", { name: /on me doit/ }).click();
+    await expect(banner).toContainText("Envoyer le devis signé");
     await expect(banner).toContainText("On me doit");
     await expect(banner).not.toContainText("Appeler demain");
 
