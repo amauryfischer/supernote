@@ -62,7 +62,7 @@ test.describe("07 — notifications push", () => {
     // AutomationNotificationBridge, monté dans RootLayout) soit rendue avant
     // de livrer le push — sinon le postMessage part avant que l'écouteur
     // React ne soit attaché et se perd (postMessage n'est pas rejouable).
-    await expect(page.getByText("vault · aucun changement")).toBeVisible({ timeout: 30000 });
+    await expect(page.getByText("Git non configuré")).toBeVisible({ timeout: 30000 });
 
     await deliver({ title: "Pas de réponse", body: "Devis mairie de Lyon", url: "/mail?thread=t1", tag: "followup:t1", joinUrl: "" });
     await page.getByRole("button", { name: "Ouvrir le centre de notifications" }).click();

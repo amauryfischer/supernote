@@ -58,11 +58,14 @@ export function SchemasTab() {
     ? ENTITY_TYPES
     : ipcTypes.map(ipcEntityTypeToCore);
 
+  // La liste figée ne couvre que les types de démonstration du mode dégradé ; un coffre dit lui-même ce qu'il a semé.
+  const seedIds = ipcTypes ? new Set(ipcTypes.filter((t) => t.isSystem).map((t) => t.id)) : SEED_IDS;
+
   const displayed = filter === "seeds"
-    ? coreTypes.filter((t) => SEED_IDS.has(t.id))
+    ? coreTypes.filter((t) => seedIds.has(t.id))
     : coreTypes;
 
-  const customTypes = coreTypes.filter((t) => !SEED_IDS.has(t.id));
+  const customTypes = coreTypes.filter((t) => !seedIds.has(t.id));
 
   const effectiveSelectedId = selectedId || displayed[0]?.id || "";
   const selected = coreTypes.find((t) => t.id === effectiveSelectedId) ?? coreTypes[0];

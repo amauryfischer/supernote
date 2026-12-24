@@ -1,4 +1,4 @@
-import type { EntityType, RelationType, Field } from "@supernote/core";
+import type { EntityType, Field } from "@supernote/core";
 
 // ---- Helper to build fields compactly ----
 type FieldInput = Omit<Field, "required" | "unique"> & {
@@ -272,57 +272,6 @@ export const ENTITY_TYPES: EntityType[] = [
   },
 ];
 
-// ---- RelationTypes ----
-export const RELATION_TYPES: RelationType[] = [
-  {
-    id: "rel_personne_org",
-    forwardLabel: "travaille chez",
-    inverseLabel: "emploie",
-    sourceTypeId: "personne",
-    targetTypeId: "organisation",
-    cardinality: "many_to_many",
-  },
-  {
-    id: "rel_interaction_personne",
-    forwardLabel: "implique",
-    inverseLabel: "a participé à",
-    sourceTypeId: "interaction",
-    targetTypeId: "personne",
-    cardinality: "many_to_many",
-  },
-  {
-    id: "rel_asset_account",
-    forwardLabel: "détenu dans",
-    inverseLabel: "contient",
-    sourceTypeId: "asset",
-    targetTypeId: "account",
-    cardinality: "many_to_many",
-  },
-  {
-    id: "rel_loan_asset",
-    forwardLabel: "finance",
-    inverseLabel: "financé par",
-    sourceTypeId: "loan",
-    targetTypeId: "asset",
-    cardinality: "one_to_many",
-  },
-];
-
-// ---- Mock entity counts ----
-// Starts at zero — real counts come from the vault/store.
-export const ENTITY_COUNTS: Record<string, number> = {
-  personne: 0,
-  organisation: 0,
-  interaction: 0,
-  note: 0,
-  tag: 0,
-  account: 0,
-  asset: 0,
-  loan: 0,
-  snapshot: 0,
-  goal: 0,
-};
-
 // ---- Field kind metadata ----
 export interface FieldKindMeta {
   kind: string;
@@ -372,10 +321,4 @@ export const FIELD_KINDS: FieldKindMeta[] = [
 
 export function getEntityTypeById(id: string): EntityType | undefined {
   return ENTITY_TYPES.find((t) => t.id === id);
-}
-
-export function getRelationsForType(typeId: string): RelationType[] {
-  return RELATION_TYPES.filter(
-    (r) => r.sourceTypeId === typeId || r.targetTypeId === typeId
-  );
 }

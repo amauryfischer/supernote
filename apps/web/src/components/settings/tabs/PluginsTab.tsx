@@ -1,6 +1,6 @@
 "use client";
 
-import { PuzzlePiece, Plus, Trash, Toolbox } from "@phosphor-icons/react";
+import { PuzzlePiece, Trash, Toolbox } from "@phosphor-icons/react";
 import { Button } from "@supernote/ui";
 import { useSettings } from "../SettingsContext";
 import { SettingSection } from "../SettingSection";
@@ -139,32 +139,13 @@ export function PluginsTab() {
         </div>
       </SettingSection>
 
-      <SettingSection
-        title="Plugins installés"
-        description="Gérez les extensions de Supernote"
-        icon={<PuzzlePiece size={16} />}
-        action={
-          <Button
-            variant="ghost"
-            size="sm"
-            className="flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm"
-            style={{ borderColor: "var(--border)", color: "var(--text-secondary)", backgroundColor: "var(--surface-1)" }}
-          >
-            <Plus size={14} />
-            Installer un plugin
-          </Button>
-        }
-      >
-        {plugins.length === 0 ? (
-          <div
-            className="rounded-lg border border-dashed py-12 text-center"
-            style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}
-          >
-            <PuzzlePiece size={24} className="mx-auto mb-2 opacity-40" />
-            <p className="text-sm">Aucun plugin installé</p>
-            <p className="mt-1 text-xs">Installez des plugins pour étendre les fonctionnalités</p>
-          </div>
-        ) : (
+      {/* Aucun installeur n'existe : la section ne sert qu'à gérer des plugins déjà présents dans les réglages. */}
+      {plugins.length > 0 && (
+        <SettingSection
+          title="Plugins installés"
+          description="Gérez les extensions de Supernote"
+          icon={<PuzzlePiece size={16} />}
+        >
           <div className="space-y-2">
             {plugins.map((plugin) => (
               <PluginCard
@@ -175,8 +156,8 @@ export function PluginsTab() {
               />
             ))}
           </div>
-        )}
-      </SettingSection>
+        </SettingSection>
+      )}
     </div>
   );
 }

@@ -199,3 +199,27 @@ export function ipcRelationTypeToCore(r: IpcRelationType): RelationType {
       : "many_to_many") as RelationType["cardinality"],
   };
 }
+
+/** Les relations réelles d'un coffre sont ses champs `relation` : une par champ, du type porteur vers le type ciblé. */
+export function relationTypesOf(types: EntityType[]): RelationType[] {
+  return types.flatMap((t) =>
+    t.fields.flatMap((f) =>
+      f.kind === "relation" && f.targetTypeId
+        ? [{
+            id: `${t.id}:${f.id}`,
+            forwardLabel: f.label,
+            inverseLabel: "",
+            sourceTypeId: t.id,
+            targetTypeId: f.targetTypeId,
+            cardinality: f.cardinality,
+          }]
+        : [],
+    ),
+  );
+}
+
+export const CARDINALITY_LABEL: Record<Cardinality, string> = {
+  one_to_one: "1:1",
+  one_to_many: "1:N",
+  many_to_many: "N:N",
+};

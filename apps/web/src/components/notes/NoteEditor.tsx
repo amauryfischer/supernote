@@ -12,7 +12,7 @@ import { useFolderTree, useUpdateNote } from "./hooks";
 import { folderDomainVars } from "@/lib/folderAccent";
 import type { SupernoteEditorProps, LinkTitleResolver, EntityRef, StreamingInsertHandle, SupernoteEditorApi } from "@supernote/editor";
 import { createOllamaClient } from "@supernote/ai/ollama";
-import type { AIActionId } from "@supernote/ai/actions";
+import { getDefaultPrompt, type AIActionId } from "@supernote/ai/actions";
 import { trpc, trpcVanillaClient } from "@/lib/trpc/client";
 import {
   isAutoTitleEnabled,
@@ -629,13 +629,7 @@ export function NoteEditor({ note, dimBlocks = false }: NoteEditorProps) {
   const aiModel = settings.ia.ollamaModel;
   // Sans defaultModel, le client choisit seul dans PREFERRED_MODELS (llama3.2 en tête) et ignore les réglages.
   const aiClient = useMemo(() => createOllamaClient({ defaultModel: aiModel }), [aiModel]);
-  const aiPromptResolver = useCallback(
-    async (id: AIActionId) => {
-      const res = await trpcVanillaClient.ai.getPrompt.query({ actionId: id });
-      return res.prompt;
-    },
-    [],
-  );
+  const aiPromptResolver = useCallback(async (id: AIActionId) => getDefaultPrompt(id), []);
   const onAIError = useCallback(
     (err: { code: string; message: string }) => {
       showToast(

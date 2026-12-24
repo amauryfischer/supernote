@@ -14,17 +14,17 @@ import {
   ArrowLeft,
   Buildings,
   ArrowSquareOut,
-  Link as LinkIcon,
 } from "@phosphor-icons/react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState, useCallback } from "react";
-import { Skeleton, Button, Textarea } from "@supernote/ui";
+import { Button, Textarea } from "@supernote/ui";
 import { trpc } from "@/lib/trpc/client";
-import type { RelationEdge, FieldValue } from "@supernote/ipc";
+import type { FieldValue } from "@supernote/ipc";
 import { localStore } from "@/lib/local-store";
 import { useSettings } from "@/components/settings/SettingsContext";
 import { ContactEmailTimeline } from "@/components/contacts/ContactEmailTimeline";
+import { Backlinks } from "@/components/notes/BacklinksPanel";
 
 type Tab = "dossier" | "notes" | "emails" | "liens" | "finance" | "activite";
 
@@ -99,13 +99,6 @@ interface LiensTabProps {
 }
 
 function LiensTab({ contactId, orgId, orgName, orgWebsite }: LiensTabProps) {
-  const { data: relations, isError } = trpc.relations.listForEntity.useQuery(
-    { entityId: contactId },
-    { retry: false },
-  );
-
-  const liveRelations: RelationEdge[] = !isError && relations ? relations : [];
-
   return (
     <div className="flex flex-col gap-4">
       <p className="sn-eyebrow">
@@ -115,7 +108,7 @@ function LiensTab({ contactId, orgId, orgName, orgWebsite }: LiensTabProps) {
         className="flex flex-col gap-2 rounded-lg border p-4"
         style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--surface-1)" }}
       >
-        {orgName && (
+        {orgName ? (
           <div className="flex items-center gap-2 text-sm">
             <Buildings size={14} style={{ color: "var(--text-muted)" }} />
             <span style={{ color: "var(--text-muted)" }}>Travaille chez</span>
@@ -139,24 +132,13 @@ function LiensTab({ contactId, orgId, orgName, orgWebsite }: LiensTabProps) {
               </a>
             )}
           </div>
-        )}
-
-        {liveRelations.length > 0 ? (
-          liveRelations.map((rel) => (
-            <div key={rel.id} className="flex items-center gap-2 text-sm">
-              <LinkIcon size={14} style={{ color: "var(--text-muted)" }} />
-              <span style={{ color: "var(--text-muted)" }}>{rel.relationTypeName}</span>
-              <span className="font-medium" style={{ color: "var(--text-primary)" }}>
-                {rel.sourceId === contactId ? rel.targetId : rel.sourceId}
-              </span>
-            </div>
-          ))
         ) : (
           <p className="text-xs" style={{ color: "var(--text-muted)" }}>
-            {isError ? "Graphe de relations (mode dégradé — IPC non disponible)." : "Aucune relation liée."}
+            Aucune organisation liée.
           </p>
         )}
       </div>
+      <Backlinks entityId={contactId} />
     </div>
   );
 }
@@ -206,50 +188,32 @@ function FinanceTab({ contactId }: { contactId: string }) {
 // ── Tab: Activité ─────────────────────────────────────────────────────────────
 
 interface ActiviteTabProps {
-  filePath?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
-function ActiviteTab({ filePath }: ActiviteTabProps) {
-  const { data: history, isError, isLoading } = trpc.git.history.useQuery(
-    { filePath: filePath ?? "" },
-    { enabled: Boolean(filePath), retry: false },
-  );
-
-  // JAMAIS de logs fabriqués en fallback : l'activité vient de l'historique git
-  // réel de la fiche. En erreur / absence, on le DIT — inventer des entrées
-  // datées présentées comme vraies trahit la confiance de l'utilisateur.
-  const logs = (!isError && history ? history : []).map((h) => ({
-    text: h.message,
-    date: h.isoDate,
-  }));
+function ActiviteTab({ createdAt, updatedAt }: ActiviteTabProps) {
+  const logs = [
+    { text: "Dernière modification", date: updatedAt },
+    { text: "Fiche créée", date: createdAt },
+  ].filter((l): l is { text: string; date: string } => Boolean(l.date));
 
   return (
     <div className="flex flex-col gap-4">
       <p className="sn-eyebrow">
-        Logs d'activité
+        Activité
       </p>
-      {isLoading ? (
-        <div className="flex flex-col gap-2">
-          {Array.from({ length: 3 }, (_, i) => (
-            <div key={i} className="flex items-center justify-between">
-              <Skeleton className="h-4 w-40" />
-              <Skeleton className="h-3 w-16" />
-            </div>
-          ))}
-        </div>
-      ) : logs.length === 0 ? (
+      {logs.length === 0 ? (
         <p className="text-sm" style={{ color: "var(--text-muted)" }}>
-          {!filePath || isError
-            ? "Historique d'activité indisponible pour cette fiche."
-            : "Aucune activité enregistrée pour l'instant."}
+          L'activité se lit depuis un coffre ouvert.
         </p>
       ) : (
         <div className="flex flex-col gap-2">
-          {logs.map((log, i) => (
-            <div key={i} className="flex items-center justify-between text-sm">
+          {logs.map((log) => (
+            <div key={log.text} className="flex items-center justify-between text-sm">
               <span style={{ color: "var(--text-secondary)" }}>{log.text}</span>
               <span className="text-xs" style={{ color: "var(--text-muted)" }}>
-                {log.date ? formatDate(log.date) : "—"}
+                {formatDate(log.date)}
               </span>
             </div>
           ))}
@@ -339,7 +303,6 @@ export default function ContactDetailPage() {
     typeof orgEntity?.fields["website"] === "string"
       ? (orgEntity.fields["website"] as string)
       : undefined;
-  const filePath = trpcEntity?.filePath;
 
   const TABS: { id: Tab; label: string }[] = [
     { id: "dossier", label: "Dossier" },
@@ -467,7 +430,7 @@ export default function ContactDetailPage() {
               )}
 
               {tab === "activite" && (
-                <ActiviteTab filePath={filePath} />
+                <ActiviteTab createdAt={trpcEntity?.createdAt} updatedAt={trpcEntity?.updatedAt} />
               )}
             </div>
           </div>

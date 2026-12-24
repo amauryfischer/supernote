@@ -66,6 +66,9 @@ export function ConfirmModal({
         e.preventDefault();
         onCancel();
       } else if (e.key === "Enter") {
+        // Entrée sur « Annuler » active ce bouton : elle ne doit pas confirmer à sa place.
+        const focused = document.activeElement;
+        if (focused instanceof HTMLButtonElement && focused !== confirmRef.current) return;
         e.preventDefault();
         onConfirm();
       }

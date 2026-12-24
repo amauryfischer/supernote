@@ -4,6 +4,8 @@ import { Clock, GitBranch, Sparkle, X } from "@phosphor-icons/react";
 import { memo } from "react";
 import { useRouter } from "next/navigation";
 import { trpc } from "@/lib/trpc/client";
+import { useGitSync } from "@/lib/git/GitSyncProvider";
+import { gitSyncLabel } from "@/lib/git/GitSyncIndicator";
 import { useShellChrome } from "./shell-chrome-context";
 import { PrioritiesWidget } from "@/components/todos/PrioritiesWidget";
 import { AiCommentCard } from "@/components/notes/AiMarginsPanel";
@@ -130,24 +132,14 @@ function FolderProposalsSection({
 // ── Git status footer ─────────────────────────────────────────────────────────
 
 function GitStatusFooter() {
-  const { data, isError } = trpc.git.status.useQuery(undefined, {
-    retry: false,
-    staleTime: 60_000,
-    gcTime: 5 * 60_000,
-  });
-
-  const text =
-    !data || isError
-      ? "vault · aucun changement"
-      : data.changes.length === 0
-        ? `vault · aucun changement · ${data.branch}`
-        : `${data.changes.length} fichier${data.changes.length > 1 ? "s" : ""} modifié${data.changes.length > 1 ? "s" : ""} · ${data.branch}`;
+  const sync = useGitSync();
+  if (!sync) return null;
 
   return (
     <div className="flex items-center gap-1.5 px-1">
-      <GitBranch size={11} className="text-[var(--text-muted)]" />
-      <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-        {text}
+      <GitBranch size={11} className="shrink-0 text-[var(--text-muted)]" />
+      <span className="truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
+        {gitSyncLabel(sync)}
       </span>
     </div>
   );

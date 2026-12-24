@@ -16,6 +16,8 @@ function stripNoise(text: string): string {
       /!?\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g,
       (_match, target: string, alias: string | undefined) => alias ?? target,
     )
+    // Une @mention est stockée `@[Nom](entity:ID)` : l'aperçu ne garde que « @Nom ».
+    .replace(/@\[([^\]]+)\]\(entity:[^)]*\)/g, "@$1")
     .replace(/#{1,6}\s+/g, "")
     .replace(/[*_`~]/g, "")
     .trim()

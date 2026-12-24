@@ -114,7 +114,7 @@ test.describe("08 — push mail sans jeton (SW)", () => {
     const registrationId = live()!.registrationId;
 
     // Démarrage à froid de Vite : attendre le rendu de la coquille avant de livrer le push.
-    await expect(page.getByText("vault · aucun changement")).toBeVisible({ timeout: 30000 });
+    await expect(page.getByText("Git non configuré")).toBeVisible({ timeout: 30000 });
 
     await cdp.send("ServiceWorker.deliverPushMessage", {
       origin,

@@ -2,7 +2,7 @@
 
 import { Button } from "@supernote/ui";
 import { EntityType } from "@supernote/core";
-import { ENTITY_COUNTS } from "./fixtures";
+import { trpc } from "@/lib/trpc/client";
 import { getIcon } from "./icon-map";
 
 interface TypeListItemProps {
@@ -13,7 +13,7 @@ interface TypeListItemProps {
 
 export function TypeListItem({ type, selected, onSelect }: TypeListItemProps) {
   const Icon = getIcon(type.icon ?? "Box");
-  const count = ENTITY_COUNTS[type.id] ?? 0;
+  const { data } = trpc.entities.count.useQuery({ typeId: type.id }, { retry: false });
 
   return (
     <Button
@@ -39,7 +39,7 @@ export function TypeListItem({ type, selected, onSelect }: TypeListItemProps) {
         {type.name}
       </span>
       <span className="text-xs" style={{ color: "var(--text-muted)" }}>
-        {count}
+        {data?.count ?? ""}
       </span>
     </Button>
   );

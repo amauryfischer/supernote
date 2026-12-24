@@ -17,9 +17,10 @@ import {
   BaseEdge,
   EdgeLabelRenderer,
   MarkerType,
+  Handle,
+  Position,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { RELATION_TYPES } from "./fixtures";
 import { getIcon } from "./icon-map";
 import type { RelationType, EntityType } from "@supernote/core";
 
@@ -45,6 +46,9 @@ function EntityNode({ data }: { data: EntityNodeData }) {
         boxShadow: "0 1px 4px rgba(0,0,0,0.08)",
       }}
     >
+      {/* ⚠️ sans poignées, React Flow ne trace aucune arête vers un nœud custom. */}
+      <Handle type="target" position={Position.Top} isConnectable={false} style={{ opacity: 0 }} />
+      <Handle type="source" position={Position.Bottom} isConnectable={false} style={{ opacity: 0 }} />
       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
         <span
           style={{
@@ -136,8 +140,9 @@ function buildNodes(entityTypes: EntityType[]): Node[] {
   }));
 }
 
-function buildEdges(): Edge[] {
-  return RELATION_TYPES.map((rel) => ({
+// shortcut: une relation d'un type vers lui-même (Tag → parent) n'est pas tracée, une arête droite de longueur nulle poserait son libellé sur le nœud ; passer à une arête en boucle si ces relations doivent se lire ici.
+function buildEdges(relations: RelationType[]): Edge[] {
+  return relations.filter((rel) => rel.sourceTypeId !== rel.targetTypeId).map((rel) => ({
     id: rel.id,
     source: rel.sourceTypeId,
     target: rel.targetTypeId,
@@ -150,21 +155,23 @@ function buildEdges(): Edge[] {
 
 // ---- Component ----
 interface RelationsGraphProps {
-  entityTypes?: EntityType[];
+  entityTypes: EntityType[];
+  relations: RelationType[];
   onEdgeClick: (rel: RelationType) => void;
 }
 
-export function RelationsGraph({ entityTypes, onEdgeClick }: RelationsGraphProps) {
-  const effectiveTypes = entityTypes ?? [];
+// ⚠️ nœuds et arêtes ne sont lus qu'au montage : le parent remonte le graphe (key) quand les types changent.
+export function RelationsGraph({ entityTypes, relations, onEdgeClick }: RelationsGraphProps) {
+  const effectiveTypes = entityTypes;
   const [nodes, , onNodesChange] = useNodesState(buildNodes(effectiveTypes));
-  const [edges, , onEdgesChange] = useEdgesState(buildEdges());
+  const [edges, , onEdgesChange] = useEdgesState(buildEdges(relations));
 
   const handleEdgeClick = useCallback(
     (_: React.MouseEvent, edge: Edge) => {
-      const rel = RELATION_TYPES.find((r) => r.id === edge.id);
+      const rel = relations.find((r) => r.id === edge.id);
       if (rel) onEdgeClick(rel);
     },
-    [onEdgeClick]
+    [onEdgeClick, relations]
   );
 
   const RF = ReactFlow as unknown as React.ComponentType<{

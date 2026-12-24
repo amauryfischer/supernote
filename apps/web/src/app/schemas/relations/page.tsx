@@ -1,13 +1,14 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, X } from "@phosphor-icons/react";
 import { Button } from "@supernote/ui";
 import { AppShell, useMobileTitle } from "@/components/shell";
 import { useIsMobile } from "@/hooks/useIsMobile";
-import { ENTITY_TYPES, RELATION_TYPES } from "@/components/schemas/fixtures";
+import { ENTITY_TYPES } from "@/components/schemas/fixtures";
 
 // RelationsGraph pulls in @xyflow/react and its CSS — that's >100KB of JS plus
 // canvas tooling that nothing else in the app uses. Keeping it as a client-only
@@ -21,7 +22,7 @@ const RelationsGraph = dynamic(
   { ssr: false },
 );
 import { trpc } from "@/lib/trpc/client";
-import { ipcEntityTypeToCore } from "@/components/schemas/adapters";
+import { CARDINALITY_LABEL, ipcEntityTypeToCore, relationTypesOf } from "@/components/schemas/adapters";
 import type { RelationType, EntityType } from "@supernote/core";
 
 export default function RelationsPage() {
@@ -31,14 +32,13 @@ export default function RelationsPage() {
   const [selectedRel, setSelectedRel] = useState<RelationType | null>(null);
 
   // Load entity types from tRPC; fallback to fixtures on error
-  const { data: ipcTypes, isError: typesError } = trpc.schemas.list.useQuery({ search: undefined });
-  const entityTypes: EntityType[] = typesError || !ipcTypes
-    ? ENTITY_TYPES
-    : ipcTypes.map(ipcEntityTypeToCore);
-
-  // Load relation edges from tRPC (for counts / real data awareness)
-  const { data: relationEdges } = trpc.relations.listAll.useQuery({ limit: 1000 });
-  const edgeCount = relationEdges?.length ?? RELATION_TYPES.length;
+  const { data: ipcTypes, isError: typesError, isLoading } = trpc.schemas.list.useQuery({ search: undefined });
+  // Les types de démonstration ne servent qu'en mode dégradé (sans worker), jamais pendant le chargement.
+  const entityTypes = useMemo<EntityType[]>(
+    () => (ipcTypes ? ipcTypes.map(ipcEntityTypeToCore) : typesError ? ENTITY_TYPES : []),
+    [ipcTypes, typesError],
+  );
+  const relations = useMemo(() => relationTypesOf(entityTypes), [entityTypes]);
 
   const srcType = selectedRel
     ? entityTypes.find((t) => t.id === selectedRel.sourceTypeId)
@@ -69,20 +69,26 @@ export default function RelationsPage() {
           <span className="text-sm font-medium" style={{ color: "var(--text-primary)" }}>
             Graphe des relations
           </span>
-          <span
-            className="ml-2 rounded-full px-2 py-0.5 text-xs"
-            style={{ backgroundColor: "var(--accent-subtle)", color: "var(--accent)" }}
-          >
-            {entityTypes.length} types · {edgeCount} relations
-          </span>
+          {!isLoading && (
+            <span
+              className="ml-2 rounded-full px-2 py-0.5 text-xs"
+              style={{ backgroundColor: "var(--accent-subtle)", color: "var(--accent)" }}
+            >
+              {entityTypes.length} types · {relations.length} relation{relations.length > 1 ? "s" : ""}
+            </span>
+          )}
         </div>
 
         {/* Graph area */}
         <div className="relative flex-1">
-          <RelationsGraph
-            entityTypes={entityTypes}
-            onEdgeClick={setSelectedRel}
-          />
+          {!isLoading && (
+            <RelationsGraph
+              key={[...entityTypes, ...relations].map((x) => x.id).join()}
+              entityTypes={entityTypes}
+              relations={relations}
+              onEdgeClick={setSelectedRel}
+            />
+          )}
 
           {/* Edge detail panel */}
           {selectedRel && (
@@ -92,14 +98,14 @@ export default function RelationsPage() {
             >
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold" style={{ color: "var(--text-primary)" }}>
-                  Édition de relation
+                  Relation
                 </h3>
                 <Button
                   onPress={() => setSelectedRel(null)}
                   variant="ghost"
                   isIconOnly
                   size="icon"
-                  aria-label="Fermer l'édition de relation"
+                  aria-label="Fermer le détail de la relation"
                   className="h-6 w-6"
                 >
                   <X size={14} style={{ color: "var(--text-muted)" }} />
@@ -124,9 +130,6 @@ export default function RelationsPage() {
                   >
                     {selectedRel.forwardLabel}
                   </span>
-                  <span className="text-xs" style={{ color: "var(--text-muted)" }}>
-                    {selectedRel.inverseLabel}
-                  </span>
                 </div>
                 <span
                   className="rounded-md px-2 py-1 font-medium"
@@ -139,49 +142,18 @@ export default function RelationsPage() {
                 </span>
               </div>
 
-              {/* Cardinality */}
-              <div className="grid grid-cols-2 gap-3">
-                <RelField label="Cardinalité" value={selectedRel.cardinality.replace(/_/g, ":")} />
-                <RelField label="ID" value={selectedRel.id} mono />
-              </div>
+              <RelField label="Cardinalité" value={CARDINALITY_LABEL[selectedRel.cardinality]} />
 
-              {/* Fields */}
-              <div>
-                <p className="mb-1 text-xs font-medium" style={{ color: "var(--text-muted)" }}>
-                  Champs de relation
-                </p>
-                {selectedRel.fields && selectedRel.fields.length > 0 ? (
-                  <ul className="text-sm" style={{ color: "var(--text-secondary)" }}>
-                    {selectedRel.fields.map((f: { id: string; label: string }) => (
-                      <li key={f.id}>{f.label}</li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="text-xs" style={{ color: "var(--text-muted)" }}>
-                    Aucun champ de relation
-                  </p>
-                )}
-              </div>
-
-              {/* Actions */}
-              <div className="flex gap-2">
+              <Link href={`/schemas/${selectedRel.sourceTypeId}`}>
                 <Button
                   variant="outline"
                   size="sm"
-                  className="flex-1 text-sm font-medium"
+                  className="w-full text-sm font-medium"
                   style={{ borderColor: "var(--border)", color: "var(--text-secondary)" }}
                 >
-                  Modifier les labels
+                  Modifier dans le schéma de {srcType?.name ?? selectedRel.sourceTypeId}
                 </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="text-sm font-medium"
-                  style={{ borderColor: "var(--border)", color: "var(--danger)" }}
-                >
-                  Supprimer
-                </Button>
-              </div>
+              </Link>
             </div>
           )}
         </div>
@@ -190,11 +162,11 @@ export default function RelationsPage() {
   );
 }
 
-function RelField({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
+function RelField({ label, value }: { label: string; value: string }) {
   return (
     <div>
       <p className="mb-0.5 text-xs font-medium" style={{ color: "var(--text-muted)" }}>{label}</p>
-      <p className={`text-sm ${mono ? "font-mono" : ""}`} style={{ color: "var(--text-primary)" }}>
+      <p className="text-sm" style={{ color: "var(--text-primary)" }}>
         {value}
       </p>
     </div>

@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Button, Checkbox, Input, Select, Textarea } from "@supernote/ui";
 import { X, Plus, Trash } from "@phosphor-icons/react";
 import type { Field, FieldKind, SelectOption } from "@supernote/core";
+import { trpc } from "@/lib/trpc/client";
 import { FIELD_KINDS, ENTITY_TYPES } from "./fixtures";
 
 interface FieldEditorModalProps {
@@ -61,6 +62,9 @@ export function FieldEditorModal({ field, onClose, onSave }: FieldEditorModalPro
     (field as { cardinality?: string })?.cardinality ?? "many_to_many"
   );
   const [validationError, setValidationError] = useState<string | null>(null);
+  // Les types de démonstration ne servent qu'en mode dégradé (sans worker).
+  const { data: ipcTypes } = trpc.schemas.list.useQuery({ search: undefined });
+  const targetTypes = ipcTypes ?? ENTITY_TYPES;
 
   const handleLabelChange = (v: string) => {
     setLabel(v);
@@ -261,7 +265,7 @@ export function FieldEditorModal({ field, onClose, onSave }: FieldEditorModalPro
                   selectedKey={targetTypeId}
                   onSelectionChange={setTargetTypeId}
                   aria-label="Type cible"
-                  options={[{ key: "", label: "Choisir…" }, ...ENTITY_TYPES.map((t) => ({ key: t.id, label: t.name }))]}
+                  options={[{ key: "", label: "Choisir…" }, ...targetTypes.map((t) => ({ key: t.id, label: t.name }))]}
                 />
               </div>
               <div>

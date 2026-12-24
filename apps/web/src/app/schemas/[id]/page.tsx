@@ -2,7 +2,7 @@
 
 import { useState, useCallback, useEffect, useMemo } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { ArrowLeft, Plus, FloppyDisk } from "@phosphor-icons/react";
+import { ArrowLeft, Plus, FloppyDisk, Copy, Trash } from "@phosphor-icons/react";
 import {
   DndContext,
   closestCenter,
@@ -25,6 +25,7 @@ import { ENTITY_TYPES } from "@/components/schemas/fixtures";
 import { SortableFieldRow } from "@/components/schemas/SortableFieldRow";
 import { FieldEditorModal } from "@/components/schemas/FieldEditorModal";
 import { FieldKindBadge } from "@/components/schemas/FieldKindBadge";
+import { useTypeActions } from "@/components/schemas/useTypeActions";
 import { getIcon } from "@/components/schemas/icon-map";
 import { ipcEntityTypeToCore, coreFieldToIpc } from "@/components/schemas/adapters";
 import { trpc } from "@/lib/trpc/client";
@@ -39,12 +40,15 @@ export default function SchemaEditPage() {
   // tRPC get — fallback to fixture on error
   const { data: ipcType, isLoading, isError } = trpc.schemas.get.useQuery({ id });
   const updateMutation = trpc.schemas.update.useMutation();
+  const utils = trpc.useUtils();
 
   const fallbackType = ENTITY_TYPES.find((t) => t.id === id);
 
-  const resolvedType: EntityType | undefined = isError || !ipcType
-    ? fallbackType
-    : ipcEntityTypeToCore(ipcType);
+  // ⚠️ mémoïsé : l'effet ci-dessous recopie les champs à chaque changement de référence, un objet neuf par rendu écrasait toute édition en cours.
+  const resolvedType = useMemo<EntityType | undefined>(
+    () => (isError || !ipcType ? fallbackType : ipcEntityTypeToCore(ipcType)),
+    [isError, ipcType, fallbackType],
+  );
 
   const [fields, setFields] = useState<Field[]>([]);
   const [editingField, setEditingField] = useState<Field | null | "new">(null);
@@ -100,27 +104,33 @@ export default function SchemaEditPage() {
         id,
         fields: fields.map(coreFieldToIpc),
       });
+      void utils.schemas.invalidate();
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 2000);
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : "Erreur de sauvegarde");
     }
-  }, [id, fields, updateMutation]);
+  }, [id, fields, updateMutation, utils]);
+
+  // Sur desktop ces deux actions vivent dans l'aperçu de /schemas ; ici c'est le seul écran du type sur mobile.
+  const typeActions = useTypeActions(id, resolvedType?.name ?? "", () => router.push("/schemas"));
 
   // Mobile chrome — hooks must be unconditional (before early returns)
   useMobileTitle(isMobile ? (resolvedType?.name ?? "Schéma") : null);
-  const mobileHeaderActions: MobileHeaderAction[] = useMemo(() => {
-    if (!isMobile) return [];
-    return [
-      {
-        id: "save",
-        icon: FloppyDisk,
-        label: saveSuccess ? "Sauvegardé" : "Sauvegarder",
-        onPress: () => void handleSave(),
-        active: saveSuccess,
-      },
-    ];
-  }, [isMobile, saveSuccess, handleSave]);
+  // useMobileHeaderActions relit le dernier onPress à chaque rendu : pas de dépendance sur typeActions.
+  const mobileHeaderActions: MobileHeaderAction[] = isMobile
+    ? [
+        {
+          id: "save",
+          icon: FloppyDisk,
+          label: saveSuccess ? "Sauvegardé" : "Sauvegarder",
+          onPress: () => void handleSave(),
+          active: saveSuccess,
+        },
+        { id: "duplicate", icon: Copy, label: "Dupliquer le type", onPress: () => void typeActions.duplicate() },
+        { id: "delete", icon: Trash, label: "Supprimer le type", onPress: typeActions.askDelete },
+      ]
+    : [];
   useMobileHeaderActions(mobileHeaderActions);
   useMobileFab(
     isMobile
@@ -204,6 +214,13 @@ export default function SchemaEditPage() {
             </Button>
           </div>
         </div>
+
+        {typeActions.confirmModal}
+        {typeActions.notice && (
+          <p role="status" className="px-4 py-2 text-xs md:px-6" style={{ color: "var(--danger)" }}>
+            {typeActions.notice}
+          </p>
+        )}
 
         {/* Body — 2 columns on desktop, 1 column on mobile */}
         <div className="flex flex-1 overflow-hidden">

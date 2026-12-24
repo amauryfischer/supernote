@@ -1,10 +1,12 @@
 "use client";
 
+import { useMemo } from "react";
 import Link from "next/link";
 import { Button } from "@supernote/ui";
 import { PencilSimple, Copy, Trash, Plus, ArrowRight, Table } from "@phosphor-icons/react";
 import type { EntityType, Field } from "@supernote/core";
-import { RELATION_TYPES, ENTITY_TYPES, ENTITY_COUNTS } from "./fixtures";
+import { CARDINALITY_LABEL, ipcEntityTypeToCore, relationTypesOf } from "./adapters";
+import { useTypeActions } from "./useTypeActions";
 import { FieldKindBadge } from "./FieldKindBadge";
 import { getIcon } from "./icon-map";
 
@@ -14,8 +16,10 @@ interface TypePreviewProps {
 
 export function TypePreview({ type }: TypePreviewProps) {
   const Icon = getIcon(type.icon ?? "Box");
-  const count = ENTITY_COUNTS[type.id] ?? 0;
-  const relations = RELATION_TYPES.filter(
+  const actions = useTypeActions(type.id, type.name);
+  const { count, ipcTypes, notice } = actions;
+  const allTypes = useMemo(() => (ipcTypes ?? []).map(ipcEntityTypeToCore), [ipcTypes]);
+  const relations = relationTypesOf(allTypes).filter(
     (r) => r.sourceTypeId === type.id || r.targetTypeId === type.id
   );
 
@@ -35,7 +39,8 @@ export function TypePreview({ type }: TypePreviewProps) {
               {type.name}
             </h2>
             <p className="text-sm" style={{ color: "var(--text-muted)" }}>
-              {type.plural} · {count} entités
+              {type.plural}
+              {count !== undefined && ` · ${count} entité${count > 1 ? "s" : ""}`}
             </p>
           </div>
         </div>
@@ -64,6 +69,8 @@ export function TypePreview({ type }: TypePreviewProps) {
           <Button
             variant="ghost"
             size="sm"
+            onPress={() => void actions.duplicate()}
+            isDisabled={!actions.canDuplicate}
             className="flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-sm font-medium transition-colors hover:bg-[var(--surface-2)]"
             style={{ borderColor: "var(--border)", color: "var(--text-secondary)" }}
           >
@@ -75,6 +82,8 @@ export function TypePreview({ type }: TypePreviewProps) {
             variant="ghost"
             size="icon"
             aria-label="Supprimer le type"
+            onPress={actions.askDelete}
+            isDisabled={actions.isDeleting}
             className="flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-sm font-medium transition-colors hover:bg-red-50"
             style={{ borderColor: "var(--border)", color: "var(--danger)" }}
           >
@@ -82,6 +91,12 @@ export function TypePreview({ type }: TypePreviewProps) {
           </Button>
         </div>
       </div>
+      {notice && (
+        <p role="status" className="-mt-3 text-xs" style={{ color: "var(--danger)" }}>
+          {notice}
+        </p>
+      )}
+      {actions.confirmModal}
 
       {/* Fields section */}
       <section>
@@ -117,7 +132,7 @@ export function TypePreview({ type }: TypePreviewProps) {
           <h3 className="sn-eyebrow">
             Relations ({relations.length})
           </h3>
-          <Link href="/schemas/relations">
+          <Link href={`/schemas/${type.id}`}>
             <Button
               variant="ghost"
               size="sm"
@@ -136,11 +151,9 @@ export function TypePreview({ type }: TypePreviewProps) {
         ) : (
           <div className="flex flex-col gap-2">
             {relations.map((rel) => {
-              const isSrc = rel.sourceTypeId === type.id;
-              const otherId = isSrc ? rel.targetTypeId : rel.sourceTypeId;
-              const other = ENTITY_TYPES.find((t) => t.id === otherId);
-              const OtherIcon = getIcon(other?.icon ?? "Box");
-              const label = isSrc ? rel.forwardLabel : rel.inverseLabel;
+              const source = allTypes.find((t) => t.id === rel.sourceTypeId);
+              const target = allTypes.find((t) => t.id === rel.targetTypeId);
+              const TargetIcon = getIcon(target?.icon ?? "Box");
 
               return (
                 <div
@@ -149,21 +162,21 @@ export function TypePreview({ type }: TypePreviewProps) {
                   style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--surface-1)" }}
                 >
                   <span className="text-sm font-medium" style={{ color: "var(--text-primary)" }}>
-                    {type.name}
+                    {source?.name ?? rel.sourceTypeId}
                   </span>
                   <span
                     className="flex items-center gap-1 rounded px-2 py-0.5 text-xs"
                     style={{ backgroundColor: "var(--accent-subtle)", color: "var(--accent)" }}
                   >
                     <ArrowRight size={10} />
-                    {label}
+                    {rel.forwardLabel}
                   </span>
-                  <OtherIcon size={14} style={{ color: other?.color ?? "#64748B" }} />
+                  <TargetIcon size={14} style={{ color: target?.color ?? "#64748B" }} />
                   <span className="text-sm font-medium" style={{ color: "var(--text-primary)" }}>
-                    {other?.name ?? otherId}
+                    {target?.name ?? rel.targetTypeId}
                   </span>
                   <span className="ml-auto text-xs" style={{ color: "var(--text-muted)" }}>
-                    {rel.cardinality.replace("_", ":")}
+                    {CARDINALITY_LABEL[rel.cardinality]}
                   </span>
                 </div>
               );
