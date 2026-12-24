@@ -87,6 +87,7 @@ export function RoutineCard({ routine, onToggleEnabled, onDelete, onRun }: Routi
 
         {/* Toggle switch */}
         <Switch
+          aria-label={`${routine.enabled ? "Désactiver" : "Activer"} la routine ${routine.name}`}
           isSelected={routine.enabled}
           onChange={(v) => onToggleEnabled(routine.id, v)}
           size="sm"
