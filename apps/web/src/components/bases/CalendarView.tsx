@@ -107,7 +107,7 @@ export function CalendarView({ base, view }: CalendarViewProps) {
           variant="ghost"
           size="sm"
           onPress={() => moveMonth(-1)}
-          className="rounded p-1 hover:bg-[var(--surface-2)]"
+          className="sn-hit rounded p-1 hover:bg-[var(--surface-2)]"
           style={{ color: "var(--text-muted)" }}
           aria-label="Mois précédent"
         >
@@ -120,7 +120,7 @@ export function CalendarView({ base, view }: CalendarViewProps) {
           variant="ghost"
           size="sm"
           onPress={() => moveMonth(1)}
-          className="rounded p-1 hover:bg-[var(--surface-2)]"
+          className="sn-hit rounded p-1 hover:bg-[var(--surface-2)]"
           style={{ color: "var(--text-muted)" }}
           aria-label="Mois suivant"
         >

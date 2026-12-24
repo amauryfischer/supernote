@@ -55,7 +55,7 @@ export function PivotFieldMenu({ base, view, mode, onClose }: PivotFieldMenuProp
   return (
     <div
       ref={popoverRef}
-      className="absolute z-50 mt-1 rounded-lg border shadow-lg"
+      className="sn-toolbar-pop absolute z-50 mt-1 rounded-lg border shadow-lg"
       style={{
         minWidth: 240,
         backgroundColor: "var(--surface-1)",
