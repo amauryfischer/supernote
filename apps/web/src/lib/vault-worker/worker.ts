@@ -193,7 +193,8 @@ async function initSqlite(handle: FileSystemDirectoryHandle): Promise<Database> 
     const cols = database.exec(`PRAGMA table_info("entity")`);
     const names: string[] =
       cols.length > 0 ? cols[0]!.values.map((row) => row[1] as string) : [];
-    if (!names.includes("sourceVaultId")) {
+    // Table absente (coffre neuf) : SCHEMA_SQL la crée complète plus bas.
+    if (names.length > 0 && !names.includes("sourceVaultId")) {
       database.run(`ALTER TABLE "entity" ADD COLUMN "sourceVaultId" TEXT;`);
     }
   } catch (e) {
@@ -207,7 +208,7 @@ async function initSqlite(handle: FileSystemDirectoryHandle): Promise<Database> 
     const names: string[] =
       cols.length > 0 ? cols[0]!.values.map((row) => row[1] as string) : [];
     const add = (col: string, ddl: string) => {
-      if (!names.includes(col)) {
+      if (names.length > 0 && !names.includes(col)) {
         try {
           database.run(`ALTER TABLE "mail_thread" ADD COLUMN ${ddl};`);
         } catch (e) {
