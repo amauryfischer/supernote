@@ -22,7 +22,7 @@ test.describe("15 — transfert au clavier", () => {
     await withInbox(page);
     await page.goto("/mail");
     await page.getByText("Compte rendu réunion").first().click();
-    await expect(page.getByPlaceholder(/Répondre à/)).toBeVisible();
+    await expect(page.getByRole("toolbar", { name: "Répondre au fil" })).toBeVisible();
     await page.keyboard.press("f");
     await expect(page.getByRole("dialog")).toBeVisible();
     await expect(page.getByRole("dialog").getByText("Transférer", { exact: true })).toBeVisible();
