@@ -27,7 +27,7 @@ const DRIVE_FOLDER_MIME = "application/vnd.google-apps.folder";
  * (localStorage); tokens stay in-memory only.
  */
 export function GoogleDriveTab() {
-  const { settings, updateSettings, saveSettings } = useSettings();
+  const { settings, updateSettings } = useSettings();
   const { googleDrive } = settings;
   const vault = useVault();
   const [connecting, setConnecting] = useState(false);
@@ -39,11 +39,10 @@ export function GoogleDriveTab() {
   const updateGoogleDrive = (patch: Partial<typeof googleDrive>) =>
     updateSettings("googleDrive", { ...googleDrive, ...patch });
 
-  const pickDetected = async (folder: DriveFile) => {
+  const pickDetected = (folder: DriveFile) => {
     updateGoogleDrive({ driveRootFolderId: folder.id });
     setDetectMatches([]);
     setDetectMsg(`Dossier « ${folder.name} » lié (${folder.id}).`);
-    await saveSettings();
   };
 
   /**
@@ -90,14 +89,11 @@ export function GoogleDriveTab() {
     setConnecting(true);
     setConnectError(null);
     try {
-      // Persist clientId first so a later page reload knows what to use.
-      await saveSettings();
       // Force `consent` prompt on the initial connect so the user sees
       // exactly which scope is granted.
       await requestAccessToken(googleDrive.clientId.trim(), { prompt: "consent" });
       const email = await getUserEmail(googleDrive.clientId.trim());
       updateGoogleDrive({ connectedEmail: email });
-      await saveSettings();
     } catch (err) {
       setConnectError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -105,10 +101,9 @@ export function GoogleDriveTab() {
     }
   };
 
-  const handleDisconnect = async () => {
+  const handleDisconnect = () => {
     clearAccessToken();
     updateGoogleDrive({ connectedEmail: "" });
-    await saveSettings();
   };
 
   const isConnected = !!googleDrive.connectedEmail;
@@ -211,7 +206,6 @@ export function GoogleDriveTab() {
                   placeholder="1AbCdEf… (ID du dossier racine)"
                   value={googleDrive.driveRootFolderId}
                   onChange={(e) => updateGoogleDrive({ driveRootFolderId: e.target.value.trim() })}
-                  onBlur={() => void saveSettings()}
                   wrapperClassName="w-96"
                 />
                 <Button
@@ -238,7 +232,7 @@ export function GoogleDriveTab() {
                       key={f.id}
                       variant="ghost"
                       size="sm"
-                      onPress={() => void pickDetected(f)}
+                      onPress={() => pickDetected(f)}
                       className="justify-start"
                     >
                       <span className="truncate">{f.name}</span>

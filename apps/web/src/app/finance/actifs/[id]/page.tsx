@@ -140,6 +140,12 @@ function AssetForm({ initialFields, onPersist, isSaving, saveError }: AssetFormP
         );
         return;
       }
+      if (result.currency !== "EUR") {
+        setRefreshError(
+          `Cours reçu : ${result.value.toLocaleString("fr-FR")} ${result.currency}. Aucun taux de change disponible : la valeur en EUR n'a pas été modifiée, saisissez-la à la main.`,
+        );
+        return;
+      }
       const qty = parseDecimal(quantity);
       const value = qty > 0 ? result.value * qty : result.value;
       setCurrentValue(String(value));

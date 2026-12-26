@@ -1,11 +1,8 @@
 "use client";
 
-import { PuzzlePiece, Trash, Toolbox } from "@phosphor-icons/react";
-import { Button } from "@supernote/ui";
-import { useSettings } from "../SettingsContext";
+import { Toolbox } from "@phosphor-icons/react";
 import { SettingSection } from "../SettingSection";
 import { ToggleSwitch } from "../ToggleSwitch";
-import type { Plugin } from "../types";
 import {
   BUILT_IN_PLUGINS,
   setPluginEnabled,
@@ -52,79 +49,7 @@ function BuiltInPluginRow({ plugin }: { plugin: BuiltInPlugin }) {
   );
 }
 
-function PluginCard({
-  plugin,
-  onToggle,
-  onRemove,
-}: {
-  plugin: Plugin;
-  onToggle: (enabled: boolean) => void;
-  onRemove: () => void;
-}) {
-  return (
-    <div
-      className="flex items-center justify-between gap-4 rounded-lg border p-4"
-      style={{ borderColor: "var(--border)", backgroundColor: "var(--surface-1)" }}
-    >
-      <div className="flex items-start gap-3">
-        <div
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
-          style={{ backgroundColor: "var(--accent-subtle)", color: "var(--accent)" }}
-        >
-          <PuzzlePiece size={14} />
-        </div>
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="text-sm font-medium" style={{ color: "var(--text-primary)" }}>
-              {plugin.name}
-            </span>
-            <span
-              className="rounded-full px-1.5 py-0.5 text-[10px]"
-              style={{ backgroundColor: "var(--surface-2)", color: "var(--text-muted)" }}
-            >
-              v{plugin.version}
-            </span>
-          </div>
-          <p className="mt-0.5 text-xs" style={{ color: "var(--text-muted)" }}>
-            {plugin.description}
-          </p>
-        </div>
-      </div>
-      <div className="flex items-center gap-2">
-        <ToggleSwitch checked={plugin.enabled} onChange={onToggle} />
-        <Button
-          variant="ghost"
-          size="icon"
-          onPress={onRemove}
-          aria-label="Retirer le plugin"
-          className="opacity-40 transition-opacity hover:opacity-100"
-          style={{ color: "var(--danger)" }}
-        >
-          <Trash size={14} />
-        </Button>
-      </div>
-    </div>
-  );
-}
-
 export function PluginsTab() {
-  const { settings, updateSettings } = useSettings();
-  const { plugins } = settings;
-
-  const togglePlugin = (id: string, enabled: boolean) => {
-    updateSettings(
-      "plugins",
-      plugins.map((p) => (p.id === id ? { ...p, enabled } : p)),
-    );
-  };
-
-  const removePlugin = (id: string) => {
-    updateSettings(
-      "plugins",
-      plugins.filter((p) => p.id !== id),
-    );
-  };
-
   return (
     <div className="space-y-6">
       <SettingSection
@@ -139,25 +64,6 @@ export function PluginsTab() {
         </div>
       </SettingSection>
 
-      {/* Aucun installeur n'existe : la section ne sert qu'à gérer des plugins déjà présents dans les réglages. */}
-      {plugins.length > 0 && (
-        <SettingSection
-          title="Plugins installés"
-          description="Gérez les extensions de Supernote"
-          icon={<PuzzlePiece size={16} />}
-        >
-          <div className="space-y-2">
-            {plugins.map((plugin) => (
-              <PluginCard
-                key={plugin.id}
-                plugin={plugin}
-                onToggle={(enabled) => togglePlugin(plugin.id, enabled)}
-                onRemove={() => removePlugin(plugin.id)}
-              />
-            ))}
-          </div>
-        </SettingSection>
-      )}
     </div>
   );
 }

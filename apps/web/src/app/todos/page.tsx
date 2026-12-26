@@ -103,7 +103,7 @@ import { ScheduleTaskSheet, type TaskTarget } from "@/components/agenda/Schedule
 import { useScheduledBlocks } from "@/components/agenda/useScheduledBlocks";
 import { taskRefOf, withScheduledAt } from "@/lib/agenda/task-ref";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { GridFour } from "@phosphor-icons/react";
+import { GridFour, X } from "@phosphor-icons/react";
 import {
   composeTodoMailto,
   composeAllTodosMailto,
@@ -498,8 +498,17 @@ export default function TodosPage() {
       ),
     [noteRows, standaloneRows, blocks],
   );
-  const ashedTodos = useMemo(() => allTodos.filter((t) => t.ashedAt && !t.done), [allTodos]);
-  const liveTodos = useMemo(() => allTodos.filter((t) => !t.ashedAt), [allTodos]);
+  const noteFilter = searchParams.get("note");
+  const scopedTodos = useMemo(
+    () => (noteFilter ? allTodos.filter((t) => t.sourceNoteId === noteFilter) : allTodos),
+    [allTodos, noteFilter],
+  );
+  const clearNoteFilter = () => {
+    searchParams.delete("note");
+    setSearchParams(searchParams, { replace: true });
+  };
+  const ashedTodos = useMemo(() => scopedTodos.filter((t) => t.ashedAt && !t.done), [scopedTodos]);
+  const liveTodos = useMemo(() => scopedTodos.filter((t) => !t.ashedAt), [scopedTodos]);
   const rekindleTodo = useCallback(
     async (row: TodoRowData) => {
       await trpcVanillaClient.entities.update.mutate({ id: row.id, fields: { ashedAt: null } });
@@ -518,7 +527,7 @@ export default function TodosPage() {
   }, [allTodos]);
 
   const filteredTodos = useMemo(() => {
-    return allTodos.filter((t) => {
+    return scopedTodos.filter((t) => {
       // Une tâche en cendres cochée quitte le groupe Cendres : elle doit retrouver sa place parmi les faites.
       if (t.ashedAt && !t.done) return false;
       // Fenêtre de grâce : une todo tout juste cochée reste dans « En
@@ -540,7 +549,7 @@ export default function TodosPage() {
       }
       return true;
     });
-  }, [allTodos, filter, tagFilter, justCompletedIds]);
+  }, [scopedTodos, filter, tagFilter, justCompletedIds]);
 
   const sortedTodos = useMemo(() => {
     if (sortKey === "manual") {
@@ -622,7 +631,7 @@ export default function TodosPage() {
   // applies, but the list-only filter tabs / sort do not.
   const matrixTodos = useMemo(
     () =>
-      allTodos
+      scopedTodos
         .filter((t) => {
           if (t.done || t.ashedAt) return false;
           if (tagFilter.size > 0 && !t.sourceNoteTags.some((tag) => tagFilter.has(tag))) {
@@ -634,7 +643,7 @@ export default function TodosPage() {
           const ov = matrixOverride.get(t.id);
           return ov ? { ...t, urgent: ov.urgent, importance: ov.importance } : t;
         }),
-    [allTodos, tagFilter, matrixOverride],
+    [scopedTodos, tagFilter, matrixOverride],
   );
 
   const invalidateAll = useCallback(async () => {
@@ -738,12 +747,13 @@ export default function TodosPage() {
           },
         });
         await utils.entities.list.invalidate({ typeId: TODO_TYPE_ID });
+        if (noteFilter) clearNoteFilter();
         showToast("Tâche créée");
       } catch {
         showToast("Erreur lors de la création");
       }
     },
-    [utils, showToast],
+    [utils, showToast, noteFilter, clearNoteFilter],
   );
 
   const handleSaveEdit = useCallback(
@@ -867,6 +877,7 @@ export default function TodosPage() {
     async (done: boolean) => {
       const rows = rowsNeedingDone(selectedRows, done);
       let refusal: string | null = null;
+      const failed: string[] = [];
       for (const row of rows) {
         try {
           if (row.kind === "standalone") {
@@ -884,11 +895,17 @@ export default function TodosPage() {
           }
         } catch (err) {
           refusal ??= err instanceof Error ? err.message : String(err);
+          failed.push(row.id);
         }
       }
       await invalidateAll();
-      clearSelection();
-      showToast(refusal ?? (done ? "Tâches complétées" : "Tâches rouvertes"));
+      if (failed.length > 0) setSelectedIds(new Set(failed));
+      else clearSelection();
+      showToast(
+        failed.length > 0
+          ? `Échec sur ${failed.length} tâche${failed.length > 1 ? "s" : ""} sur ${rows.length} : ${refusal}`
+          : done ? "Tâches complétées" : "Tâches rouvertes",
+      );
     },
     [selectedRows, invalidateAll, clearSelection, showToast],
   );
@@ -905,16 +922,22 @@ export default function TodosPage() {
       confirmLabel: "Supprimer",
     });
     if (!ok) return;
+    const failed: string[] = [];
     for (const row of rows) {
       try {
         await trpcVanillaClient.entities.delete.mutate({ id: row.id });
       } catch {
-        /* best-effort */
+        failed.push(row.id);
       }
     }
     await utils.entities.list.invalidate({ typeId: TODO_TYPE_ID });
-    clearSelection();
-    showToast("Tâches supprimées");
+    if (failed.length > 0) setSelectedIds(new Set(failed));
+    else clearSelection();
+    showToast(
+      failed.length > 0
+        ? `Échec : ${failed.length} tâche${failed.length > 1 ? "s" : ""} sur ${rows.length} non supprimée${failed.length > 1 ? "s" : ""}.`
+        : "Tâches supprimées",
+    );
   }, [selectedRows, confirm, utils, clearSelection, showToast]);
 
   const handleQuickImportance = useCallback(
@@ -934,6 +957,7 @@ export default function TodosPage() {
             priority: row.priority ?? 5,
             importance,
             urgent: row.urgent ?? false,
+            startDate: row.startDate,
             dueDate: row.dueDate,
           });
           await utils.entities.list.invalidate({ typeId: "note" });
@@ -1180,6 +1204,7 @@ export default function TodosPage() {
   const totalAll = allTodos.length;
   const totalPending = allTodos.filter((t) => !t.done).length;
   const totalDone = totalAll - totalPending;
+  const scopedPending = scopedTodos.filter((t) => !t.done).length;
   const totalUrgent = allTodos.filter(
     (t) => !t.done && (t.importance === "critical" || (t.priority !== null && t.priority <= 3)),
   ).length;
@@ -1219,7 +1244,7 @@ export default function TodosPage() {
   const isMobile = useIsMobile();
   useMobileTitle(
     isMobile ? "Todos" : null,
-    isMobile ? `${totalPending} / ${totalAll}` : null,
+    isMobile ? `${scopedPending} / ${scopedTodos.length}` : null,
   );
   useMobileFab(
     isMobile ? { icon: Plus, label: "Nouvelle tâche", onPress: () => setShowCreate(true) } : null,
@@ -1308,7 +1333,7 @@ export default function TodosPage() {
               className="whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium"
               style={{ backgroundColor: "var(--surface-3)", color: "var(--text-muted)" }}
             >
-              {totalPending} / {totalAll}
+              {scopedPending} / {scopedTodos.length}
             </span>
           </div>
           {/* Deux groupes : contrôles de vue (gauche) / actions (droite).
@@ -1461,10 +1486,12 @@ export default function TodosPage() {
                 value={filter}
                 onChange={setFilter}
                 counts={{
-                  pending: totalPending,
-                  done: totalDone,
-                  all: totalAll,
-                  urgent: totalUrgent,
+                  pending: scopedTodos.filter((t) => !t.done).length,
+                  done: scopedTodos.filter((t) => t.done).length,
+                  all: scopedTodos.length,
+                  urgent: scopedTodos.filter(
+                    (t) => !t.done && (t.importance === "critical" || (t.priority !== null && t.priority <= 3)),
+                  ).length,
                 }}
               />
             </div>
@@ -1514,6 +1541,23 @@ export default function TodosPage() {
                 plus tard
               </Button>
             </div>
+          </div>
+        )}
+
+        {noteFilter && (
+          <div className="border-b px-4 py-2 md:px-8" style={{ borderColor: "var(--border-subtle)" }}>
+            <Button
+              size="sm"
+              variant="outline"
+              onPress={clearNoteFilter}
+              aria-label="Retirer le filtre par note"
+              className="flex h-auto min-h-8 max-w-full items-center gap-1.5 rounded-full px-3 text-xs font-medium"
+            >
+              <span className="truncate">
+                Note : {scopedTodos[0]?.sourceNoteTitle ?? "sélectionnée"}
+              </span>
+              <X size={12} />
+            </Button>
           </div>
         )}
 
@@ -1599,7 +1643,7 @@ export default function TodosPage() {
               </div>
             ) : (
               <TodoMatrix
-                todos={tagFilter.size > 0 ? matrixTodos : [...matrixTodos, ...withScheduledAt(mailTodos.rows, blocks)]}
+                todos={tagFilter.size > 0 || noteFilter ? matrixTodos : [...matrixTodos, ...withScheduledAt(mailTodos.rows, blocks)]}
                 onMove={(row, target) =>
                   mailThreadIdOf(row.id)
                     ? mailTodos.move(row.id, target)
@@ -1667,6 +1711,7 @@ export default function TodosPage() {
         <div className={`flex-1 overflow-y-auto px-4 py-6 md:px-8 ${viewMode !== "list" ? "hidden" : ""}`}>
           {(filter === "pending" || filter === "all") &&
             tagFilter.size === 0 &&
+            !noteFilter &&
             mailTodos.rows.length > 0 && (
               <section className="mx-auto mb-5 max-w-3xl" aria-label="Emails à traiter">
                 <header className="sn-eyebrow mb-1.5 flex items-center gap-1.5">

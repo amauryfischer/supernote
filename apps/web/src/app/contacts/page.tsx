@@ -8,6 +8,7 @@ import {
   type MobileHeaderAction,
 } from "@/components/shell";
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { useGmailConnected } from "@/hooks/useGmailConnected";
 import {
   BulkActionBar,
   ContactGallery,
@@ -17,12 +18,13 @@ import {
   useContactsSource,
 } from "@/components/contacts";
 import type { RelationType, Contact } from "@/components/contacts";
+import { composeHref } from "@/components/contacts/utils";
 import { GridFour, List, Plus, MagnifyingGlass, X, UploadSimple } from "@phosphor-icons/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState, useMemo, useEffect, useCallback } from "react";
 import type { FieldValue } from "@supernote/ipc";
-import { SkeletonCard, Button, Input } from "@supernote/ui";
+import { SkeletonCard, Button, Input, useToast } from "@supernote/ui";
 import { useTranslations } from "next-intl";
 import { trpc } from "@/lib/trpc/client";
 import { usePrompt, useConfirm } from "@/hooks/usePrompt";
@@ -124,6 +126,12 @@ export default function ContactsPage() {
   const { contacts: allContacts, mode, isLoading } = useContactsSource();
   const prompt = usePrompt();
   const confirm = useConfirm();
+  const gmailConnected = useGmailConnected();
+  const { toast } = useToast();
+  const showError = useCallback(
+    (title: string) => toast({ title, variant: "danger" }),
+    [toast],
+  );
 
   // Hidden file input + tRPC mutations for import / bulk actions.
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -152,13 +160,16 @@ export default function ContactsPage() {
   // backend mode — degraded / demo mode stays read-only.
   const handleInlineUpdate = useCallback(
     (id: string, fields: Record<string, FieldValue>, opts?: { tags?: string[] }) => {
-      updateMutation.mutate({
-        id,
-        fields,
-        ...(opts?.tags ? { tags: opts.tags } : {}),
-      });
+      updateMutation.mutate(
+        {
+          id,
+          fields,
+          ...(opts?.tags ? { tags: opts.tags } : {}),
+        },
+        { onError: (err) => showError(`Modification non enregistrée : ${err.message}`) },
+      );
     },
-    [updateMutation],
+    [updateMutation, showError],
   );
 
   const handleImportClick = () => fileInputRef.current?.click();
@@ -174,9 +185,10 @@ export default function ContactsPage() {
     if (isVcf) parsed = parseVCard(text);
     else if (isCsv) parsed = parseCsv(text);
     if (parsed.length === 0) {
-      console.warn("[contacts.import] Format de fichier non reconnu ou aucun contact trouvé");
+      showError("Import impossible : format non reconnu ou aucun contact trouvé.");
       return;
     }
+    let failed = 0;
     for (const p of parsed) {
       const fields: Record<string, unknown> = {
         name: p.name,
@@ -186,8 +198,9 @@ export default function ContactsPage() {
         notes: p.notes ?? "",
       };
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      try { await createMutation.mutateAsync({ typeId: "personne", fields: fields as any }); } catch { /* no-op */ }
+      try { await createMutation.mutateAsync({ typeId: "personne", fields: fields as any }); } catch { failed += 1; }
     }
+    if (failed > 0) showError(`Import incomplet : ${failed} contact(s) sur ${parsed.length} non importé(s).`);
   };
 
   const handleBulkAddTag = async () => {
@@ -196,14 +209,16 @@ export default function ContactsPage() {
     });
     if (!tag || !tag.trim()) return;
     const newTag = tag.trim();
+    const failed: string[] = [];
     for (const id of selectedIds) {
       const c = allContacts.find((x) => x.id === id);
       if (!c) continue;
       const tags = Array.from(new Set([...(c.tags ?? []), newTag]));
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      try { await updateMutation.mutateAsync({ id, tags } as any); } catch { /* no-op */ }
+      try { await updateMutation.mutateAsync({ id, tags } as any); } catch { failed.push(id); }
     }
-    setSelectedIds([]);
+    if (failed.length > 0) showError(`Tag non ajouté à ${failed.length} contact(s).`);
+    setSelectedIds(failed);
   };
 
   const handleBulkDelete = async () => {
@@ -214,10 +229,12 @@ export default function ContactsPage() {
       confirmLabel: "Supprimer",
     });
     if (!ok) return;
+    const failed: string[] = [];
     for (const id of selectedIds) {
-      try { await deleteMutation.mutateAsync({ id }); } catch { /* no-op */ }
+      try { await deleteMutation.mutateAsync({ id }); } catch { failed.push(id); }
     }
-    setSelectedIds([]);
+    if (failed.length > 0) showError(`${failed.length} contact(s) non supprimé(s).`);
+    setSelectedIds(failed);
   };
 
   // Warm the route bundle so the "Nouveau contact" CTA navigates instantly,
@@ -489,6 +506,7 @@ export default function ContactsPage() {
           ) : view === "table" ? (
             <ContactsTable
               contacts={filtered}
+              selectedIds={selectedIds}
               onSelectionChange={setSelectedIds}
               orgNames={orgNames}
               onUpdate={handleInlineUpdate}
@@ -513,7 +531,9 @@ export default function ContactsPage() {
             .filter((c) => selectedIds.includes(c.id))
             .flatMap((c) => c.emails.map((e) => e.value))
             .join(",");
-          window.open(`mailto:${emails}`);
+          const href = composeHref(emails, gmailConnected);
+          if (gmailConnected) router.push(href);
+          else window.location.href = href;
         }}
         onArchive={handleBulkDelete}
         archiveLabel="Supprimer"

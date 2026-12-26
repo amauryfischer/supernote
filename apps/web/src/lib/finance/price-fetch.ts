@@ -105,6 +105,8 @@ async function fetchYahoo(symbol: string): Promise<PriceResult> {
       const meta = json.chart?.result?.[0]?.meta;
       const price = meta?.regularMarketPrice;
       if (typeof price !== "number") continue;
+      // Yahoo cote Londres en pence (« GBp »), que toUpperCase confondrait avec des livres.
+      if (meta?.currency === "GBp") return { value: price / 100, currency: "GBP" };
       return { value: price, currency: (meta?.currency ?? "USD").toUpperCase() };
     } catch {
       // Try next candidate (CORS, network, etc.).
@@ -150,6 +152,12 @@ function stooqVariants(input: string): string[] {
   return [...variants];
 }
 
+// Londres reste en GBX (pence) : Stooq ne dit pas la devise, on ne convertit pas à l'aveugle.
+const STOOQ_CURRENCIES: Record<string, string> = {
+  fr: "EUR", de: "EUR", it: "EUR", es: "EUR", nl: "EUR", be: "EUR",
+  ch: "CHF", uk: "GBX", ca: "CAD", au: "AUD", jp: "JPY", hk: "HKD", cn: "CNY",
+};
+
 async function fetchStooq(symbol: string): Promise<PriceResult> {
   const variants = stooqVariants(symbol);
   for (const v of variants) {
@@ -177,11 +185,7 @@ async function fetchStooq(symbol: string): Promise<PriceResult> {
         if (!raw || raw === "N/D") continue;
         const price = parseFloat(raw);
         if (!Number.isFinite(price)) continue;
-        // Stooq returns "MC.FR" etc — currency depends on the market. We
-        // default to EUR for FR/DE/IT/ES/NL/BE/CH and USD otherwise.
-        const variantSuffix = v.split(".").pop();
-        const currency =
-          variantSuffix && /^(fr|de|it|es|nl|be|ch)$/.test(variantSuffix) ? "EUR" : "USD";
+        const currency = STOOQ_CURRENCIES[v.split(".").pop() ?? ""] ?? "USD";
         return { value: price, currency };
       } catch {
         // Try next candidate.

@@ -10,7 +10,6 @@ import { SettingRow } from "../SettingRow";
 import { SettingSection } from "../SettingSection";
 import { NativeSelect } from "../NativeSelect";
 import { ToggleSwitch } from "../ToggleSwitch";
-import { RangeSlider } from "../RangeSlider";
 import type { IaSettings } from "../types";
 import {
   AUTO_TITLE_ENABLED_KEY,
@@ -32,43 +31,6 @@ const FALLBACK_MODELS = [
   "llama3.2",
   "llama3.2:1b",
   "phi3",
-];
-
-const AI_FEATURES: Array<{
-  key: keyof IaSettings;
-  label: string;
-  description: string;
-}> = [
-  {
-    key: "autoTagging",
-    label: "Auto-tagging",
-    description: "Tagge automatiquement les notes sauvegardees via Ollama",
-  },
-  {
-    key: "autoClassify",
-    label: "Auto-classification",
-    description: "Classe automatiquement les nouvelles notes par type",
-  },
-  {
-    key: "mentionDetection",
-    label: "Detection de mentions",
-    description: "Detecte @personnes et #lieux dans le texte",
-  },
-  {
-    key: "actionExtraction",
-    label: "Extraction d'actions",
-    description: "Identifie les taches et actions a faire",
-  },
-  {
-    key: "dailyBrief",
-    label: "Daily brief",
-    description: "Resume quotidien de votre activite",
-  },
-  {
-    key: "rag",
-    label: "Recherche semantique (RAG)",
-    description: "Recherche par sens dans vos notes",
-  },
 ];
 
 /**
@@ -504,13 +466,6 @@ export function IaOllamaTab() {
           </div>
         )}
 
-        <SettingRow label="Activer l'IA" description="Active ou desactive tous les modules IA">
-          <ToggleSwitch
-            checked={ia.autoTagging || ia.autoClassify}
-            onChange={(v) => updateIa({ autoTagging: v, autoClassify: v })}
-          />
-        </SettingRow>
-
         <SettingRow
           label="Hote Ollama"
           description={`Defaut: ${DEFAULT_OLLAMA_HOST}`}
@@ -533,18 +488,6 @@ export function IaOllamaTab() {
           />
         </SettingRow>
 
-        <SettingRow
-          label="Seuil de confiance"
-          description={`${Math.round(ia.confidenceThreshold * 100)}%`}
-        >
-          <RangeSlider
-            min={0.1}
-            max={1}
-            step={0.05}
-            value={ia.confidenceThreshold}
-            onChange={(v) => updateIa({ confidenceThreshold: v })}
-          />
-        </SettingRow>
       </SettingSection>
 
       <RagIndexSection host={host} model={ia.ollamaModel} />
@@ -553,14 +496,6 @@ export function IaOllamaTab() {
         title="Fonctionnalites IA"
         description="Activez ou desactivez chaque module"
       >
-        {AI_FEATURES.map(({ key, label, description }) => (
-          <SettingRow key={key} label={label} description={description}>
-            <ToggleSwitch
-              checked={ia[key] as boolean}
-              onChange={(v) => updateIa({ [key]: v })}
-            />
-          </SettingRow>
-        ))}
         <SettingRow
           label="Generer automatiquement les titres de notes"
           description="Quand le titre est vide ou par defaut, Ollama propose un titre apres 2s d'inactivite"

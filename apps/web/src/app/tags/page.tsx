@@ -23,7 +23,7 @@ import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useToast, Checkbox, Button, Input } from "@supernote/ui";
 import { withMutationFeedback } from "@/lib/trpc/with-mutation-feedback";
-import { Plus, Tag as TagIcon } from "@phosphor-icons/react";
+import { ArrowLeft, Plus, Tag as TagIcon } from "@phosphor-icons/react";
 import {
   AppShell,
   PromptModal,
@@ -300,7 +300,7 @@ export default function TagsPage() {
     <AppShell>
       <div className="flex h-full">
         <aside
-          className="flex w-full shrink-0 flex-col border-r md:w-[360px]"
+          className={`${selectedPath ? "hidden md:flex" : "flex"} w-full shrink-0 flex-col border-r md:w-[360px]`}
           style={{ borderColor: subtle, backgroundColor: "var(--surface-1)" }}
         >
           <div
@@ -380,9 +380,8 @@ export default function TagsPage() {
           </div>
         </aside>
 
-        {/* Detail pane: hidden on mobile, full width on desktop */}
         <main
-          className="hidden md:block flex-1 overflow-y-auto p-6"
+          className={`${selectedPath ? "block" : "hidden md:block"} flex-1 overflow-y-auto p-4 md:p-6`}
           style={{ backgroundColor: "var(--surface-0)" }}
         >
           {!selectedPath && (
@@ -393,6 +392,14 @@ export default function TagsPage() {
           )}
           {selectedPath && (
             <div>
+              <Button
+                variant="ghost"
+                size="sm"
+                onPress={() => setSelectedPath(null)}
+                className="mb-2 flex min-h-8 items-center gap-1 px-2 text-xs md:hidden"
+              >
+                <ArrowLeft size={12} /> Tous les tags
+              </Button>
               <h2
                 className="text-lg font-semibold"
                 style={{ color: "var(--text-primary)" }}

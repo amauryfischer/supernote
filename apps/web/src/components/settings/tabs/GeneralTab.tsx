@@ -19,23 +19,13 @@ const DATE_FORMATS: Array<{ value: string; label: string }> = [
   { value: "YYYY-MM-DD", label: "YYYY-MM-DD (ISO)" },
 ];
 
-const TIMEZONES: Array<{ value: string; label: string }> = [
-  { value: "Europe/Paris", label: "Europe/Paris (CET)" },
-  { value: "America/New_York", label: "America/New York (EST)" },
-  { value: "America/Los_Angeles", label: "America/Los Angeles (PST)" },
-  { value: "UTC", label: "UTC" },
-];
-
 export function GeneralTab() {
   const { settings, updateSettings } = useSettings();
   const { general } = settings;
   const t = useTranslations();
   const { locale, setLocale } = useLocale();
   const vault = useVault();
-  // In PWA mode the live vault name comes from the worker; in Electron we
-  // fall back to the persisted setting path.
-  const displayedVaultPath =
-    vault?.isPwa && vault.vaultName ? vault.vaultName : general.vaultPath;
+  const displayedVaultPath = vault?.vaultName || "—";
   const canChangeVault = Boolean(vault?.isPwa);
   const isPicking = vault?.state === "picking" || vault?.state === "loading";
 
@@ -109,14 +99,6 @@ export function GeneralTab() {
             value={locale}
             onChange={handleLanguageChange}
             options={LANGUAGES}
-          />
-        </SettingRow>
-
-        <SettingRow label={t("settings.general.timezone")}>
-          <NativeSelect
-            value={general.timezone}
-            onChange={(v) => updateSettings("general", { ...general, timezone: v })}
-            options={TIMEZONES}
           />
         </SettingRow>
 

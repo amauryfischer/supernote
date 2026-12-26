@@ -6,37 +6,8 @@ import { Badge, Button, Input } from "@supernote/ui";
 import { ACTION_META } from "@supernote/editor";
 import { useSettings } from "../SettingsContext";
 import { SettingSection } from "../SettingSection";
-import type { Shortcut } from "../types";
 import { useEditorBindings } from "@/lib/editor-shortcuts/useEditorBindings";
 import { prettyCombo, toCanonicalCombo } from "@/lib/editor-shortcuts/prettyCombo";
-
-// Lecture seule : la personnalisation des raccourcis applicatifs n'est pas
-// encore branchée au binding réel. On AFFICHE donc les touches sans offrir un
-// contrôle d'édition qui ne s'appliquerait pas — un bouton qui « enregistre »
-// dans le vide trahit la confiance. Les raccourcis ÉDITEUR (section 2) sont,
-// eux, réellement éditables (EditorShortcutRow).
-function ShortcutRow({ shortcut }: { shortcut: Shortcut }) {
-  return (
-    <div
-      className="flex items-center justify-between py-2.5"
-      style={{ borderBottom: "1px solid var(--border-subtle)" }}
-    >
-      <span className="text-sm" style={{ color: "var(--text-primary)" }}>
-        {shortcut.label}
-      </span>
-      <kbd
-        className="rounded-md border px-2 py-1 font-mono text-xs"
-        style={{
-          borderColor: "var(--border)",
-          backgroundColor: "var(--surface-1)",
-          color: "var(--text-secondary)",
-        }}
-      >
-        {shortcut.keys}
-      </kbd>
-    </div>
-  );
-}
 
 // ── Editor shortcut categories ─────────────────────────────────────────────
 
@@ -176,7 +147,6 @@ function EditorShortcutRow({
 
 export function ShortcutsTab() {
   const { settings, updateSettings } = useSettings();
-  const { shortcuts } = settings;
   const { resolved } = useEditorBindings();
 
   const restoreEditorDefaults = () => {
@@ -214,18 +184,6 @@ export function ShortcutsTab() {
 
   return (
     <div className="space-y-6">
-      <SettingSection
-        title="Raccourcis clavier"
-        description="Aperçu (lecture seule) des raccourcis applicatifs."
-        icon={<Keyboard size={16} />}
-      >
-        <div>
-          {shortcuts.map((shortcut) => (
-            <ShortcutRow key={shortcut.id} shortcut={shortcut} />
-          ))}
-        </div>
-      </SettingSection>
-
       <SettingSection
         title="Raccourcis éditeur"
         description="Cliquez sur un raccourci pour le modifier. Appuyez sur ? dans l'éditeur pour voir la cheat-sheet."
