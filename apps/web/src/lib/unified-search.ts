@@ -26,8 +26,25 @@ export interface UnifiedResult {
   subtitle?: string;
   /** Timestamp epoch (ms) pour le tri par récence. Absent ⇒ trié en dernier. */
   date?: number;
-  /** Cible de navigation interne (route) ou URL externe (mailto/web). */
+  /** Route interne à ouvrir. */
   href?: string;
+}
+
+/** Page qui affiche une entité, selon son type (ids de `seed-default-types.ts`). */
+export function entityHref(entityId: string, typeId: string): string {
+  const id = encodeURIComponent(entityId);
+  switch (typeId.toLowerCase()) {
+    case "personne":
+    case "contact":
+    case "organisation":
+      return `/contacts/${id}`;
+    case "todo":
+      return `/todos?edit=${id}`;
+    case "template":
+      return `/templates?id=${id}`;
+    default:
+      return `/notes/${id}`;
+  }
 }
 
 // ── Mappeurs depuis les formes sources ────────────────────────────────────────
@@ -75,25 +92,19 @@ export function emailToResult(item: EmailLike): UnifiedResult {
     title: item.subject.trim() || "(sans objet)",
     subtitle: sender ? `${sender}${item.snippet ? ` · ${item.snippet}` : ""}` : item.snippet,
     date: parseDate(item.date),
-    href: `https://mail.google.com/mail/u/0/#all/${item.id}`,
+    href: `/mail?thread=${encodeURIComponent(item.id)}`,
   };
 }
 
-/**
- * Résultat FTS du coffre → résultat unifié. Une « personne »/« contact » pointe
- * vers /contacts/:id, tout le reste vers /notes/:id (politique de route alignée
- * sur components/search/ResultCard.tsx). La `source` reste "note" (catégorie UI).
- */
+/** Résultat FTS du coffre → résultat unifié. La `source` reste "note" (catégorie UI) quel que soit le type. */
 export function searchResultToResult(r: VaultResultLike): UnifiedResult {
-  const t = r.typeId.toLowerCase();
-  const href = t === "personne" || t === "contact" ? `/contacts/${r.entityId}` : `/notes/${r.entityId}`;
   const excerpt = r.excerpts.find((e) => e.trim().length > 0)?.trim();
   return {
     source: "note",
     id: r.entityId,
     title: r.title.trim() || "(sans titre)",
     subtitle: excerpt ? `${r.typeName} · ${excerpt}` : r.typeName,
-    href,
+    href: entityHref(r.entityId, r.typeId),
   };
 }
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { AppShell, useMobileTitle } from "@/components/shell";
+import { AppShell, MobileSheet, useMobileBack, useMobileTitle } from "@/components/shell";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import {
   CONTACTS,
@@ -10,6 +10,7 @@ import {
 import type { Contact } from "@/components/contacts";
 import { DossierTab } from "@/components/contacts/DossierTab";
 import { EditableSidebar } from "@/components/contacts/EditableSidebar";
+import { ContactMobileCard } from "@/components/contacts/ContactMobileCard";
 import {
   ArrowLeft,
   Buildings,
@@ -228,6 +229,7 @@ function ActiviteTab({ createdAt, updatedAt }: ActiviteTabProps) {
 export default function ContactDetailPage() {
   const { id } = useParams<{ id: string }>();
   const [tab, setTab] = useState<Tab>("dossier");
+  const [editing, setEditing] = useState(false);
   const isMobile = useIsMobile();
   const { settings } = useSettings();
 
@@ -278,6 +280,13 @@ export default function ContactDetailPage() {
   // and the loaded render (contact resolved → hook fires) → React errored
   // with "Rendered more hooks than during the previous render".
   useMobileTitle(isMobile && contact ? contact.name : null);
+
+  // Les champs s'enregistrent au blur : fermer la feuille d'un geste ne le déclenche pas.
+  const closeEditing = () => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    setEditing(false);
+  };
+  useMobileBack(isMobile && editing ? closeEditing : null);
 
   if (!contact) {
     return (
@@ -363,11 +372,16 @@ export default function ContactDetailPage() {
         </div>
 
         <div className="flex flex-1 overflow-hidden">
-          {/* Left column — editable sidebar — hidden on mobile (full-width detail only) */}
           {!isMobile && <EditableSidebar contact={contact} hasLiveBackend={hasLiveBackend} />}
+          {isMobile && editing && (
+            <MobileSheet isOpen onClose={closeEditing} title="Modifier la fiche" size="lg">
+              <EditableSidebar contact={contact} hasLiveBackend={hasLiveBackend} />
+            </MobileSheet>
+          )}
 
           {/* Right column */}
           <div className="flex flex-1 flex-col overflow-hidden">
+            {isMobile && <ContactMobileCard contact={contact} onEdit={() => setEditing(true)} />}
             {/* Tabs — scrollables : 6 onglets ne tiennent pas en 360px */}
             <div
               className="scroll-x-clean flex overflow-x-auto border-b"

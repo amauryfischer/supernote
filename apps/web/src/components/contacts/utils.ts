@@ -1,3 +1,8 @@
+/** Nouveau message à cette adresse : brouillon dans Supernote, sinon l'application mail de l'appareil. */
+export function composeHref(email: string, gmailConnected: boolean): string {
+  return gmailConnected ? `/mail?compose=1&to=${encodeURIComponent(email)}` : `mailto:${email}`;
+}
+
 /** Deterministic hue from a string (for avatar background). */
 export function nameToHue(name: string): number {
   let hash = 0;

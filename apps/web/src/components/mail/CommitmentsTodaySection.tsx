@@ -5,6 +5,7 @@ import { useNavigate } from "react-router-dom";
 import { Button } from "@supernote/ui";
 import { useSettings } from "@/components/settings/SettingsContext";
 import type { Commitment, ThreadCommitments } from "@/lib/mail-commitments";
+import { ReceivedButton } from "./ReceivedButton";
 import { useMailCommitments } from "./useMailCommitments";
 
 const HORIZON_DAYS = 2;
@@ -35,7 +36,7 @@ function dueLabel(due: string, today: string): string {
 // Un « Je dois » accepté vit dans /todos (qui sait s'il est fait) : ici, seulement les suggestions et les relances récentes.
 function relevant(c: Commitment, from: string, to: string): boolean {
   if (c.status === "suggested") return true;
-  return c.status === "accepted" && c.direction === "eux" && c.due !== null && c.due >= from && c.due <= to;
+  return c.status === "accepted" && c.direction === "eux" && !c.closedAt && c.due !== null && c.due >= from && c.due <= to;
 }
 
 /** Engagements du moment : suggestions en attente et échéances proches, groupés par sens. */
@@ -69,47 +70,49 @@ export function CommitmentsTodaySection() {
           <span className="font-mono tabular-nums">{all.length}</span>
         </span>
         {rows.map(({ c, tc }) => (
-          <button
-            key={`${tc.threadId}:${c.key}`}
-            type="button"
-            onClick={() =>
-              navigate(`/mail?thread=${encodeURIComponent(tc.threadId)}${c.due && c.due < today ? "&engagements=1" : ""}`)
-            }
-            className="flex min-h-9 w-full items-center gap-2 rounded-md px-2 text-left outline-none transition-colors hover:bg-[var(--nav-hover-bg)] focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
-          >
-            <span
-              aria-label={c.status === "suggested" ? "Suggestion à valider" : undefined}
-              className="h-1.5 w-1.5 shrink-0 rounded-full"
-              style={
-                c.status === "suggested"
-                  ? { boxShadow: "inset 0 0 0 1px var(--text-muted)" }
-                  : { background: "var(--text-secondary)" }
+          <div key={`${tc.threadId}:${c.key}`} className="flex items-center">
+            <button
+              type="button"
+              onClick={() =>
+                navigate(`/mail?thread=${encodeURIComponent(tc.threadId)}${c.due && c.due < today ? "&engagements=1" : ""}`)
               }
-            />
-            <span className="min-w-0 flex-1 truncate text-[13px]" style={{ color: "var(--text-primary)" }} title={`${c.text} — ${tc.subject}`}>
-              {c.text}
-            </span>
-            <span className="max-w-[9rem] shrink-0 truncate text-[12px]" style={{ color: "var(--text-muted)" }}>
-              {c.who}
-            </span>
-            {c.direction === "eux" && c.due && c.due < today && (
-              <span className="shrink-0 font-mono text-[11px]" style={{ color: "var(--text-secondary)" }}>
-                relancer ›
-              </span>
-            )}
-            {c.due && (
+              className="flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left outline-none transition-colors hover:bg-[var(--nav-hover-bg)] focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
+            >
               <span
-                className="shrink-0 font-mono text-[11px] tabular-nums"
-                title={c.due}
-                style={{
-                  color: c.due < today ? "var(--danger, #c0392b)" : c.due === today ? "var(--text-primary)" : "var(--text-muted)",
-                  fontWeight: c.due <= dayOffset(1) ? 600 : undefined,
-                }}
-              >
-                {dueLabel(c.due, today)}
+                aria-label={c.status === "suggested" ? "Suggestion à valider" : undefined}
+                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                style={
+                  c.status === "suggested"
+                    ? { boxShadow: "inset 0 0 0 1px var(--text-muted)" }
+                    : { background: "var(--text-secondary)" }
+                }
+              />
+              <span className="min-w-0 flex-1 truncate text-[13px]" style={{ color: "var(--text-primary)" }} title={`${c.text} — ${tc.subject}`}>
+                {c.text}
               </span>
-            )}
-          </button>
+              <span className="max-w-[9rem] shrink-0 truncate text-[12px]" style={{ color: "var(--text-muted)" }}>
+                {c.who}
+              </span>
+              {c.direction === "eux" && c.due && c.due < today && (
+                <span className="shrink-0 font-mono text-[11px]" style={{ color: "var(--text-secondary)" }}>
+                  relancer ›
+                </span>
+              )}
+              {c.due && (
+                <span
+                  className="shrink-0 font-mono text-[11px] tabular-nums"
+                  title={c.due}
+                  style={{
+                    color: c.due < today ? "var(--danger, #c0392b)" : c.due === today ? "var(--text-primary)" : "var(--text-muted)",
+                    fontWeight: c.due <= dayOffset(1) ? 600 : undefined,
+                  }}
+                >
+                  {dueLabel(c.due, today)}
+                </span>
+              )}
+            </button>
+            {c.direction === "eux" && <ReceivedButton accountId={tc.accountId} threadId={tc.threadId} commitmentKey={c.key} />}
+          </div>
         ))}
         {later.length > 0 && (
           <Button

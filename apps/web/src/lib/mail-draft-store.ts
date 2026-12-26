@@ -16,7 +16,7 @@ const KEY = "supernote.mail.autodrafts";
 const MAX_AGE_MS = 7 * 24 * 3600 * 1000;
 
 export interface AutoDraft {
-  /** Contexte : "compose" pour le composeur global, `t:<threadId>` pour un fil. */
+  /** Contexte : "compose" pour le composeur global, `compose:<adresses>` depuis une fiche, `t:<threadId>` pour un fil. */
   key: string;
   subject?: string;
   body: string;
@@ -34,6 +34,11 @@ export function threadDraftKey(threadId: string): string {
 
 /** Clé du composeur global. */
 export const COMPOSE_DRAFT_KEY = "compose";
+
+/** Clé d'un message ouvert vers des destinataires imposés, sans ordre ni casse. PUR. */
+export function recipientDraftKey(to: readonly string[]): string {
+  return `${COMPOSE_DRAFT_KEY}:${to.map((a) => a.toLowerCase()).sort().join(",")}`;
+}
 
 function readAll(): Record<string, AutoDraft> {
   if (typeof window === "undefined") return {};

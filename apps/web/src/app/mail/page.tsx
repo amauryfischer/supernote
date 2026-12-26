@@ -908,7 +908,7 @@ export default function MailPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, connected, clientId]);
 
-  // Raccourcis PWA : `/mail?compose=1` (nouveau message) et `/mail?new=note`
+  // Raccourcis : `/mail?compose=1[&to=<adresse>]` (brouillon ouvert, jamais envoyé) et `/mail?new=note`
   // (nouvelle note Inbox). Pas `/?new=note` : la redirection du loader `/` →
   // `/mail` perd la query.
   useEffect(() => {
@@ -917,10 +917,14 @@ export default function MailPage() {
     if (!compose && !newParam) return;
     const next = new URLSearchParams(searchParams);
     next.delete("compose");
+    next.delete("to");
     next.delete("new");
     setSearchParams(next, { replace: true });
     if (newParam === "note") void newInboxNote();
-    else if (connected) openCompose();
+    else if (connected) {
+      setComposeInitial({ to: searchParams.get("to") ?? "", subject: "", body: "" });
+      setComposeOpen(true);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, connected]);
 

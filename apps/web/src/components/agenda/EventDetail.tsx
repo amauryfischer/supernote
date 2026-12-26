@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import type { CalCalendarRow, CalEventRow } from "@supernote/ipc";
-import { ArrowSquareOut, CalendarX, CheckSquare, MapPin, NotePencil, PencilSimple, Trash, VideoCamera, X } from "@phosphor-icons/react";
+import { ArrowSquareOut, CalendarX, CheckSquare, EnvelopeSimple, MapPin, NotePencil, PencilSimple, Trash, VideoCamera, X } from "@phosphor-icons/react";
 import { Button, Tooltip, useToast } from "@supernote/ui";
 import { trpc } from "@/lib/trpc/client";
 import { buildMeetingNote } from "@/lib/meeting-note";
@@ -40,6 +40,8 @@ export function EventDetail({ event, calendars, onClose, onEdit, onDelete, onRsv
   const invited = !!self && !self.organizer;
   const others = event.attendees.filter((a) => !a.self);
   const taskPath = event.sourceRef ? taskSourcePath(event.sourceRef) : null;
+  // Un id de fil ne vaut que dans la boîte de son auteur : rien sur l'événement d'un collègue. Le lien est ajouté après l'extrait du mail, qui peut en citer d'autres.
+  const mailThreadId = editable && !invited ? [...event.description.matchAll(/\/mail\?thread=([\w-]+)/g)].at(-1)?.[1] : undefined;
 
   const contactsQuery = trpc.entities.listSummaries.useQuery(
     { typeId: "personne", limit: 2000, offset: 0 },
@@ -134,6 +136,12 @@ export function EventDetail({ event, calendars, onClose, onEdit, onDelete, onRsv
           <Button variant="outline" size="sm" onPress={() => navigate(taskPath)}>
             <CheckSquare size={16} aria-hidden />
             Ouvrir la tâche
+          </Button>
+        )}
+        {mailThreadId && (
+          <Button variant="outline" size="sm" onPress={() => navigate(`/mail?thread=${mailThreadId}`)}>
+            <EnvelopeSimple size={16} aria-hidden />
+            Ouvrir le mail
           </Button>
         )}
       </div>

@@ -6,6 +6,7 @@ import { useMailCommitments } from "@/components/mail/useMailCommitments";
 import { trpc } from "@/lib/trpc/client";
 import type { ThreadListItem } from "@/lib/gmail";
 import { mirrorAvailable, mirrorSearchThreads } from "@/lib/mail-mirror";
+import { TODO_TYPE_ID } from "@/hooks/useTodoSync";
 import { BRIEF_ITEMS, briefPeople, briefSummary, mergeThreads, type ContactRow } from "@/lib/meeting-brief";
 
 export function useBriefContacts(enabled: boolean): ContactRow[] {
@@ -16,6 +17,15 @@ export function useBriefContacts(enabled: boolean): ContactRow[] {
   return useMemo(
     () => (query.data?.items ?? []).map((c) => ({ id: c.id, fields: (c.fields ?? {}) as Record<string, unknown> })),
     [query.data],
+  );
+}
+
+export function useDoneTodoIds(enabled: boolean): ReadonlySet<string> {
+  // Même requête que `useSchedulableTasks` : l'agenda l'a déjà en cache.
+  const { data } = trpc.entities.list.useQuery({ typeId: TODO_TYPE_ID, limit: 5000, offset: 0 }, { enabled, staleTime: 30_000 });
+  return useMemo(
+    () => new Set((data?.items ?? []).filter((t) => t.fields["done"] === true || t.fields["done"] === "true").map((t) => t.id)),
+    [data],
   );
 }
 
@@ -40,6 +50,7 @@ export function useBriefSummary(event: CalEventRow | null): string {
   const { settings } = useSettings();
   const contacts = useBriefContacts(!!event && event.attendees.length > 0);
   const { all } = useMailCommitments();
+  const doneTodoIds = useDoneTodoIds(!!event);
   if (!event) return "";
-  return briefSummary(briefPeople(event, contacts).people, all, settings.gmail.connectedEmail);
+  return briefSummary(briefPeople(event, contacts).people, all, settings.gmail.connectedEmail, doneTodoIds);
 }

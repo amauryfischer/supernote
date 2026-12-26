@@ -2,6 +2,7 @@ import { useCallback } from "react";
 import { trpc } from "@/lib/trpc/client";
 import { noteFilePath } from "@/components/notes/adapters";
 import { emailToMarkdown } from "@/lib/mail-capture";
+import { entityName, findContactMatch } from "@/lib/contact-from-email";
 import type { EmailMessage } from "@/lib/gmail";
 import type { FieldValue } from "@supernote/ipc";
 
@@ -23,15 +24,22 @@ export function useCaptureEmail() {
     async (msg: EmailMessage): Promise<string> => {
       const title = msg.subject || "Email sans sujet";
       const filePath = noteFilePath("Inbox", title);
+      const people = await utils.entities.listSummaries.fetch({ typeId: "personne", limit: 2000, offset: 0 });
+      const match = findContactMatch(
+        people.items.map((c) => ({ id: c.id, fields: (c.fields ?? {}) as Record<string, unknown> })),
+        msg.from.email,
+        msg.from.name,
+      );
+      const name = match ? entityName(match.row) : "";
       const entity = await create.mutateAsync({
         typeId: "note",
-        fields: { title, filePath },
-        body: emailToMarkdown(msg),
+        fields: { title, filePath, mailThreadId: msg.threadId },
+        body: emailToMarkdown(msg, match && name ? { id: match.row.id, name } : null),
         tags: [],
       });
       return entity.id;
     },
-    [create],
+    [create, utils],
   );
 
   const captureToBase = useCallback(

@@ -44,6 +44,7 @@ import {
   saveAutoDraft,
   clearAutoDraft,
   COMPOSE_DRAFT_KEY,
+  recipientDraftKey,
 } from "@/lib/mail-draft-store";
 import {
   filesToAttachments,
@@ -73,6 +74,8 @@ export interface ComposeRestore {
   body: string;
   attachments: PendingAttachment[];
   thread?: ForwardThread;
+  /** Brouillon automatique d'où venait le message : l'édition y reprend. */
+  draftKey: string;
 }
 
 /**
@@ -109,6 +112,9 @@ export function ComposeModal({
 }) {
   const { settings } = useSettings();
   const signature = settings.gmail.signature ?? "";
+  // Écrire à quelqu'un depuis sa fiche a son propre brouillon : celui du composeur global reste intact.
+  const toOnly = Boolean(initialTo && !restore && !initialSubject && !initialBody);
+  const draftKey = restore?.draftKey ?? (toOnly ? recipientDraftKey(parseRecipientInput(initialTo)) : COMPOSE_DRAFT_KEY);
   const { createDraft } = useCreateDraft();
   const { scheduleSend, undoSeconds } = useDeferredSend();
   const { templates, upsert, remove } = useMailTemplates();
@@ -150,8 +156,8 @@ export function ComposeModal({
   // neufs, avec la signature déjà en place.
   useEffect(() => {
     if (!isOpen) return;
-    const prefilled = Boolean(restore || initialTo || initialSubject || initialBody);
-    const draft = prefilled ? null : loadAutoDraft(COMPOSE_DRAFT_KEY);
+    const prefilled = Boolean(restore || initialSubject || initialBody);
+    const draft = prefilled ? null : loadAutoDraft(draftKey);
     if (restore) {
       setRecipients(restore.to);
       setCcList(restore.cc);
@@ -185,16 +191,27 @@ export function ComposeModal({
     setBccInput("");
     setOrgOpen(false);
     setNotice(null);
-  }, [isOpen, restore, initialTo, initialSubject, initialBody, initialAttachments, signature]);
+  }, [isOpen, restore, initialTo, initialSubject, initialBody, initialAttachments, signature, draftKey]);
 
   // Sauvegarde automatique pendant la frappe : fermer la fenêtre ou recharger
   // l'onglet ne perd plus le message en cours. Débattue pour ne pas écrire à
   // chaque caractère.
   useEffect(() => {
-    if (!isOpen) return undefined;
+    // Pendant l'envoi, une sauvegarde en attente recréerait le brouillon qu'on vient de purger.
+    if (!isOpen || busy) return undefined;
+    const untouched =
+      toOnly &&
+      !subject.trim() &&
+      body.trim() === withSignature("", signature).trim() &&
+      ccList.length + bccList.length === 0 &&
+      recipientDraftKey(recipients) === draftKey;
     const id = setTimeout(() => {
+      if (untouched) {
+        clearAutoDraft(draftKey);
+        return;
+      }
       saveAutoDraft({
-        key: COMPOSE_DRAFT_KEY,
+        key: draftKey,
         subject,
         body,
         to: recipients,
@@ -203,7 +220,7 @@ export function ComposeModal({
       });
     }, 500);
     return () => clearTimeout(id);
-  }, [isOpen, subject, body, recipients, ccList, bccList]);
+  }, [isOpen, busy, subject, body, recipients, ccList, bccList, toOnly, draftKey, signature]);
 
   useEffect(() => {
     setConfirmArmed(false);
@@ -331,7 +348,7 @@ export function ComposeModal({
       (message) => setNotice({ tone: "danger", text: `Échec du brouillon : ${message}` }),
     );
     if (!url) return;
-    clearAutoDraft(COMPOSE_DRAFT_KEY);
+    clearAutoDraft(draftKey);
     window.open(url, "_blank", "noopener,noreferrer");
     await new Promise((resolve) => setTimeout(resolve, SUCCESS_BEFORE_CLOSE_MS));
     onClose();
@@ -391,8 +408,8 @@ export function ComposeModal({
             ...(sendAt !== undefined ? { sendAt } : {}),
             onCancel: () => {
               // Texte aussi sur disque : si /mail a été quitté, le prochain composeur le retrouve.
-              saveAutoDraft({ key: COMPOSE_DRAFT_KEY, subject, body, to: allTo, cc, bcc });
-              onSendCancelled?.({ to: allTo, cc, bcc, subject, body, attachments, ...(thread ? { thread } : {}) });
+              saveAutoDraft({ key: draftKey, subject, body, to: allTo, cc, bcc });
+              onSendCancelled?.({ to: allTo, cc, bcc, subject, body, attachments, draftKey, ...(thread ? { thread } : {}) });
             },
           },
         );
@@ -400,7 +417,7 @@ export function ComposeModal({
       (message) => setNotice({ tone: "danger", text: `Échec de l'envoi : ${message}` }),
     );
     if (!result) return;
-    clearAutoDraft(COMPOSE_DRAFT_KEY);
+    clearAutoDraft(draftKey);
     await new Promise((resolve) => setTimeout(resolve, SUCCESS_BEFORE_CLOSE_MS));
     onClose();
   };
@@ -487,8 +504,8 @@ export function ComposeModal({
                         variant="ghost"
                         className="ml-auto h-7 min-h-7 px-2 text-xs"
                         onPress={() => {
-                          clearAutoDraft(COMPOSE_DRAFT_KEY);
-                          setRecipients([]);
+                          clearAutoDraft(draftKey);
+                          setRecipients(parseRecipientInput(initialTo));
                           setSubject("");
                           setBody(withSignature("", signature));
                           setRestored(false);

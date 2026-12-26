@@ -7,6 +7,7 @@ import { calendarAccount } from "@/lib/calendar-sync";
 import { mirrorAvailable, mirrorSearchThreads } from "@/lib/mail-mirror";
 import type { ThreadListItem } from "@/lib/gmail";
 import { TODO_TYPE_ID } from "@/hooks/useTodoSync";
+import { isSettled } from "@/lib/mail-commitments";
 import {
   buildDossier,
   dossierScope,
@@ -153,12 +154,15 @@ export function useDossier(entity: EntityRef | null): { sections: DossierSection
     const startOfToday = new Date(new Date().setHours(0, 0, 0, 0)).getTime();
     const items = [...(collected.data?.items ?? [])];
     const threads = new Set(collected.data?.threadIds ?? []);
+    const isDone = (f: Record<string, unknown>) => f["done"] === true || f["done"] === "true";
+    const doneTodoIds = new Set((todos.data?.items ?? []).filter((t) => isDone(t.fields)).map((t) => t.id));
 
     for (const tc of all) {
       if (tc.accountId !== mailAccount) continue;
       for (const c of tc.items) {
         if (c.status === "dismissed" || !matchesScope(scope, c.whoEmail)) continue;
         threads.add(tc.threadId);
+        if (isSettled(c, doneTodoIds)) continue;
         // Sans échéance : la date du fil, sinon « Sans date » (jamais une fausse date du jour).
         const at = c.due ? dayAt9(c.due) : collected.data?.threadAt[tc.threadId] ?? 0;
         items.push({
@@ -178,14 +182,14 @@ export function useDossier(entity: EntityRef | null): { sections: DossierSection
       const thread = f["mailThreadId"];
       if (typeof thread !== "string" || !threads.has(thread)) continue;
       const due = typeof f["dueDate"] === "string" && f["dueDate"] ? dayAt9(f["dueDate"]) : 0;
-      const done = f["done"] === true || f["done"] === "true";
+      const done = isDone(f);
       items.push({
         key: `todo:${t.id}`,
         kind: "todo",
         at: due || time(t.updatedAt),
         title: typeof f["text"] === "string" ? f["text"] : "Tâche",
         meta: done ? "Tâche faite" : "Tâche à faire",
-        url: "/todos",
+        url: `/todos?edit=${encodeURIComponent(t.id)}`,
         upcoming: !done && due >= startOfToday,
       });
     }

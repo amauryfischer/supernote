@@ -13,6 +13,7 @@ import {
   type Commitment,
   type ThreadCommitments,
 } from "@/lib/mail-commitments";
+import { ReceivedButton } from "./ReceivedButton";
 import { useThreadCommitments } from "./useMailCommitments";
 
 function dueLabel(due: string | null): string {
@@ -57,6 +58,7 @@ function Row({
           {dueLabel(c.due)}
         </span>
       </span>
+      {!mine && <ReceivedButton accountId={tc.accountId} threadId={tc.threadId} commitmentKey={c.key} />}
       {pending ? (
         <>
           <Tooltip content={acceptLabel}>
@@ -122,7 +124,7 @@ export function CommitmentsBanner({
   // Arrivée depuis « relancer » du volet Aujourd'hui : déjà déplié sur l'action.
   const [open, setOpen] = useState(() => params.get("engagements") === "1");
   const visible = (tc?.items ?? []).filter(
-    (c) => c.status === "suggested" || (c.status === "accepted" && c.direction === "eux" && isOverdue(c.due)),
+    (c) => c.status === "suggested" || (c.status === "accepted" && c.direction === "eux" && !c.closedAt && isOverdue(c.due)),
   );
   if (!tc || visible.length === 0) return null;
   const owed = visible.filter((c) => c.direction !== "moi").length;

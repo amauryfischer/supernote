@@ -120,7 +120,7 @@ export const listCommitments: AgentTool = {
       .filter((tc): tc is ThreadCommitments => tc !== null && (!accountId || tc.accountId === accountId))
       .flatMap((tc) =>
         tc.items
-          .filter((c) => c.status !== "dismissed")
+          .filter((c) => c.status !== "dismissed" && !c.closedAt)
           .filter((c) => !direction || c.direction === direction)
           .filter((c) => !person || `${c.who} ${c.whoEmail} ${tc.subject}`.toLowerCase().includes(person))
           .map((c) => ({

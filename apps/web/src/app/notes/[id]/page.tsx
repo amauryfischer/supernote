@@ -34,6 +34,7 @@ import { useConfirm, usePrompt } from "@/hooks/usePrompt";
 import {
   ArrowsInSimple,
   ArrowsOutSimple,
+  CalendarBlank,
   CaretDoubleRight,
   EnvelopeSimple,
   FolderSimple,
@@ -57,7 +58,9 @@ import { useCreateDraft } from "@/components/notes/useCreateDraft";
 import { useGmailConnected } from "@/hooks/useGmailConnected";
 import { Button, useToast } from "@supernote/ui";
 import { NoteViewSwitch, type NoteViewMode } from "@/components/notes/NoteViewSwitch";
-
+import type { Note } from "@/components/notes";
+import { entityHref } from "@/lib/unified-search";
+import Link from "next/link";
 
 function parseViewMode(raw: string | null): NoteViewMode {
   return raw === "canvas" ? "canvas" : "note";
@@ -116,6 +119,23 @@ function writeLastFolder(folder: string | null) {
   } catch {
     /* quota / disabled storage — best-effort */
   }
+}
+
+/**
+ * Une personne, une organisation ou une todo ouverte par `/notes/:id` part vers sa page.
+ * Décidé avant de monter `NoteDetailContent` : l'éditeur autosauverait un titre et un corps sur ces entités.
+ */
+function NoteRouteGate() {
+  const router = useRouter();
+  const { id } = useParams<{ id: string }>();
+  const { note, typeId } = useNote(id);
+  // `note` peut être la précédente (placeholderData) le temps du chargement.
+  const href = typeId && note?.id === id ? entityHref(id, typeId) : null;
+  const target = href && !href.startsWith("/notes/") ? href : null;
+  useEffect(() => {
+    if (target) router.replace(target);
+  }, [target, router]);
+  return target ? <NoteDetailSkeleton /> : <NoteDetailContent />;
 }
 
 function NoteDetailContent() {
@@ -744,9 +764,12 @@ function NoteDetailContent() {
                   onChange={handleSetViewMode}
                   focusMode={focusMode}
                   onToggleFocusMode={handleToggleFocusMode}
-                />
+                >
+                  <NoteOrigins note={note} />
+                </ViewToggle>
               </div>
             )}
+            {isMobile && <NoteOrigins note={note} className="sn-no-print shrink-0 px-4 pt-2" />}
             {/* Keyed on note id + view mode so switching note OR note↔canvas
                 plays a quick fade/slide-in instead of snapping. The key also
                 matches what already forces a remount (new note = new editor
@@ -833,7 +856,7 @@ export default function NoteDetailPage() {
   return (
     <AppShell>
       <Suspense fallback={<NoteDetailSkeleton />}>
-        <NoteDetailContent />
+        <NoteRouteGate />
       </Suspense>
     </AppShell>
   );
@@ -844,6 +867,7 @@ interface ViewToggleProps {
   onChange: (mode: NoteViewMode) => void;
   focusMode: boolean;
   onToggleFocusMode: () => void;
+  children?: React.ReactNode;
 }
 
 /**
@@ -855,13 +879,16 @@ interface ViewToggleProps {
  * columns so the active view fills the available width — essential for
  * the Canvas view, but also handy for distraction-free editing.
  */
-function ViewToggle({ mode, onChange, focusMode, onToggleFocusMode }: ViewToggleProps) {
+function ViewToggle({ mode, onChange, focusMode, onToggleFocusMode, children }: ViewToggleProps) {
   return (
     <div
       className="flex shrink-0 items-center justify-between gap-1 px-10 pt-4"
       style={{ backgroundColor: "var(--surface-0)" }}
     >
-      <NoteViewSwitch mode={mode} onChange={onChange} />
+      <div className="flex min-w-0 items-center gap-2">
+        <NoteViewSwitch mode={mode} onChange={onChange} />
+        {children}
+      </div>
       <Button
         variant="outline"
         size="sm"
@@ -879,6 +906,38 @@ function ViewToggle({ mode, onChange, focusMode, onToggleFocusMode }: ViewToggle
         {focusMode ? <ArrowsInSimple size={13} /> : <ArrowsOutSimple size={13} />}
         <span>{focusMode ? "Quitter focus" : "Focus"}</span>
       </Button>
+    </div>
+  );
+}
+
+/** Pastilles vers l'événement et le mail d'où vient la note. */
+function NoteOrigins({ note, className = "" }: { note: Note; className?: string }) {
+  const field = (key: string): string => {
+    const v = note.fields?.[key];
+    return typeof v === "string" ? v : "";
+  };
+  const eventId = field("gcalEventId");
+  const threadId = field("mailThreadId");
+  if (!eventId && !threadId) return null;
+  const at = Date.parse(field("eventStart"));
+  const origins = [
+    ...(eventId
+      ? [{ href: `/agenda?event=${encodeURIComponent(eventId)}${Number.isNaN(at) ? "" : `&at=${at}`}`, label: "Voir l'événement", Icon: CalendarBlank }]
+      : []),
+    ...(threadId ? [{ href: `/mail?thread=${encodeURIComponent(threadId)}`, label: "Ouvrir le mail", Icon: EnvelopeSimple }] : []),
+  ];
+  return (
+    <div className={`flex flex-wrap items-center gap-1.5 ${className}`}>
+      {origins.map(({ href, label, Icon }) => (
+        <Link
+          key={href}
+          href={href}
+          className="sn-motion-colors inline-flex min-h-8 items-center gap-1.5 rounded-full bg-[var(--surface-2)] px-3 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-3)]"
+        >
+          <Icon size={14} aria-hidden />
+          {label}
+        </Link>
+      ))}
     </div>
   );
 }

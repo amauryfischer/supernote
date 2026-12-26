@@ -30,7 +30,6 @@ import {
   EnvelopeSimple,
   FileText,
   Database,
-  ArrowSquareOut,
   type Icon as PhosphorIcon,
 } from "@phosphor-icons/react";
 import { useNavigate } from "react-router-dom";
@@ -221,13 +220,7 @@ export function UnifiedSearchModal({ isOpen, onClose }: UnifiedSearchModalProps)
     (r: UnifiedResult | undefined) => {
       if (!r) return;
       onClose();
-      if (!r.href) return;
-      if (r.source === "email") {
-        // Email = lien web Gmail (externe), nouvel onglet.
-        window.open(r.href, "_blank", "noopener,noreferrer");
-      } else {
-        navigate(r.href);
-      }
+      if (r.href) navigate(r.href);
     },
     [navigate, onClose],
   );
@@ -338,7 +331,6 @@ export function UnifiedSearchModal({ isOpen, onClose }: UnifiedSearchModalProps)
                       style={{ backgroundColor: "var(--surface-3)", color: "var(--text-muted)" }}
                     >
                       {SOURCE_LABEL[r.source]}
-                      {r.source === "email" && <ArrowSquareOut size={10} />}
                     </span>
                   </ListBoxItem>
                 );
