@@ -39,6 +39,9 @@ import { PUBLIC_DOMAINS, awaitsMyReply, isSelfAddress } from "@/lib/mail-awaitin
 import { ContactAvatar } from "@/components/contacts/ContactAvatar";
 import { SwipeableRow, type SwipeAction } from "./SwipeableRow";
 import { LabelMarker, RowLabelChips, labelChipSoftStyle } from "./LabelMarker";
+import { useSettings } from "@/components/settings/SettingsContext";
+import { RowTickets } from "@/components/projets/RowTickets";
+import { useThreadLinks, type TicketLink } from "@/lib/numerisk/links";
 
 /** Données partagées par toutes les lignes — évite de threader une douzaine de
  *  props à travers `MailRow`. */
@@ -73,6 +76,7 @@ interface SharedRowProps {
   /** threadId → mini-résumé IA. Remplace le snippet Gmail quand il existe. */
   summaries?: ReadonlyMap<string, string>;
   annotations?: ReadonlyMap<string, MailAnnotation>;
+  ticketLinks: ReadonlyMap<string, readonly TicketLink[]>;
   selfEmails: readonly string[];
   selfNoteIds?: ReadonlySet<string>;
   /** Les décomptes vivent hors de React : leur texte brut suffit à invalider les lignes. */
@@ -390,6 +394,7 @@ export function MailOverlayList({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [menuRequest]);
 
+  const ticketLinks = useThreadLinks(useSettings().settings.gmail.connectedEmail);
   const shared: SharedRowProps = {
     activeKey,
     onPick: useRelay(onPick)!,
@@ -414,6 +419,7 @@ export function MailOverlayList({
     hideLabelId,
     summaries,
     annotations,
+    ticketLinks,
     selfEmails,
     selfNoteIds,
     tallyStamp: subjectTallyStamp(),
@@ -651,6 +657,7 @@ function MailRowView({ row, idx, shared }: { row: OverlayRow; idx: number; share
     hideLabelId,
     summaries,
     annotations,
+    ticketLinks,
     selfEmails,
     selfNoteIds,
     coolStages,
@@ -774,6 +781,7 @@ function MailRowView({ row, idx, shared }: { row: OverlayRow; idx: number; share
           ? { boxShadow: `inset ${heat > 2 ? 3 : 2}px 0 0 0 color-mix(in oklab, ${EMBER} ${HEAT_EDGE[heat]}, transparent)` }
           : undefined;
   const hoverActions = Boolean(singleItem && (onToggleStar || onTaskRow || onSnoozeRow || onTriageRow));
+  const tickets = (row.kind === "single" ? [row.item] : row.items).flatMap((it) => ticketLinks.get(it.id) ?? []);
   const chips = singleItem ? (
     <RowLabelChips
       labelIds={singleItem.labelIds.filter((id) => id !== hideLabelId && id !== ashedLabelId && !EMAIL_LIKE.test(labelNames?.get(id) ?? ""))}
@@ -854,18 +862,21 @@ function MailRowView({ row, idx, shared }: { row: OverlayRow; idx: number; share
           className={`col-start-2 col-end-4 row-start-2 flex h-5 min-w-0 ${note ? "flex-nowrap" : "flex-wrap"} content-start items-center gap-x-1.5 overflow-hidden text-[13px] leading-5 @xl:col-start-3 @xl:col-end-4 @xl:row-start-1 ${isSubject ? "@xl:hidden" : ""}`}
         >
           {row.kind === "group" ? (
-            <span className="min-w-0 flex-1 truncate" style={{ color: "var(--text-secondary)" }}>
-              {row.items.slice(0, GROUP_SUBJECT_MAX).map((it, i) => (
-                <span key={it.id}>
-                  {i > 0 && <span style={{ color: "var(--text-muted)" }}>{" · "}</span>}
-                  <span
-                    style={it.labelIds.includes("UNREAD") ? { fontWeight: 600, color: "var(--text-primary)" } : undefined}
-                  >
-                    {displaySubject(it.subject, it.snippet, annotations?.get(it.id)) || "(sans objet)"}
+            <>
+              <span className="min-w-0 flex-1 truncate" style={{ color: "var(--text-secondary)" }}>
+                {row.items.slice(0, GROUP_SUBJECT_MAX).map((it, i) => (
+                  <span key={it.id}>
+                    {i > 0 && <span style={{ color: "var(--text-muted)" }}>{" · "}</span>}
+                    <span
+                      style={it.labelIds.includes("UNREAD") ? { fontWeight: 600, color: "var(--text-primary)" } : undefined}
+                    >
+                      {displaySubject(it.subject, it.snippet, annotations?.get(it.id)) || "(sans objet)"}
+                    </span>
                   </span>
-                </span>
-              ))}
-            </span>
+                ))}
+              </span>
+              <RowTickets links={tickets} />
+            </>
           ) : (
             <>
               <span className="flex min-w-0 max-w-full items-center gap-1.5">
@@ -876,6 +887,7 @@ function MailRowView({ row, idx, shared }: { row: OverlayRow; idx: number; share
                 >
                   {subject || "(sans objet)"}
                 </span>
+                <RowTickets links={tickets} />
                 {chips}
               </span>
               {preview && (

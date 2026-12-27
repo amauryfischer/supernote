@@ -84,6 +84,7 @@ import { ownsKeyboard, useMailKeyboard } from "@/components/mail/useMailKeyboard
 import { ActiveTunnel, CampfireTunnel } from "@/components/tunnel/Tunnel";
 import type { TunnelEntry } from "@/components/tunnel/useTunnelQueue";
 import { useMailList, DEFAULT_MAIL_QUERY } from "@/components/mail/useMailList";
+import { openTicketPanel } from "@/lib/numerisk/panel";
 import { useMailAnnotations } from "@/components/mail/useMailAnnotations";
 import { useMailMirror } from "@/components/mail/useMailMirror";
 import { useMailDrafts } from "@/components/mail/useMailDrafts";
@@ -2361,6 +2362,10 @@ export default function MailPage() {
       const id = targetThreadId();
       if (id) triageThread(id, action);
     };
+    const openTicket = (mode: "link" | "done") => {
+      const threadId = targetThreadId();
+      if (threadId && accountId) openTicketPanel({ thread: { accountId, threadId, subject: targetSubject() }, mode });
+    };
     return {
       next: () => moveCursor(1),
       prev: () => moveCursor(-1),
@@ -2433,6 +2438,8 @@ export default function MailPage() {
         const id = targetThreadId();
         if (id && !inDrafts) void runBulkAction("todo", [id]);
       },
+      ticket: () => openTicket("link"),
+      ticketDone: () => openTicket("done"),
       mute: () => {
         const id = targetThreadId();
         if (!id || !triageAllowed("archive", labelsOf(id) ?? [INBOX_LABEL])) return;
