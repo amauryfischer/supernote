@@ -20,7 +20,6 @@ import { HeldKeys } from "./HeldKeys";
 import { KeyboardHelpModal } from "./KeyboardHelpModal";
 import { LetterHints } from "./LetterHints";
 
-// Hors du premier chargement, puis préchargées au repos : la page s'ouvre d'abord.
 const CommandPalette = dynamic(
   () => import("./CommandPalette").then((m) => ({ default: m.CommandPalette })),
   { ssr: false, loading: HeldKeys },
@@ -29,7 +28,6 @@ const TemplatePickerModal = dynamic(
   () => import("@/components/templates/TemplatePickerModal").then((m) => ({ default: m.TemplatePickerModal })),
   { ssr: false, loading: HeldKeys },
 );
-const PRELOAD_AFTER_MS = 5_000;
 
 /**
  * CommandSurface registers all seed commands, wires up global keyboard
@@ -146,13 +144,6 @@ export function CommandSurface() {
   // un ref pour que le handler Échap voie la vraie valeur.
   const paletteOpenRef = useRef(paletteOpen);
   paletteOpenRef.current = paletteOpen;
-
-  useEffect(() => {
-    // Un échec ici ne coûte rien : l'ouverture recharge le morceau.
-    const preload = () => void Promise.all([CommandPalette.preload(), TemplatePickerModal.preload()]).catch(() => undefined);
-    const timer = window.setTimeout(() => ("requestIdleCallback" in window ? requestIdleCallback(preload) : preload()), PRELOAD_AFTER_MS);
-    return () => window.clearTimeout(timer);
-  }, []);
 
   // Listen for the TopBar button's custom event ("Recherche rapide" click)
   useEffect(() => {

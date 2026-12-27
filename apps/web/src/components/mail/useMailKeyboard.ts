@@ -30,6 +30,9 @@ import {
 /** Fenêtre de saisie du 2ᵉ caractère d'un accord (`g` puis `i`). */
 const CHORD_TIMEOUT_MS = 1500;
 
+/** Au-delà, la page visée ne vient pas : le mail, encore à l'écran, retrouve ses raccourcis. */
+const LEAVING_MS = 2000;
+
 export interface UseMailKeyboardOptions {
   /** Écoute active (désactivée sur mobile, ou modale ouverte). */
   enabled: boolean;
@@ -87,9 +90,17 @@ export function useMailKeyboard({
       setPending(null);
     };
 
+    let leavingAt = 0;
+    const trackLeaving = () => {
+      const away = (router.state.navigation.location ?? router.state.location).pathname !== pathnameRef.current;
+      leavingAt = away ? leavingAt || performance.now() : 0;
+    };
+    trackLeaving();
+    const untrack = router.subscribe(trackLeaving);
+
     const onKey = (e: KeyboardEvent) => {
       // Départ vers une autre page, dont le code se charge : la frappe ne vise plus le mail, encore à l'écran.
-      if ((router.state.navigation.location ?? router.state.location).pathname !== pathnameRef.current) return;
+      if (leavingAt && performance.now() - leavingAt < LEAVING_MS) return;
       // AltGr (AZERTY : `#` = AltGr+3) remonte ctrl+alt sous Windows : ce n'est pas un modificateur.
       if (e.metaKey || ((e.ctrlKey || e.altKey) && !e.getModifierState("AltGraph"))) return;
       if (ownsKeyboard(e.target)) return;
@@ -128,6 +139,7 @@ export function useMailKeyboard({
     document.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("keydown", onKey);
+      untrack();
       if (chordTimerRef.current) clearTimeout(chordTimerRef.current);
     };
   }, [enabled]);
