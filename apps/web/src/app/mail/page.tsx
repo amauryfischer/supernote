@@ -2663,6 +2663,7 @@ export default function MailPage() {
         failure={bulkFailure}
         busy={bulkBusy}
         mobile={isMobile}
+        narrow={dossier}
         can={(action) => itemsOf([...selectedThreadIds]).every((it) => triageAllowed(action, it.labelIds))}
         labelRef={bulkLabelRef}
         onClear={clearSelection}
@@ -3117,7 +3118,7 @@ export default function MailPage() {
     },
     onToggleStar: toggleRowStar,
     labelColors,
-    selectedIndex: isMobile || activeGroup ? undefined : selectedRowIndex,
+    selectedIndex: isMobile || activeGroup ? undefined : flat && threadPosition ? threadPosition.index - 1 : selectedRowIndex,
     selectedThreadIds: isMobile && !selecting ? undefined : selectedThreadIds,
     onToggleRowSelection: toggleRowSelected,
     onRestoreRow: (row: OverlayRow) => row.kind === "single" && restoreThread(row.item),

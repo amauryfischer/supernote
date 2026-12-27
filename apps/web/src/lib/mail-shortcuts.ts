@@ -411,8 +411,9 @@ export const MAIL_SHORTCUTS: MailBinding[] = [
   },
   {
     id: "foldDossier",
-    keys: [[";"]],
-    display: ";",
+    // « ; » ouvre déjà les lettres d'accès dans toute l'app.
+    keys: [[":"]],
+    display: ":",
     label: "Replier le dossier",
     group: "Vue",
     contexts: ALL,

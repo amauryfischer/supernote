@@ -95,7 +95,7 @@ export function DossierColumn({ thread, accountId, note, contact, agendas, event
           const text = typeof t.fields["text"] === "string" ? t.fields["text"] : "Tâche";
           return (
             <div key={t.id} className="flex min-h-9 items-center gap-2 max-md:min-h-11">
-              <Checkbox className="[&_.checkbox\_\_control]:border [&_.checkbox\_\_control]:border-[var(--border-strong)]" isSelected={done} onChange={() => void toggle(t.id, !done)} aria-label={done ? `Rouvrir la tâche ${text}` : `Tâche faite : ${text}`} />
+              <Checkbox className="sn-checkbox-outline" isSelected={done} onChange={() => void toggle(t.id, !done)} aria-label={done ? `Rouvrir la tâche ${text}` : `Tâche faite : ${text}`} />
               <Button
                 variant="ghost"
                 size="sm"

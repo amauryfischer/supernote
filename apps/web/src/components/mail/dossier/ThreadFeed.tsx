@@ -2,7 +2,7 @@
 
 import { useState, type CSSProperties } from "react";
 import { Button } from "@supernote/ui";
-import { CaretDown, Paperclip } from "@phosphor-icons/react";
+import { Paperclip } from "@phosphor-icons/react";
 import { classifyBubble, type EmailMessage } from "@/lib/gmail";
 import { spanLabel } from "@/lib/mail-age";
 import { senderHue } from "@/lib/mail-avatar";
@@ -49,11 +49,10 @@ export function ThreadFeed({ feed }: { feed: ThreadFeedProps }) {
               <Button
                 variant="ghost"
                 onPress={() => setOlder(true)}
-                className="mt-0.5 h-8 min-h-8 w-full justify-start gap-2.5 rounded-md px-3 text-[12.5px] font-normal max-md:h-11 max-md:min-h-11"
-                style={{ color: "var(--text-secondary)" }}
+                className="my-[3px] h-8 min-h-8 w-full gap-1.5 rounded-none border-y text-[13px] font-normal max-md:h-11 max-md:min-h-11"
+                style={{ color: "var(--text-secondary)", borderColor: "var(--border-subtle)" }}
               >
-                <CaretDown size={13} aria-hidden style={{ width: 13, height: 13 }} />
-                {middle.length} messages plus anciens
+                <b className="font-semibold">{middle.length}</b> messages plus anciens
               </Button>
             ) : null
           }

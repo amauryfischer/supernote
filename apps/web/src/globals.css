@@ -1288,6 +1288,11 @@ html, body {
   --text-secondary: var(--text-muted);
 }
 
+/* Case vide : sans trait, elle disparaît sur un fond blanc. */
+.sn-checkbox-outline .checkbox__control {
+  border: 1px solid var(--border-strong);
+}
+
 /* ── Conversation /mail ──────────────────────────────────────────────────────
  * Une voix par personne (`--voice-h`, sa teinte d'avatar) : le trait et le nom,
  * plus un fond derrière le message ouvert. La mienne reste neutre. */

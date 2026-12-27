@@ -170,7 +170,7 @@ const Row = memo(function Row({ row, idx, active, cursored, checked, shared }: {
           <Checkbox
             isSelected={checked}
             onChange={() => shared.onToggleSelection!(row)}
-            className={`absolute inset-y-0 right-0 flex w-7 items-center justify-center transition-opacity focus-within:opacity-100 group-hover/av:opacity-100 max-md:w-[34px] ${showBox ? "opacity-100" : "opacity-0"}`}
+            className={`sn-checkbox-outline absolute inset-y-0 right-0 flex w-7 items-center justify-center transition-opacity focus-within:opacity-100 group-hover/av:opacity-100 max-md:w-[34px] ${showBox ? "opacity-100" : "opacity-0"}`}
             aria-label={checked ? "Désélectionner cette ligne" : "Sélectionner cette ligne"}
           />
         )}
@@ -214,7 +214,7 @@ const Row = memo(function Row({ row, idx, active, cursored, checked, shared }: {
                 <span
                   key={l.id}
                   title={l.name}
-                  className="min-w-14 max-w-[9rem] shrink-[4] truncate rounded-[4px] px-[5px] text-[11px] font-medium leading-[17px]"
+                  className="min-w-0 max-w-[9rem] shrink truncate rounded-[4px] px-[5px] text-[11px] font-medium leading-[17px]"
                   style={labelTagStyle(l.name, labelColors?.get(l.id))}
                 >
                   {labelText(l.name)}

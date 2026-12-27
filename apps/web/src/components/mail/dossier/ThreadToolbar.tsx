@@ -55,7 +55,7 @@ export function ThreadToolbar({ handlers, can, position, columns, isMobile, more
         )}
       {can("snooze") && tool("snoozeMenu", "Reporter", <Clock size={isMobile ? 20 : 16} />)}
       {!isMobile && tool("markUnread", "Marquer non lu", <EnvelopeSimple size={16} />)}
-      {!isMobile && can("delete") && tool("delete", "Supprimer", <Trash size={16} />)}
+      {can("delete") && tool("delete", "Supprimer", <Trash size={isMobile ? 20 : 16} />)}
       <span ref={moreRef} className="flex items-center" />
       <span className="flex-1" />
       {position && !isMobile && (
