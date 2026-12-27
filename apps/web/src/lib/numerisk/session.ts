@@ -11,7 +11,7 @@ const LOGIN_KEY = "supernote.numerisk.login";
 const CONFIG_KEY = "supernote.numerisk.config";
 export const CACHE_PREFIX = "supernote.numerisk.cache.";
 export const CALLBACK_PATH = "/numerisk/callback";
-const CHANGED = "supernote:numerisk-session";
+export const CHANGED = "supernote:numerisk-session";
 const LOCK = "supernote-numerisk-session";
 const LOGIN_TTL_MS = 10 * 60_000;
 const DAY_MS = 86_400_000;
@@ -29,6 +29,7 @@ export type ErrorKind =
   | "missing"
   | "refused"
   | "invalid"
+  | "full"
   | "disabled";
 
 const DEFAULT_MESSAGE: Record<ErrorKind, string> = {
@@ -42,6 +43,7 @@ const DEFAULT_MESSAGE: Record<ErrorKind, string> = {
   missing: "Introuvable dans Numérisk.",
   refused: "Numérisk a refusé.",
   invalid: "Demande refusée.",
+  full: "Le stockage de ce navigateur est plein : rien n'a été envoyé à Numérisk. Fais de la place, puis réessaie.",
   disabled: "Le lien avec Numérisk n'est pas activé sur ce serveur.",
 };
 
@@ -85,6 +87,21 @@ function readJson(key: string): Record<string, unknown> | null {
   }
 }
 
+/** Écrit sur l'appareil, quitte à y perdre les listes gardées pour l'affichage : elles se relisent. */
+export function store(key: string, value: unknown) {
+  const text = JSON.stringify(value);
+  try {
+    localStorage.setItem(key, text);
+  } catch {
+    for (const k of Object.keys(localStorage)) if (k.startsWith(CACHE_PREFIX)) localStorage.removeItem(k);
+    try {
+      localStorage.setItem(key, text);
+    } catch {
+      throw new NumeriskError("full");
+    }
+  }
+}
+
 function toSession(raw: Record<string, unknown> | null): Session | null {
   if (!raw || typeof raw["accessToken"] !== "string" || typeof raw["refreshToken"] !== "string") return null;
   return {
@@ -98,7 +115,7 @@ function toSession(raw: Record<string, unknown> | null): Session | null {
 const readSession = () => toSession(readJson(SESSION_KEY));
 
 function writeSession(value: Session | { expired: true } | null) {
-  if (value) localStorage.setItem(SESSION_KEY, JSON.stringify(value));
+  if (value) store(SESSION_KEY, value);
   else localStorage.removeItem(SESSION_KEY);
   window.dispatchEvent(new Event(CHANGED));
 }
@@ -129,7 +146,7 @@ function loadConfig(): Promise<void> {
   return configPromise;
 }
 
-function subscribe(cb: () => void) {
+export function subscribe(cb: () => void) {
   window.addEventListener(CHANGED, cb);
   window.addEventListener("storage", cb);
   return () => {
@@ -227,7 +244,7 @@ export async function connect(back = window.location.pathname + window.location.
   const verifier = randomToken();
   const state = randomToken();
   const challenge = base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
-  localStorage.setItem(LOGIN_KEY, JSON.stringify({ state, verifier, back, at: Date.now() }));
+  store(LOGIN_KEY, { state, verifier, back, at: Date.now() });
   const url = new URL(config.authorizeUrl);
   url.search = new URLSearchParams({
     client_id: config.clientId,
@@ -261,9 +278,9 @@ export async function finishConnect(search: string): Promise<string> {
 export async function disconnect(): Promise<boolean> {
   return navigator.locks.request(LOCK, async () => {
     const session = readSession();
-    const told = session ? await relay("revoke", { token: session.refreshToken }).then(() => true, () => false) : true;
     for (const key of Object.keys(localStorage)) if (key.startsWith("supernote.numerisk.") && key !== CONFIG_KEY) localStorage.removeItem(key);
     writeSession(null);
-    return told;
+    // Prévenir ensuite : Numérisk peut mettre des secondes à répondre, l'écran n'a pas à l'attendre.
+    return session ? relay("revoke", { token: session.refreshToken }).then(() => true, () => false) : true;
   });
 }
