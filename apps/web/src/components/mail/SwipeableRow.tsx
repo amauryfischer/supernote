@@ -43,11 +43,13 @@ export function useSwipeGesture({
   onSwipe,
   onLongPress,
   disabled = false,
+  allowArchive = true,
   allowDelete = true,
 }: {
   onSwipe: (action: SwipeAction) => void;
   onLongPress?: () => void;
   disabled?: boolean;
+  allowArchive?: boolean;
   allowDelete?: boolean;
 }) {
   // Élément en state (ref callback) : la cible peut monter après le premier rendu.
@@ -104,7 +106,7 @@ export function useSwipeGesture({
       if (!decided) {
         if (Math.abs(deltaX) < ENGAGE_PX && Math.abs(deltaY) < ENGAGE_PX) return;
         decided = true;
-        engaged = Math.abs(deltaX) > Math.abs(deltaY) && (allowDelete || deltaX > 0);
+        engaged = Math.abs(deltaX) > Math.abs(deltaY) && (deltaX > 0 ? allowArchive : allowDelete);
         if (!engaged) cancelLongPress();
       }
       if (!engaged) return;
@@ -115,7 +117,7 @@ export function useSwipeGesture({
         Math.abs(deltaX) <= TRIGGER_PX
           ? deltaX
           : Math.sign(deltaX) * (TRIGGER_PX + (Math.abs(deltaX) - TRIGGER_PX) * 0.35);
-      const capped = allowDelete ? resisted : Math.max(0, resisted);
+      const capped = Math.min(allowArchive ? Infinity : 0, Math.max(allowDelete ? -Infinity : 0, resisted));
       if ((Math.abs(capped) >= TRIGGER_PX) !== (Math.abs(dxRef.current) >= TRIGGER_PX)) haptic();
       setDx(capped);
     };
@@ -152,7 +154,7 @@ export function useSwipeGesture({
       el.removeEventListener("touchend", onEnd);
       el.removeEventListener("touchcancel", onEnd);
     };
-  }, [el, disabled, allowDelete, hasLongPress]);
+  }, [el, disabled, allowArchive, allowDelete, hasLongPress]);
 
   // Pas de transform au repos : il changerait le bloc conteneur des `fixed` descendants.
   const style: CSSProperties | undefined =
@@ -202,6 +204,7 @@ export function SwipeableRow({
   onLongPress,
   /** Désactive le geste (ligne non triable : groupe, mode sélection…). */
   disabled = false,
+  allowArchive = true,
   allowDelete = true,
   className = "relative overflow-hidden rounded-lg",
   innerClassName,
@@ -210,12 +213,13 @@ export function SwipeableRow({
   onSwipe: (action: SwipeAction) => void;
   onLongPress?: () => void;
   disabled?: boolean;
+  allowArchive?: boolean;
   allowDelete?: boolean;
   className?: string;
   innerClassName?: string;
 }) {
   // L'état du geste vit ici : un glissement ne re-rend que ce wrapper, pas le parent.
-  const swipe = useSwipeGesture({ onSwipe, onLongPress, disabled, allowDelete });
+  const swipe = useSwipeGesture({ onSwipe, onLongPress, disabled, allowArchive, allowDelete });
 
   return (
     <div ref={swipe.ref} className={className}>

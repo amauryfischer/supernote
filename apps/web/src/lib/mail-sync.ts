@@ -28,6 +28,7 @@ import {
   getThread,
   getThreadsFull,
   modifyThreadLabels,
+  modifyThreadsLabels,
   trashThread,
   untrashThread,
   isTransientGmailError,
@@ -391,25 +392,73 @@ export async function prefetchThreadBodies(
 
 // Per-account in-flight guard so concurrent pushes (e.g. a bulk action firing
 // one per thread) coalesce instead of double-pushing the same outbox ops.
-const outboxInFlight = new Map<string, Promise<void>>();
+const outboxInFlight = new Map<string, Promise<ReadonlySet<string>>>();
+// La passe en cours a lu la file au départ : un envoi demandé entre-temps exige une passe de plus.
+const outboxAgain = new Set<string>();
 
 // Backoff par op après un refus de Gmail (4xx) : 5 s, 10 s, 20 s… plafonné à 10 min.
 const opRetryAt = new Map<string, number>();
 const opBackoffMs = (attempts: number) => Math.min(10 * 60_000, 5_000 * 2 ** attempts);
 
-/** Push pending optimistic mutations to Gmail, then ack/fail each outbox op. */
-export function flushOutbox(clientId: string, accountId: string): Promise<void> {
-  if (!clientId || !accountId) return Promise.resolve();
+/**
+ * Push pending optimistic mutations to Gmail, then ack/fail each outbox op.
+ * Rend les opIds que Gmail a refusés (hors panne passagère, réessayée seule).
+ */
+export function flushOutbox(clientId: string, accountId: string): Promise<ReadonlySet<string>> {
+  if (!clientId || !accountId) return Promise.resolve(new Set());
   const running = outboxInFlight.get(accountId);
-  if (running) return running;
-  const task = flushOutboxInner(clientId, accountId).finally(() => {
+  if (running) {
+    outboxAgain.add(accountId);
+    return running;
+  }
+  const passes = async () => {
+    const refused = new Set<string>();
+    do {
+      outboxAgain.delete(accountId);
+      await flushOutboxInner(clientId, accountId, refused);
+    } while (outboxAgain.has(accountId));
+    return refused;
+  };
+  const task = passes().finally(() => {
+    outboxAgain.delete(accountId);
     outboxInFlight.delete(accountId);
   });
   outboxInFlight.set(accountId, task);
   return task;
 }
 
-async function flushOutboxInner(clientId: string, accountId: string): Promise<void> {
+type OutboxOp = Awaited<ReturnType<typeof trpcVanillaClient.mail.listOutbox.query>>["items"][number];
+
+const isLabelOp = (op: OutboxOp) => op.kind !== "trash" && op.kind !== "untrash";
+
+async function pushOp(clientId: string, op: OutboxOp): Promise<void> {
+  if (op.kind === "trash") await trashThread(clientId, op.threadId);
+  else if (op.kind === "untrash") await untrashThread(clientId, op.threadId);
+  // trash/untrash only move to/from Trash; any label deltas (e.g. re-adding
+  // INBOX when undoing a delete) must be applied separately, else the
+  // incremental pull sees the thread out of inbox and drops it again.
+  if (isLabelOp(op) || op.addLabelIds.length > 0 || op.removeLabelIds.length > 0) {
+    await modifyThreadLabels(clientId, op.threadId, {
+      addLabelIds: op.addLabelIds,
+      removeLabelIds: op.removeLabelIds,
+    });
+  }
+}
+
+/** Envoie un groupe d'ops et rend l'erreur de chaque opId qui n'est pas passé. */
+async function pushOps(clientId: string, ops: OutboxOp[]): Promise<Map<string, unknown>> {
+  try {
+    if (ops.length > 1) return await modifyThreadsLabels(clientId, ops.map((op) => ({ ...op, id: op.opId })));
+    await pushOp(clientId, ops[0]!);
+    return new Map();
+  } catch (err) {
+    return new Map(ops.map((op) => [op.opId, err]));
+  }
+}
+
+const OUTBOX_BATCH = 10;
+
+async function flushOutboxInner(clientId: string, accountId: string, refused: Set<string>): Promise<void> {
   const { items } = await trpcVanillaClient.mail.listOutbox.query({ accountId });
   if (items.length === 0) return;
   // Refresh the badge after the queue is drained / some ops fail.
@@ -418,45 +467,38 @@ async function flushOutboxInner(clientId: string, accountId: string): Promise<vo
   // Un fil dont une op attend garde ses ops suivantes en file : l'ordre compte
   // (archiver puis annuler ne doit pas s'inverser).
   const heldThreads = new Set<string>();
-  for (const op of items) {
-    if (heldThreads.has(op.threadId) || (opRetryAt.get(op.opId) ?? 0) > Date.now()) {
-      heldThreads.add(op.threadId);
-      continue;
-    }
-    try {
-      if (op.kind === "trash") {
-        await trashThread(clientId, op.threadId);
-        // trash/untrash only move to/from Trash; any label deltas (e.g. re-adding
-        // INBOX when undoing a delete) must be applied separately, else the
-        // incremental pull sees the thread out of inbox and drops it again.
-        if (op.addLabelIds.length > 0 || op.removeLabelIds.length > 0) {
-          await modifyThreadLabels(clientId, op.threadId, {
-            addLabelIds: op.addLabelIds,
-            removeLabelIds: op.removeLabelIds,
-          });
-        }
-      } else if (op.kind === "untrash") {
-        await untrashThread(clientId, op.threadId);
-        if (op.addLabelIds.length > 0 || op.removeLabelIds.length > 0) {
-          await modifyThreadLabels(clientId, op.threadId, {
-            addLabelIds: op.addLabelIds,
-            removeLabelIds: op.removeLabelIds,
-          });
-        }
-      } else {
-        await modifyThreadLabels(clientId, op.threadId, {
-          addLabelIds: op.addLabelIds,
-          removeLabelIds: op.removeLabelIds,
-        });
+  let next = 0;
+  let blocked = false;
+  while (next < items.length && !blocked) {
+    const batch: OutboxOp[] = [];
+    for (; next < items.length && batch.length < OUTBOX_BATCH; next++) {
+      const op = items[next]!;
+      if (heldThreads.has(op.threadId) || (opRetryAt.get(op.opId) ?? 0) > Date.now()) {
+        heldThreads.add(op.threadId);
+        continue;
       }
-      acked.push(op.opId);
-      opRetryAt.delete(op.opId);
-    } catch (err) {
+      const joins = isLabelOp(op) && batch.every((b) => isLabelOp(b) && b.threadId !== op.threadId);
+      if (batch.length > 0 && !joins) break;
+      batch.push(op);
+    }
+    if (batch.length === 0) break;
+    const errors = await pushOps(clientId, batch);
+    for (const op of batch) {
+      if (!errors.has(op.opId)) {
+        acked.push(op.opId);
+        opRetryAt.delete(op.opId);
+        continue;
+      }
+      const err = errors.get(op.opId);
       // Réseau, jeton ou quota : l'op n'y est pour rien, elle ne consomme pas de
       // tentative, et les suivantes échoueraient pareil. Relance au prochain
       // déclencheur (online, retour d'onglet, reconnexion, sync).
-      if (isTransientGmailError(err)) break;
+      if (isTransientGmailError(err)) {
+        blocked = true;
+        continue;
+      }
       changed = true;
+      refused.add(op.opId);
       heldThreads.add(op.threadId);
       opRetryAt.set(op.opId, Date.now() + opBackoffMs(op.attempts));
       await trpcVanillaClient.mail.resolveOutbox

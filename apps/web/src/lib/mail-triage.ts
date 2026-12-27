@@ -28,13 +28,14 @@
 import { modifyThreadLabels, trashThread, untrashThread } from "./gmail";
 
 /** Actions de triage exposées par la barre d'actions du thread. */
-export type TriageAction = "archive" | "snooze" | "delete";
+export type TriageAction = "archive" | "snooze" | "spam" | "delete";
 
 /** Sous-ensemble géré par mutation de labels (la corbeille a son propre endpoint). */
-type LabelTriageAction = "archive" | "snooze";
+type LabelTriageAction = Exclude<TriageAction, "delete">;
 
 /** Label système Gmail retiré pour « sortir de la boîte de réception ». */
 export const INBOX_LABEL = "INBOX";
+const SPAM_LABEL = "SPAM";
 
 /** Opérations de labels Gmail (forme attendue par `modifyThreadLabels`). */
 export interface LabelOps {
@@ -53,6 +54,8 @@ export function actionToLabelOps(action: LabelTriageAction): LabelOps {
     case "archive":
     case "snooze":
       return { addLabelIds: [], removeLabelIds: [INBOX_LABEL] };
+    case "spam":
+      return { addLabelIds: [SPAM_LABEL], removeLabelIds: [INBOX_LABEL] };
     default: {
       // Exhaustivité : si un nouveau membre d'union est ajouté sans branche,
       // TS lèvera une erreur ici (jamais atteint au runtime).
@@ -358,50 +361,33 @@ export async function applyTriage(
 // ─── Annulation (undo) d'un triage ────────────────────────────────────────────
 
 /**
- * Mappe une action de triage de labels (archive/snooze) sur les opérations
- * de labels qui la DÉFONT : toutes ré-ajoutent `INBOX` (le thread revient en
- * boîte de réception) et ne retirent rien. PUR — symétrique d'`actionToLabelOps`.
- * Le store snooze (échéance locale) est purgé séparément par `undoTriage`.
+ * Ce geste a-t-il un sens sur un fil portant ces labels ? Dans les brouillons,
+ * aucun : la ligne montre un brouillon, le geste emporterait toute la conversation. PUR.
  */
-export function undoLabelOps(action: LabelTriageAction): LabelOps {
-  switch (action) {
-    case "archive":
-    case "snooze":
-      return { addLabelIds: [INBOX_LABEL], removeLabelIds: [] };
-    default: {
-      const never: never = action;
-      throw new Error(`Action de triage inconnue : ${String(never)}`);
-    }
-  }
+export function canTriage(action: TriageAction | "todo", labelIds: readonly string[], inDrafts: boolean): boolean {
+  if (inDrafts) return false;
+  if (action === "archive" || action === "snooze") return labelIds.includes(INBOX_LABEL);
+  if (action === "delete") return !labelIds.includes("TRASH");
+  return action === "todo" || !(labelIds.includes(SPAM_LABEL) || labelIds.includes("TRASH"));
 }
 
 /**
- * Annule un triage côté Gmail (mécanisme « Annuler » du toast) :
- *  - `delete`            : `untrashThread` (sort de la corbeille) PUIS ré-ajoute
- *                          `INBOX` (untrash seul ne remet pas en boîte de
- *                          réception).
- *  - `done` / `archive`  : ré-ajoute `INBOX`.
- *  - `snooze`            : ré-ajoute `INBOX` ET purge l'échéance locale
- *                          (`removeSnooze`) — sinon le réveil auto re-bougerait
- *                          le thread.
- *
- * Effet de bord réseau isolé (comme `applyTriage`). Lève en cas d'échec réseau →
- * l'appelant affiche un toast d'erreur. L'appelant doit ensuite re-charger la
- * liste pour ré-afficher le fil restauré.
+ * Opérations qui défont un changement de labels. `before` = labels du fil avant
+ * le geste : on ne remet que ce qui y était (un mail envoyé n'entre pas dans la
+ * boîte de réception parce qu'on annule). PUR.
  */
-export async function undoTriage(
-  clientId: string,
-  threadId: string,
-  action: TriageAction,
-): Promise<void> {
-  if (action === "delete") {
-    await untrashThread(clientId, threadId);
-    await modifyThreadLabels(clientId, threadId, { addLabelIds: [INBOX_LABEL], removeLabelIds: [] });
-    return;
-  }
-  if (action === "snooze") {
-    removeSnooze(threadId);
-  }
-  const ops = undoLabelOps(action);
-  await modifyThreadLabels(clientId, threadId, ops);
+export function undoLabelOps(change: { addLabelIds?: string[]; removeLabelIds?: string[] }, before?: readonly string[]): LabelOps {
+  return {
+    addLabelIds: (change.removeLabelIds ?? []).filter((id) => !before || before.includes(id)),
+    removeLabelIds: (change.addLabelIds ?? []).filter((id) => !before?.includes(id)),
+  };
+}
+
+/**
+ * Annule un triage directement côté Gmail (sans worker) : sortie de la corbeille
+ * si besoin, puis `ops` (cf. `undoLabelOps`). Lève en cas d'échec réseau.
+ */
+export async function undoTriage(clientId: string, threadId: string, action: TriageAction, ops: LabelOps): Promise<void> {
+  if (action === "delete") await untrashThread(clientId, threadId);
+  if (ops.addLabelIds.length > 0 || ops.removeLabelIds.length > 0) await modifyThreadLabels(clientId, threadId, ops);
 }

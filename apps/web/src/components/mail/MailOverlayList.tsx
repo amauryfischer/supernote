@@ -4,7 +4,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Button, Tooltip } from "@supernote/ui";
 import { Checkbox } from "@supernote/ui";
-import { Star, DotsSixVertical, Sparkle, CaretDown, Checks, Clock, ListChecks, Trash, UsersThree, ArrowBendUpLeft, NotePencil, Snowflake } from "@phosphor-icons/react";
+import { Star, DotsSixVertical, Sparkle, CaretDown, Checks, Clock, ListChecks, Trash, UsersThree, ArrowBendUpLeft, NotePencil, Snowflake, CheckSquare, MinusSquare, Square } from "@phosphor-icons/react";
 import { displaySubject, type MailAnnotation } from "@/lib/mail-annotations";
 import { isUnsureTally, subjectTally, subjectTallyStamp } from "@/lib/mail-tour";
 import {
@@ -67,6 +67,7 @@ interface SharedRowProps {
   /** Relance les silencieux d'une demande à plusieurs, sans passer par la lecture du fil. */
   onRemindRow?: (row: OverlayRow) => void;
   onTriageRow?: (row: OverlayRow, action: TriageAction, until?: number) => void;
+  canTriage?: (action: TriageAction | "todo", labelIds: readonly string[]) => boolean;
   indexAttr: RowIndexAttr;
   hideLabelId?: string;
   /** threadId → mini-résumé IA. Remplace le snippet Gmail quand il existe. */
@@ -183,6 +184,7 @@ export function MailOverlayList({
   onToggleRowSelection,
   onConvertRowToTodo,
   onTriageRow,
+  canTriage,
   onSnoozeRow,
   onTaskRow,
   onRemindRow,
@@ -199,6 +201,8 @@ export function MailOverlayList({
   sections,
   onToggleSection,
   onMarkSectionRead,
+  onSelectThreads,
+  onRestoreRow,
   coolStages,
   ashedLabelId,
   menuRequest = 0,
@@ -240,6 +244,7 @@ export function MailOverlayList({
   onConvertRowToTodo?: (row: OverlayRow, quadrant: EisenhowerQuadrant) => void;
   /** Clic droit : triage rapide d'une ligne single (`until` = échéance snooze). */
   onTriageRow?: (row: OverlayRow, action: TriageAction, until?: number) => void;
+  canTriage?: (action: TriageAction | "todo", labelIds: readonly string[]) => boolean;
   /** Bouton « Reporter » au survol : ouvre le SnoozeMenu de la page sur cette ligne. */
   onSnoozeRow?: (row: OverlayRow) => void;
   onTaskRow?: (row: OverlayRow) => void;
@@ -290,6 +295,10 @@ export function MailOverlayList({
   onToggleSection?: (id: MailSectionId) => void;
   /** « Tout marquer lu » sur une section (ids des fils non lus). */
   onMarkSectionRead?: (threadIds: string[]) => void;
+  /** Coche (ou décoche) tous les fils d'une section, repliée ou non. */
+  onSelectThreads?: (threadIds: string[], on: boolean) => void;
+  /** Clic droit sur un fil en Spam ou en Corbeille : retour dans la boîte. */
+  onRestoreRow?: (row: OverlayRow) => void;
   /** Fils qui refroidissent (clé = threadId). Map stable : sa nouvelle identité redessine toutes les lignes. */
   coolStages?: ReadonlyMap<string, MailCool>;
   ashedLabelId?: string | null;
@@ -400,6 +409,7 @@ export function MailOverlayList({
     onTaskRow: useRelay(onTaskRow),
     onRemindRow: useRelay(onRemindRow),
     onTriageRow: useRelay(onTriageRow),
+    canTriage,
     indexAttr,
     hideLabelId,
     summaries,
@@ -438,6 +448,8 @@ export function MailOverlayList({
                       first={v.index === 0}
                       onToggle={onToggleSection}
                       onMarkRead={onMarkSectionRead}
+                      selected={selectedThreadIds}
+                      onSelect={onSelectThreads}
                     />
                   ) : (
                     <MailRow row={entry.row} idx={entry.idx} shared={shared} />
@@ -456,6 +468,8 @@ export function MailOverlayList({
                   first={i === 0}
                   onToggle={onToggleSection}
                   onMarkRead={onMarkSectionRead}
+                  selected={selectedThreadIds}
+                  onSelect={onSelectThreads}
                 />
               ) : (
                 <MailRow
@@ -479,8 +493,10 @@ export function MailOverlayList({
           onToggleStar={onToggleStar}
           onConvert={onConvertRowToTodo}
           onTriage={onTriageRow}
+          canTriage={canTriage}
           onMarkRead={onMarkRowRead}
           onApplyLabel={onApplyLabel}
+          onRestore={onRestoreRow}
           userLabels={userLabels}
         />
       )}
@@ -499,18 +515,26 @@ function MailSectionHeader({
   first,
   onToggle,
   onMarkRead,
+  selected,
+  onSelect,
 }: {
   marker: MailSectionMarker;
   /** Premier en-tête de la liste : pas de filet de séparation au-dessus. */
   first: boolean;
   onToggle?: (id: MailSectionId) => void;
   onMarkRead?: (threadIds: string[]) => void;
+  selected?: ReadonlySet<string>;
+  onSelect?: (threadIds: string[], on: boolean) => void;
 }) {
+  const picked = selected ? marker.threadIds.filter((id) => selected.has(id)).length : 0;
+  const allPicked = picked > 0 && picked === marker.threadIds.length;
+  const PickIcon = allPicked ? CheckSquare : picked > 0 ? MinusSquare : Square;
+  const pickLabel = `${allPicked ? "Désélectionner" : "Sélectionner"} « ${marker.title} »`;
   const openAsks = marker.collapsed && marker.id !== "pending" ? marker.threadIds.filter((id) => subjectTally(id)).length : 0;
   return (
     <div
       role="presentation"
-      className={`relative flex items-center gap-1 px-1 pb-1 ${first ? "pt-0.5" : "pt-3"}`}
+      className={`group/section relative flex items-center gap-1 px-1 pb-1 ${first ? "pt-0.5" : "pt-3"}`}
     >
       <span
         aria-hidden
@@ -566,6 +590,21 @@ function MailSectionHeader({
           <span className="text-[10.5px]">{marker.unread > 0 ? `/${marker.count}` : marker.count}</span>
         </span>
       </Button>
+      {selected && onSelect && marker.threadIds.length > 0 && (
+        <Tooltip content={pickLabel}>
+          <Button
+            variant="ghost"
+            size="icon"
+            className={`h-10 w-10 shrink-0 md:h-6 md:w-6 ${
+              selected.size > 0 ? "" : "opacity-0 focus-visible:opacity-100 group-hover/section:opacity-100"
+            }`}
+            aria-label={pickLabel}
+            onPress={() => onSelect(marker.threadIds, !allPicked)}
+          >
+            <PickIcon size={14} weight={picked > 0 ? "fill" : "regular"} aria-hidden style={{ color: picked > 0 ? "var(--accent)" : "var(--text-muted)" }} />
+          </Button>
+        </Tooltip>
+      )}
       {marker.unread > 0 && onMarkRead && (
         <Tooltip content={`Marquer « ${marker.title} » comme lu`}>
           <Button
@@ -607,6 +646,7 @@ function MailRowView({ row, idx, shared }: { row: OverlayRow; idx: number; share
     onTaskRow,
     onRemindRow,
     onTriageRow,
+    canTriage,
     indexAttr,
     hideLabelId,
     summaries,
@@ -932,6 +972,7 @@ function MailRowView({ row, idx, shared }: { row: OverlayRow; idx: number; share
   // Gestes tactiles : uniquement sur une ligne `single` (une action de triage
   // sur un groupe entier serait ambiguë).
   const swipeEnabled = Boolean(onSwipeRow) && isSingle;
+  const can = (action: TriageAction | "todo") => !singleItem || (canTriage?.(action, singleItem.labelIds) ?? true);
 
   const body = (
     <div
@@ -1016,17 +1057,17 @@ function MailRowView({ row, idx, shared }: { row: OverlayRow; idx: number; share
               <ArrowBendUpLeft size={14} />
             </RowAction>
           )}
-          {onTaskRow && (
+          {onTaskRow && can("todo") && (
             <RowAction label="En tâche, puis ranger (p)" onPress={() => onTaskRow(row)}>
               <ListChecks size={14} />
             </RowAction>
           )}
-          {onSnoozeRow && (
+          {onSnoozeRow && can("snooze") && (
             <RowAction label="Reporter" onPress={() => onSnoozeRow(row)}>
               <Clock size={14} />
             </RowAction>
           )}
-          {onTriageRow && (
+          {onTriageRow && can("delete") && (
             <RowAction label="Supprimer" onPress={() => onTriageRow(row, "delete")}>
               <Trash size={14} />
             </RowAction>
@@ -1040,6 +1081,8 @@ function MailRowView({ row, idx, shared }: { row: OverlayRow; idx: number; share
   return (
     <SwipeableRow
       onSwipe={(action) => onSwipeRow?.(row, action)}
+      allowArchive={can("archive")}
+      allowDelete={can("delete")}
       {...(onLongPressRow ? { onLongPress: () => onLongPressRow(row) } : {})}
     >
       {body}
@@ -1079,8 +1122,10 @@ function MailRowContextMenu({
   onToggleStar,
   onConvert,
   onTriage,
+  canTriage,
   onMarkRead,
   onApplyLabel,
+  onRestore,
   userLabels,
 }: {
   x: number;
@@ -1091,8 +1136,10 @@ function MailRowContextMenu({
   onToggleStar?: (threadId: string, labelIds: string[]) => void;
   onConvert?: (row: OverlayRow, quadrant: EisenhowerQuadrant) => void;
   onTriage?: (row: OverlayRow, action: TriageAction, until?: number) => void;
+  canTriage?: (action: TriageAction | "todo", labelIds: readonly string[]) => boolean;
   onMarkRead?: (row: OverlayRow, read: boolean) => void;
   onApplyLabel?: (threadId: string, labelId: string) => void;
+  onRestore?: (row: OverlayRow) => void;
   userLabels?: Map<string, string>;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -1139,6 +1186,9 @@ function MailRowContextMenu({
   const single = row.kind === "single" ? row.item : null;
   const unread = rowHasUnread(row);
   const starred = rowHasStar(row);
+  const inSpam = single?.labelIds.includes("SPAM") ?? false;
+  const inTrash = single?.labelIds.includes("TRASH") ?? false;
+  const can = (action: TriageAction) => !single || (canTriage?.(action, single.labelIds) ?? true);
   const run = (fn: () => void) => {
     fn();
     onClose();
@@ -1205,19 +1255,30 @@ function MailRowContextMenu({
       )}
       {single && onTriage && (
         <>
-          <CtxSep />
-          <CtxItem label="Fait" onClick={() => run(() => onTriage(row, "archive"))} />
-          <CtxLabel text="Reporter" />
-          {SNOOZE_PRESETS.map((p) => (
+          {can("archive") && (
+            <>
+              <CtxSep />
+              <CtxItem label="Fait" onClick={() => run(() => onTriage(row, "archive"))} />
+              <CtxLabel text="Reporter" />
+              {SNOOZE_PRESETS.map((p) => (
+                <CtxItem
+                  key={p.id}
+                  label={p.label}
+                  indent
+                  onClick={() => run(() => onTriage(row, "snooze", p.computeUntil(new Date())))}
+                />
+              ))}
+            </>
+          )}
+          {(can("spam") || can("delete")) && <CtxSep />}
+          {onRestore && (inSpam || inTrash) && (
             <CtxItem
-              key={p.id}
-              label={p.label}
-              indent
-              onClick={() => run(() => onTriage(row, "snooze", p.computeUntil(new Date())))}
+              label={inSpam ? "Ce n'est pas un spam" : "Sortir de la corbeille"}
+              onClick={() => run(() => onRestore(row))}
             />
-          ))}
-          <CtxSep />
-          <CtxItem label="Supprimer" danger onClick={() => run(() => onTriage(row, "delete"))} />
+          )}
+          {can("spam") && <CtxItem label="Signaler comme spam" danger onClick={() => run(() => onTriage(row, "spam"))} />}
+          {can("delete") && <CtxItem label="Supprimer" danger onClick={() => run(() => onTriage(row, "delete"))} />}
         </>
       )}
     </div>

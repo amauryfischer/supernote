@@ -485,7 +485,9 @@ export async function searchThreadsPage(
   const token = opts.pageToken ? `&pageToken=${encodeURIComponent(opts.pageToken)}` : "";
   // Par id : la syntaxe `label:<nom>` dépend d'une normalisation du nom que Gmail ne documente pas.
   const labels = (opts.labelIds ?? []).map((id) => `&labelIds=${encodeURIComponent(id)}`).join("");
-  const qs = `?q=${encodeURIComponent(query)}&maxResults=${maxResults}${token}${labels}`;
+  // `threads.list` écarte Spam et Corbeille par défaut, même quand la requête les vise.
+  const hidden = /(?:^|\s)in:(?:spam|trash|anywhere)\b/i.test(query) ? "&includeSpamTrash=true" : "";
+  const qs = `?q=${encodeURIComponent(query)}&maxResults=${maxResults}${token}${labels}${hidden}`;
   const json = await gmailFetch<{
     threads?: Array<{ id: string; snippet?: string; historyId?: string }>;
     nextPageToken?: string;
@@ -541,7 +543,7 @@ export async function getThreadsFull(
   priority: GmailPriority = "user",
 ): Promise<{ items: EmailThread[]; missing: string[] }> {
   const missing: string[] = [];
-  const batch = await gmailBatchGet<{ id: string; messages?: GmailRawMessage[] }>(
+  const batch = await gmailBatch<{ id: string; messages?: GmailRawMessage[] }>(
     clientId,
     threadIds.map((id) => ({ id, path: `/threads/${encodeURIComponent(id)}?format=full` })),
     priority,
@@ -688,13 +690,13 @@ export async function listHistory(
  * utilisateur : tout lancer d'un coup (`Promise.all` sur 50 items) renvoie un
  * 429 « Too many concurrent requests for user » (RESOURCE_EXHAUSTED). Sert de
  * repli (pool borné) quand un lot batch n'est pas exploitable — voir
- * `gmailBatchGet`.
+ * `gmailBatch`.
  */
 const GMAIL_METADATA_CONCURRENCY = 6;
 
 /**
  * `map` borné en concurrence : exécute `fn` sur chaque item avec au plus `limit`
- * requêtes en vol, en PRÉSERVANT l'ordre des résultats. Repli de `gmailBatchGet`
+ * requêtes en vol, en PRÉSERVANT l'ordre des résultats. Repli de `gmailBatch`
  * quand la réponse batch n'est pas exploitable (ex. mock de test qui ne connaît
  * pas encore `/batch/gmail/v1`).
  */
@@ -727,15 +729,24 @@ const GMAIL_BATCH_CHUNK = 10;
 const GMAIL_BATCH_GAP_MS = 1_000;
 let batchQueue: Promise<unknown> = Promise.resolve();
 
-/** Construit le corps `multipart/mixed` d'un lot de GET Gmail relatifs (`/threads/...`, `/messages/...`). */
-function buildGmailBatchBody(boundary: string, items: Array<{ id: string; path: string }>): string {
+/** Sous-requête d'un lot : GET, ou POST dès qu'un corps JSON (ASCII) est fourni. */
+interface GmailBatchItem {
+  id: string;
+  path: string;
+  body?: string;
+}
+
+/** Construit le corps `multipart/mixed` d'un lot d'appels Gmail relatifs (`/threads/...`, `/messages/...`). */
+function buildGmailBatchBody(boundary: string, items: GmailBatchItem[]): string {
   const root = new URL(GMAIL_API_BASE).pathname;
   return (
     items
-      .map(
-        ({ id, path }) =>
-          `--${boundary}\r\nContent-Type: application/http\r\nContent-ID: <${id}>\r\n\r\nGET ${root}${path} HTTP/1.1\r\n\r\n`,
-      )
+      .map(({ id, path, body }) => {
+        const head = `--${boundary}\r\nContent-Type: application/http\r\nContent-ID: <${id}>\r\n\r\n`;
+        return body === undefined
+          ? `${head}GET ${root}${path} HTTP/1.1\r\n\r\n`
+          : `${head}POST ${root}${path} HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body}\r\n`;
+      })
       .join("") + `--${boundary}--`
   );
 }
@@ -763,34 +774,43 @@ function parseGmailBatchResponse(text: string, boundary: string): Map<string, { 
   return out;
 }
 
+async function readGmailBatch(res: Response): Promise<Map<string, { status: number; body: string }>> {
+  const m = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(res.headers.get("content-type") ?? "");
+  const boundary = (m?.[1] ?? m?.[2])?.trim();
+  return boundary ? parseGmailBatchResponse(await res.text(), boundary) : new Map();
+}
+
 /** Un lot envoyé, ou `null` si la réponse n'est pas exploitable comme multipart. */
 async function gmailBatchFetchChunk<T>(
   clientId: string,
-  chunk: Array<{ id: string; path: string }>,
+  chunk: GmailBatchItem[],
+  scope: string,
 ): Promise<Map<string, T | GoogleApiError> | null> {
-  const run = batchQueue.then(() => gmailBatchFetchChunkNow<T>(clientId, chunk));
+  const run = batchQueue.then(() => gmailBatchFetchChunkNow<T>(clientId, chunk, scope));
   batchQueue = run.catch(() => undefined).then(() => new Promise((r) => setTimeout(r, GMAIL_BATCH_GAP_MS)));
   return run;
 }
 
 async function gmailBatchFetchChunkNow<T>(
   clientId: string,
-  chunk: Array<{ id: string; path: string }>,
+  chunk: GmailBatchItem[],
+  scope: string,
 ): Promise<Map<string, T | GoogleApiError> | null> {
   const boundary = `batch_${Math.random().toString(36).slice(2)}`;
   noteGoogleCalls("gmail", chunk.length - 1);
   const res = await googleRequest(
     clientId,
-    GMAIL_READONLY_SCOPE,
+    scope,
     GMAIL_BATCH_URL,
-    { method: "POST", body: buildGmailBatchBody(boundary, chunk), headers: { "Content-Type": `multipart/mixed; boundary=${boundary}` } },
+    {
+      method: "POST",
+      body: buildGmailBatchBody(boundary, chunk),
+      headers: { "Content-Type": `multipart/mixed; boundary=${boundary}` },
+      isUnauthorized: async (r) => [...(await readGmailBatch(r)).values()].some((sub) => sub.status === 401),
+    },
     "Gmail batch",
   );
-  const contentType = res.headers.get("content-type") ?? "";
-  const boundaryMatch = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(contentType);
-  const responseBoundary = (boundaryMatch?.[1] ?? boundaryMatch?.[2])?.trim();
-  if (!responseBoundary) return null;
-  const parts = parseGmailBatchResponse(await res.text(), responseBoundary);
+  const parts = await readGmailBatch(res);
   if (parts.size === 0) return null;
   const results = new Map<string, T | GoogleApiError>();
   for (const { id } of chunk) {
@@ -813,7 +833,7 @@ async function gmailBatchFetchChunkNow<T>(
 }
 
 /**
- * Regroupe des GET Gmail (threads/messages) en lots `multipart/mixed` (POST
+ * Regroupe des appels Gmail (threads/messages) en lots `multipart/mixed` (POST
  * `/batch/gmail/v1`, lots de `GMAIL_BATCH_CHUNK`, un lot en vol à la fois) plutôt qu'un fetch par
  * item. Passe par `googleRequest` pour garder le rejeu 401 et la garde quota
  * partagée ; une sous-réponse 403/429 « quota » déclenche la même garde
@@ -822,18 +842,19 @@ async function gmailBatchFetchChunkNow<T>(
  * Repli en pool borné (`mapPool`) si le lot n'est pas exploitable comme
  * multipart.
  */
-async function gmailBatchGet<T>(
+async function gmailBatch<T>(
   clientId: string,
-  items: Array<{ id: string; path: string }>,
+  items: GmailBatchItem[],
   priority: GmailPriority = "user",
+  scope = GMAIL_READONLY_SCOPE,
 ): Promise<Map<string, T | GoogleApiError>> {
   const results = new Map<string, T | GoogleApiError>();
   for (let i = 0; i < items.length; i += GMAIL_BATCH_CHUNK) {
     const chunk = items.slice(i, i + GMAIL_BATCH_CHUNK);
-    await spendGmail(chunk.reduce((sum, { path }) => sum + gmailUnits(path), 0), priority);
+    await spendGmail(chunk.reduce((sum, { path, body }) => sum + gmailUnits(path, body === undefined ? "GET" : "POST"), 0), priority);
     let parsed: Map<string, T | GoogleApiError> | null;
     try {
-      parsed = await gmailBatchFetchChunk<T>(clientId, chunk);
+      parsed = await gmailBatchFetchChunk<T>(clientId, chunk, scope);
     } catch (err) {
       // Garde quota levée en cours de route : les lots déjà lus restent acquis, le reste échoue par id.
       if (!(err instanceof GoogleApiError)) throw err;
@@ -844,11 +865,15 @@ async function gmailBatchGet<T>(
       for (const [id, v] of parsed) results.set(id, v);
       continue;
     }
-    const fallback = await mapPool(chunk, GMAIL_METADATA_CONCURRENCY, async ({ id, path }) => {
+    const fallback = await mapPool(chunk, GMAIL_METADATA_CONCURRENCY, async ({ id, path, body }) => {
       try {
-        return [id, await gmailFetch<T>(clientId, path, priority)] as const;
+        const init = body === undefined ? {} : { method: "POST", json: true, body };
+        const res = await gmailRequest(clientId, scope, path, init, undefined, priority);
+        return [id, (await res.json()) as T] as const;
       } catch (err) {
-        return [id, err instanceof GoogleApiError ? err : new GoogleApiError(0, String(err))] as const;
+        if (err instanceof GoogleAuthError) throw err;
+        // 503 : une coupure réseau est passagère, pas un refus de Gmail.
+        return [id, err instanceof GoogleApiError ? err : new GoogleApiError(503, String(err))] as const;
       }
     });
     for (const [id, v] of fallback) results.set(id, v);
@@ -884,7 +909,7 @@ async function getThreadListItemsBatch(
   threadIds: string[],
   priority: GmailPriority = "user",
 ): Promise<Map<string, ThreadListItem | GoogleApiError>> {
-  const raw = await gmailBatchGet<{ snippet?: string; historyId?: string; messages?: GmailRawMessage[] }>(
+  const raw = await gmailBatch<{ snippet?: string; historyId?: string; messages?: GmailRawMessage[] }>(
     clientId,
     threadIds.map((id) => ({ id, path: `/threads/${encodeURIComponent(id)}?${THREAD_METADATA_QS}` })),
     priority,
@@ -920,7 +945,7 @@ export async function listAttachments(
     `/messages?q=${encodeURIComponent(query)}&maxResults=${opts.maxMessages ?? 30}${token}${labels}`,
   );
   const ids = (list.messages ?? []).map((m) => m.id);
-  const raw = await gmailBatchGet<GmailRawMessage>(
+  const raw = await gmailBatch<GmailRawMessage>(
     clientId,
     ids.map((id) => ({ id, path: `/messages/${encodeURIComponent(id)}?format=full&fields=${ATTACHMENT_FIELDS}` })),
   );
@@ -952,7 +977,7 @@ export async function listUnansweredSent(
     maxResults: max,
     priority: "idle",
   });
-  const raw = await gmailBatchGet<{ snippet?: string; historyId?: string; messages?: GmailRawMessage[] }>(
+  const raw = await gmailBatch<{ snippet?: string; historyId?: string; messages?: GmailRawMessage[] }>(
     clientId,
     page.items.map(({ id }) => ({
       id,
@@ -1038,14 +1063,24 @@ export interface ThreadListPage {
 export async function listThreadSummariesPage(
   clientId: string,
   query: string,
-  opts: { maxResults?: number; pageToken?: string; priority?: GmailPriority } = {},
+  opts: {
+    maxResults?: number;
+    pageToken?: string;
+    priority?: GmailPriority;
+    /** Fils déjà copiés : repris sans relecture (40 unités) si leur `historyId` n'a pas bougé. */
+    known?: ReadonlyMap<string, ThreadListItem>;
+  } = {},
 ): Promise<ThreadListPage> {
   const page = await searchThreadsPage(clientId, query, opts);
-  const batch = await getThreadListItemsBatch(clientId, page.items.map((t) => t.id), opts.priority);
+  const copyOf = (t: { id: string; historyId?: string }) => {
+    const copy = opts.known?.get(t.id);
+    return copy && t.historyId && copy.historyId === t.historyId ? copy : undefined;
+  };
+  const batch = await getThreadListItemsBatch(clientId, page.items.filter((t) => !copyOf(t)).map((t) => t.id), opts.priority);
   const items: ThreadListItem[] = [];
   const failed: GoogleApiError[] = [];
   for (const t of page.items) {
-    const res = batch.get(t.id);
+    const res = copyOf(t) ?? batch.get(t.id);
     if (res === undefined) continue;
     if (res instanceof GoogleApiError) failed.push(res);
     else items.push(res);
@@ -1148,6 +1183,28 @@ export async function modifyThreadLabels(
     },
     "Gmail modify",
   );
+}
+
+/**
+ * `modifyThreadLabels` sur plusieurs fils en un lot. Rend l'erreur de chaque
+ * `id` refusé ; un id absent de la map est passé. Pas deux fois le même fil :
+ * Google exécute les sous-requêtes d'un lot en parallèle, leur ordre se perd.
+ */
+export async function modifyThreadsLabels(
+  clientId: string,
+  changes: ReadonlyArray<{ id: string; threadId: string; addLabelIds?: string[]; removeLabelIds?: string[] }>,
+): Promise<Map<string, GoogleApiError>> {
+  const results = await gmailBatch<unknown>(
+    clientId,
+    changes.map(({ id, threadId, addLabelIds = [], removeLabelIds = [] }) => ({
+      id,
+      path: `/threads/${encodeURIComponent(threadId)}/modify`,
+      body: JSON.stringify({ addLabelIds, removeLabelIds }),
+    })),
+    "user",
+    GMAIL_MODIFY_SCOPE,
+  );
+  return new Map([...results].flatMap(([id, res]) => (res instanceof GoogleApiError ? [[id, res] as const] : [])));
 }
 
 /** Raccourci : ajoute un label à un thread. */
@@ -1265,18 +1322,6 @@ export function toggleStar(clientId: string, threadId: string, starred: boolean)
 }
 
 /**
- * Signale un thread comme SPAM : ajoute le label système `SPAM` et retire
- * `INBOX` via `threads.modify`. Scope `gmail.modify`. Réversible côté Gmail
- * (retirer SPAM remet le fil dans « Tous les messages »).
- */
-export function markThreadSpam(clientId: string, threadId: string): Promise<void> {
-  return modifyThreadLabels(clientId, threadId, {
-    addLabelIds: ["SPAM"],
-    removeLabelIds: ["INBOX"],
-  });
-}
-
-/**
  * Destinataires (To/Cc) des derniers messages envoyés, par id de message : les gens
  * à qui on écrit ne sont ni dans la boîte de réception ni dans le miroir (qui ne
  * garde que le détail des fils ouverts). Seuls les messages absents de `known`
@@ -1293,7 +1338,7 @@ export async function listSentRecipients(
     "idle",
   );
   const ids = (list.messages ?? []).map((m) => m.id);
-  const batch = await gmailBatchGet<GmailRawMessage>(
+  const batch = await gmailBatch<GmailRawMessage>(
     clientId,
     ids
       .filter((id) => !known[id])

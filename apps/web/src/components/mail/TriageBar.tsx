@@ -43,9 +43,11 @@ export interface TriageBarProps {
   onTriaged?: (action: TriageAction) => void;
   /** Délègue tout le triage à l'appelant (outbox, report, « Annuler ») à la place de l'appel Gmail direct. */
   onTriage?: (action: TriageAction, until?: number) => void;
+  /** Gestes proposés ; absent → tous. */
+  can?: (action: TriageAction) => boolean;
 }
 
-export function TriageBar({ clientId, threadId, onTriaged, onTriage }: TriageBarProps) {
+export function TriageBar({ clientId, threadId, onTriaged, onTriage, can = () => true }: TriageBarProps) {
   const fb = useActionFeedback();
   // Action dont le bouton porte le retour (chargement, succès, erreur).
   const [target, setTarget] = useState<TriageAction | null>(null);
@@ -98,51 +100,57 @@ export function TriageBar({ clientId, threadId, onTriaged, onTriage }: TriageBar
 
   return (
     <div className="flex items-center gap-1" role="group" aria-label="Triage du fil">
-      <Tooltip content={tip("archive", `Fait (${shortcutKey("archive")})`)}>
-        <Button
-          variant="ghost"
-          size="sm"
-          onPress={() => handleSimple("archive")}
-          isDisabled={busy}
-          className="h-9 gap-1.5 px-2 md:border md:border-[var(--border-subtle)]"
-          aria-label="Fait"
-        >
-          {icon("archive", <CheckCircle size={18} weight="bold" aria-hidden />)}
-          <span className="hidden text-[13px] font-medium md:inline">Fait</span>
-          <kbd
-            aria-hidden
-            className="hidden rounded-[3px] border px-1 font-mono text-[10px] leading-4 md:inline"
-            style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}
+      {can("archive") && (
+        <Tooltip content={tip("archive", `Fait (${shortcutKey("archive")})`)}>
+          <Button
+            variant="ghost"
+            size="sm"
+            onPress={() => handleSimple("archive")}
+            isDisabled={busy}
+            className="h-9 gap-1.5 px-2 md:border md:border-[var(--border-subtle)]"
+            aria-label="Fait"
           >
-            {shortcutKey("archive")}
-          </kbd>
-        </Button>
-      </Tooltip>
+            {icon("archive", <CheckCircle size={18} weight="bold" aria-hidden />)}
+            <span className="hidden text-[13px] font-medium md:inline">Fait</span>
+            <kbd
+              aria-hidden
+              className="hidden rounded-[3px] border px-1 font-mono text-[10px] leading-4 md:inline"
+              style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}
+            >
+              {shortcutKey("archive")}
+            </kbd>
+          </Button>
+        </Tooltip>
+      )}
 
-      <Tooltip content={tip("snooze", `Reporter (${shortcutKey("snoozeMenu")})`)}>
-        <Button
-          variant="ghost"
-          size="icon"
-          onPress={() => setSnoozeOpen(true)}
-          isDisabled={busy}
-          className="h-9"
-          aria-label="Reporter (snooze)"
-        >
-          {icon("snooze", <Clock size={18} aria-hidden />)}
-        </Button>
-      </Tooltip>
-      <Tooltip content={tip("delete", `Supprimer (${shortcutKey("delete")})`)}>
-        <Button
-          variant="ghost"
-          size="icon"
-          onPress={() => handleSimple("delete")}
-          isDisabled={busy}
-          className="h-9"
-          aria-label="Supprimer (corbeille)"
-        >
-          {icon("delete", <Trash size={18} aria-hidden />)}
-        </Button>
-      </Tooltip>
+      {can("snooze") && (
+        <Tooltip content={tip("snooze", `Reporter (${shortcutKey("snoozeMenu")})`)}>
+          <Button
+            variant="ghost"
+            size="icon"
+            onPress={() => setSnoozeOpen(true)}
+            isDisabled={busy}
+            className="h-9"
+            aria-label="Reporter (snooze)"
+          >
+            {icon("snooze", <Clock size={18} aria-hidden />)}
+          </Button>
+        </Tooltip>
+      )}
+      {can("delete") && (
+        <Tooltip content={tip("delete", `Supprimer (${shortcutKey("delete")})`)}>
+          <Button
+            variant="ghost"
+            size="icon"
+            onPress={() => handleSimple("delete")}
+            isDisabled={busy}
+            className="h-9"
+            aria-label="Supprimer (corbeille)"
+          >
+            {icon("delete", <Trash size={18} aria-hidden />)}
+          </Button>
+        </Tooltip>
+      )}
       <SnoozeMenu isOpen={snoozeOpen} onClose={() => setSnoozeOpen(false)} onPick={handleSnooze} />
     </div>
   );

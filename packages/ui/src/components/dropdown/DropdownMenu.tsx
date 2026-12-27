@@ -4,6 +4,7 @@ import {
   DropdownMenu as HeroDropdownMenu,
   DropdownItem,
   DropdownPopover,
+  Separator,
 } from "@heroui/react";
 import { cn } from "../../cn.js";
 
@@ -114,15 +115,10 @@ export function DropdownMenu({
         )}
       >
         <HeroDropdownMenu onAction={(key) => onAction?.(String(key))}>
-          {flatItems.map((item, i) => (
+          {flatItems.map((item) => (
             <React.Fragment key={item.key}>
-              {item.separator && (
-                <div
-                  key={`sep-${i}`}
-                  role="separator"
-                  className="my-1 h-px bg-[var(--border-subtle)]"
-                />
-              )}
+              {/* Pas un <div> : la collection react-aria perd tout ce qui suit un élément qu'elle ne connaît pas. */}
+              {item.separator && <Separator className="my-1 h-px bg-[var(--border-subtle)]" />}
               {renderItem(item)}
             </React.Fragment>
           ))}

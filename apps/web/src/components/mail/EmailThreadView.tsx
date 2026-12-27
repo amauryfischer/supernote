@@ -2,12 +2,12 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, forwardRef, useImperativeHandle, type ReactNode } from "react";
 import { spanLabel } from "@/lib/mail-age";
-import { ArrowSquareOut, Plus, X, Tag, MagnifyingGlass, Check, PaperPlaneTilt, Quotes, Paperclip, Star, Envelope, ArrowBendUpRight, Sparkle, MagicWand, ArrowsClockwise, CaretUp, DotsThreeVertical, Copy, Image as ImageIcon, SpeakerSlash, UserMinus, UserPlus, WarningCircle, ShareNetwork, ArrowBendUpLeft, ArrowBendDoubleUpLeft, FilePlus, ListChecks, Database, CaretRight, NotePencil, PencilSimple, HighlighterCircle, Snowflake } from "@phosphor-icons/react";
+import { ArrowSquareOut, Plus, X, PaperPlaneTilt, Quotes, Paperclip, Star, Envelope, ArrowBendUpRight, Sparkle, MagicWand, ArrowsClockwise, CaretUp, DotsThreeVertical, Copy, Image as ImageIcon, SpeakerSlash, UserMinus, UserPlus, WarningCircle, ShareNetwork, ArrowBendUpLeft, ArrowBendDoubleUpLeft, FilePlus, ListChecks, Database, CaretRight, NotePencil, PencilSimple, HighlighterCircle, Snowflake, WarningOctagon } from "@phosphor-icons/react";
 import { ThreadAnnotations, ThreadHighlights, type AnnotationEditing } from "./ThreadAnnotations";
 import { useMailAnnotations } from "./useMailAnnotations";
 import { Spinner, Popover } from "@heroui/react";
 import { AttachmentPreviewModal } from "./AttachmentPreviewModal";
-import { useToast, Tooltip, Badge, Button, Input, ContextMenu, useContextMenu } from "@supernote/ui";
+import { useToast, Tooltip, Badge, Button, ContextMenu, useContextMenu } from "@supernote/ui";
 import { useActionFeedback, FeedbackIcon } from "@/lib/action-feedback";
 import { useSettings } from "@/components/settings/SettingsContext";
 import { ShareDialog } from "@/components/share/ShareDialog";
@@ -126,6 +126,7 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { useMobileBottomBar } from "@/components/shell/shell-chrome-context";
+import { LabelPicker } from "./LabelPicker";
 import { shortcutKey } from "@/lib/mail-shortcuts";
 import { useKeyboardViewport } from "@/hooks/useKeyboardOpen";
 import { findTextRanges, paintHighlights, selectionWithin, MAIL_MARK } from "@/lib/mail-highlight";
@@ -257,6 +258,8 @@ interface EmailThreadViewProps {
    * l'outbox (et gère elle-même retrait, report et « Annuler »).
    */
   onTriage?: (action: TriageAction, until?: number) => void;
+  /** Gestes permis sur ce fil là où il est ouvert ; absent → tous. */
+  canTriage?: (action: TriageAction | "todo", labelIds: readonly string[]) => boolean;
   /**
    * Chemin mirror + outbox de la page : fourni, les changements de labels
    * (lu, étoile, labels, todo) survivent au hors-ligne. Absent (bloc note),
@@ -321,6 +324,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
       cold = false,
       onTriaged,
       onTriage,
+      canTriage,
       commitMutation,
       onLabelsChanged,
       onLabelCreated,
@@ -384,7 +388,8 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
 
   // Triage depuis le menu « Plus » : via l'outbox de la page (hors ligne,
   // « Annuler ») quand elle est là ; appel Gmail direct dans un bloc de note.
-  const triageFromMenu = (action: "archive") => {
+  const can = (action: TriageAction | "todo") => canTriage?.(action, labelIds) ?? true;
+  const triageFromMenu = (action: "archive" | "spam") => {
     if (onTriage) {
       onTriage(action);
       return;
@@ -392,7 +397,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
     void applyTriage(clientId, thread.id, action)
       .then(() => onTriaged?.(action))
       .catch(() =>
-        toast({ title: "Archivage échoué", variant: "danger" }),
+        toast({ title: action === "spam" ? "Signalement échoué" : "Archivage échoué", variant: "danger" }),
       );
   };
 
@@ -1514,7 +1519,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
               </Tooltip>
             )}
             {clientId && !tunnel && (
-              <TriageBar clientId={clientId} threadId={thread.id} onTriaged={onTriaged} onTriage={onTriage} />
+              <TriageBar clientId={clientId} threadId={thread.id} onTriaged={onTriaged} onTriage={onTriage} can={can} />
             )}
             {!embedded && (
               <Popover isOpen={moreOpen} onOpenChange={setMoreOpen}>
@@ -1588,7 +1593,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
                         </>
                       )}
                       <p className="sn-eyebrow sn-eyebrow--compact px-3 pb-0.5 pt-2" aria-hidden>Capturer</p>
-                      {onToTask && (
+                      {onToTask && can("todo") && (
                         <Button
                           variant="ghost"
                           className={MENU_ROW}
@@ -1760,7 +1765,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
                           />
                         </div>
                       )}
-                      {clientId && (
+                      {clientId && can("archive") && (
                         <Button
                           variant="ghost"
                           className={MENU_ROW}
@@ -1774,6 +1779,21 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
                           <SpeakerSlash size={16} />
                           <span className="flex-1 text-left">Ignorer ce fil</span>
                           <kbd className="text-xs max-md:hidden" style={{ color: "var(--text-muted)" }}>{shortcutKey("mute")}</kbd>
+                        </Button>
+                      )}
+                      {clientId && can("spam") && (
+                        <Button
+                          variant="ghost"
+                          className={MENU_ROW}
+                          aria-label="Signaler comme spam"
+                          onPress={() => {
+                            setMoreOpen(false);
+                            triageFromMenu("spam");
+                          }}
+                        >
+                          <WarningOctagon size={16} />
+                          <span className="flex-1 text-left">Signaler comme spam</span>
+                          <kbd className="text-xs max-md:hidden" style={{ color: "var(--text-muted)" }}>{shortcutKey("spam")}</kbd>
                         </Button>
                       )}
                       {clientId && correspondentMsg && (
@@ -2589,186 +2609,8 @@ function ReplyCcField({
 }
 
 /**
- * Sélecteur de label ancré (position fixe, même esprit que TagSelector) avec
- * navigation 100 % clavier : recherche au focus, flèches ↑/↓, Entrée applique,
- * Échap ferme. Clic-extérieur ferme aussi.
- */
-function LabelPicker({
-  open,
-  anchorRect,
-  labels,
-  takenNames,
-  onPick,
-  onCreate,
-  onClose,
-}: {
-  open: boolean;
-  anchorRect: DOMRect | null;
-  labels: GmailLabel[];
-  /** Noms (minuscules) de TOUS les labels utilisateur → garde anti-doublon. */
-  takenNames: Set<string>;
-  onPick: (id: string) => void;
-  onCreate: (name: string) => void;
-  onClose: () => void;
-}) {
-  const popRef = useRef<HTMLDivElement>(null);
-  const [query, setQuery] = useState("");
-  const [active, setActive] = useState(0);
-
-  useEffect(() => {
-    if (open) {
-      setQuery("");
-      setActive(0);
-    }
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    const onDown = (e: MouseEvent) => {
-      if (popRef.current && !popRef.current.contains(e.target as Node)) onClose();
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    const id = window.setTimeout(() => document.addEventListener("mousedown", onDown), 0);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      window.clearTimeout(id);
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open, onClose]);
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const sorted = [...labels].sort((a, b) => a.name.localeCompare(b.name));
-    return q ? sorted.filter((l) => l.name.toLowerCase().includes(q)) : sorted;
-  }, [labels, query]);
-
-  // Le nom tapé n'existe nulle part (ni appliqué, ni applicable) → on propose la
-  // création. Insensible à la casse.
-  const trimmed = query.trim();
-  const canCreate = trimmed !== "" && !takenNames.has(trimmed.toLowerCase());
-
-  useEffect(() => {
-    setActive((a) => Math.min(a, Math.max(0, filtered.length - 1)));
-  }, [filtered.length]);
-
-  if (!open || !anchorRect) return null;
-
-  const onInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      setActive((a) => Math.min(filtered.length - 1, a + 1));
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      setActive((a) => Math.max(0, a - 1));
-    } else if (e.key === "Enter") {
-      e.preventDefault();
-      const sel = filtered[active];
-      if (sel) {
-        onPick(sel.id);
-        onClose();
-      } else if (canCreate) {
-        onCreate(trimmed);
-        onClose();
-      }
-    }
-  };
-
-  const POP_W = 240;
-  const POP_H = 300;
-  const margin = 6;
-  let left = anchorRect.left;
-  let top = anchorRect.bottom + margin;
-  if (left + POP_W > window.innerWidth - 8) left = Math.max(8, window.innerWidth - POP_W - 8);
-  if (top + POP_H > window.innerHeight - 8) top = Math.max(8, anchorRect.top - POP_H - margin);
-
-  return (
-    <div
-      ref={popRef}
-      role="dialog"
-      aria-label="Ajouter un label"
-      className="fixed z-50 flex flex-col rounded-lg shadow-xl"
-      style={{
-        left,
-        top,
-        width: POP_W,
-        maxHeight: POP_H,
-        backgroundColor: "var(--surface-1)",
-        border: "1px solid var(--border-subtle)",
-      }}
-      onClick={(e) => e.stopPropagation()}
-    >
-      <div
-        className="flex items-center gap-1.5 border-b px-2 py-1.5"
-        style={{ borderColor: "var(--border-subtle)" }}
-      >
-        <MagnifyingGlass size={12} style={{ color: "var(--text-muted)" }} />
-        <Input
-          autoFocus
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={onInputKeyDown}
-          placeholder="Filtrer les labels…"
-          className="flex-1 bg-transparent text-xs outline-none"
-          style={{ color: "var(--text-primary)" }}
-        />
-      </div>
-
-      <div className="flex-1 overflow-y-auto py-1">
-        {filtered.length === 0 && !canCreate && (
-          <p className="px-3 py-3 text-center text-xs" style={{ color: "var(--text-muted)" }}>
-            {labels.length === 0 ? "Tous les labels sont appliqués." : "Aucun résultat."}
-          </p>
-        )}
-        {filtered.map((l, i) => (
-          <Button
-            key={l.id}
-            variant="ghost"
-            onPress={() => {
-              onPick(l.id);
-              onClose();
-            }}
-            className="flex h-auto w-full items-center gap-1.5 px-2 py-1 text-left text-xs"
-            style={{
-              backgroundColor: i === active ? "var(--surface-2)" : "transparent",
-              color: "var(--text-secondary)",
-            }}
-          >
-            <Tag size={11} style={{ color: "var(--text-muted)" }} />
-            <span className="flex-1 truncate">{l.name}</span>
-            {i === active && <Check size={11} style={{ color: "var(--accent)" }} />}
-          </Button>
-        ))}
-        {/* Création d'un nouveau label Gmail si le nom tapé n'existe pas. */}
-        {canCreate && (
-          <Button
-            variant="ghost"
-            onPress={() => {
-              onCreate(trimmed);
-              onClose();
-            }}
-            className="flex h-auto w-full items-center gap-1.5 px-2 py-1 text-left text-xs"
-            style={{ color: "var(--accent)" }}
-          >
-            <Plus size={11} weight="bold" />
-            <span className="flex-1 truncate">
-              Créer «&nbsp;{trimmed}&nbsp;»
-            </span>
-          </Button>
-        )}
-      </div>
-    </div>
-  );
-}
-
-/**
  * Sélecteur couleur × style d'un label : une ligne par style, une colonne par teinte.
- * Même mécanique d'ancrage/fermeture que `LabelPicker` (position fixe clampée,
+ * Même mécanique d'ancrage/fermeture que `LabelPicker` sur ordinateur (position fixe clampée,
  * clic-extérieur + Échap ferment).
  */
 function ColorMenu({
