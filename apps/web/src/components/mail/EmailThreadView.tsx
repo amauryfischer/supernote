@@ -2817,8 +2817,21 @@ function MailHtmlFrame({
       };
     };
     iframe.addEventListener("load", setup);
-    if (iframe.contentDocument?.readyState === "complete") setup();
+    const initialDoc = iframe.contentDocument;
+    if (initialDoc?.readyState === "complete") setup();
+    // `load` attend toutes les images : un serveur lent laisserait le texte masqué.
+    // Borné : remonté sur un document déjà chargé, aucun nouveau document ne viendra.
+    const deadline = performance.now() + 5000;
+    let frame = requestAnimationFrame(function whenParsed(now) {
+      const doc = iframe.contentDocument;
+      if (doc && doc !== initialDoc && doc.readyState !== "loading") setup();
+      else if (now < deadline) frame = requestAnimationFrame(whenParsed);
+    });
+    const stopWaiting = () => cancelAnimationFrame(frame);
+    iframe.addEventListener("load", stopWaiting);
     return () => {
+      stopWaiting();
+      iframe.removeEventListener("load", stopWaiting);
       iframe.removeEventListener("load", setup);
       cleanup();
     };
