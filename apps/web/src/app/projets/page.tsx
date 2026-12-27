@@ -1,22 +1,29 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { ArrowLeft, Kanban, MagnifyingGlass, Plus } from "@phosphor-icons/react";
+import { ArrowLeft, Kanban, MagnifyingGlass, Plus, X } from "@phosphor-icons/react";
 import { Button, EmptyState, Input } from "@supernote/ui";
 import { AppShell, useMobileBack, useMobileFab, useMobileTitle } from "@/components/shell";
 import { ConnectNotice, Freshness, isoDay } from "@/components/projets/bits";
 import { Echeancier } from "@/components/projets/Echeancier";
 import { EpicBoard } from "@/components/projets/EpicBoard";
 import { EpicView } from "@/components/projets/EpicView";
+import { Segments, Tableau } from "@/components/projets/Tableau";
 import { TicketView } from "@/components/projets/TicketView";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { epicKeyOf } from "@/lib/numerisk/api";
 import { openTicketPanel } from "@/lib/numerisk/panel";
 import { useMyTickets } from "@/lib/numerisk/queries";
 import { useNumerisk } from "@/lib/numerisk/session";
+import { setPrefs, usePrefs, type PageView } from "@/lib/numerisk/tableau";
 
-type View = "moi" | "epics";
+const VIEWS: readonly { id: PageView; label: string }[] = [
+  { id: "tableau", label: "Tableau" },
+  { id: "moi", label: "Mes tickets" },
+  { id: "epics", label: "Epics" },
+];
+const isView = (v: string | null): v is PageView => VIEWS.some((x) => x.id === v);
 
 function Gauge({ label, value, tone }: { label: string; value: number; tone?: string }) {
   return (
@@ -27,7 +34,7 @@ function Gauge({ label, value, tone }: { label: string; value: number; tone?: st
   );
 }
 
-/** /projets : mes tickets dans le temps, les epics de Numérisk en trames, et leurs fiches. */
+/** /projets : le tableau des epics de Numérisk, mes tickets dans le temps, et les fiches. */
 export default function ProjetsPage() {
   const { enabled, status } = useNumerisk();
   const isMobile = useIsMobile();
@@ -35,7 +42,9 @@ export default function ProjetsPage() {
   const location = useLocation();
   const [params, setParams] = useSearchParams();
   const [search, setSearch] = useState("");
-  const view: View = params.get("vue") === "epics" ? "epics" : "moi";
+  const { view: remembered } = usePrefs();
+  const asked = params.get("vue");
+  const view = isView(asked) ? asked : remembered;
   const ticket = params.get("ticket");
   const epic = params.get("epic");
   const mine = useMyTickets();
@@ -48,9 +57,9 @@ export default function ProjetsPage() {
       todo: open.filter((t) => t.category === "A_FAIRE").length,
     };
   }, [mine.data]);
-  const go = (next: { vue?: View; epic?: string | null; ticket?: string | null }) => {
+  const go = (next: { vue?: PageView; epic?: string | null; ticket?: string | null }) => {
     const p = new URLSearchParams();
-    if ((next.vue ?? view) === "epics") p.set("vue", "epics");
+    p.set("vue", next.vue ?? view);
     if (next.epic) p.set("epic", next.epic);
     if (next.ticket) p.set("ticket", next.ticket);
     setParams(p);
@@ -60,7 +69,12 @@ export default function ProjetsPage() {
   const from = (location.state as { from?: unknown } | null)?.from;
   const fromMail = typeof from === "string";
   const back = detail ? () => (fromMail ? navigate(from) : go(ticket && epic ? { epic } : {})) : null;
-  const backLabel = fromMail ? "Revenir au mail" : ticket && epic ? "Revenir à l'epic" : "Tous les epics";
+  const backLabel = fromMail ? "Revenir au mail" : ticket && epic ? "Revenir à l'epic" : view === "tableau" ? "Fermer la fiche" : "Tous les epics";
+  const choose = (id: string) => {
+    if (!isView(id)) return;
+    setPrefs({ view: id });
+    go({ vue: id });
+  };
 
   useMobileTitle("Projets", detail);
   useMobileBack(isMobile ? back : null);
@@ -105,42 +119,62 @@ export default function ProjetsPage() {
   const schedule = <Echeancier q={q} selected={ticket} onOpen={(key) => go({ ticket: key })} />;
   const board = <EpicBoard q={q} selected={epic ?? (ticket ? epicKeyOf(ticket) : null)} onOpen={(key) => go({ epic: key })} />;
   const sheet = ticket ? (
-    <TicketView ticketKey={ticket} onOpenTicket={(key) => go({ epic, ticket: key })} onOpenEpic={(key) => go({ vue: "epics", epic: key })} />
+    <TicketView ticketKey={ticket} onOpenTicket={(key) => go({ epic, ticket: key })} onOpenEpic={(key) => go({ vue: view === "tableau" ? view : "epics", epic: key })} />
   ) : epic ? (
     <EpicView epicKey={epic} onOpenTicket={(key) => go({ epic, ticket: key })} />
   ) : null;
 
+  const table = (lead: ReactNode) => (
+    <Tableau lead={lead} isMobile={isMobile} epicKey={epic ?? (ticket ? epicKeyOf(ticket) : null)} ticketKey={ticket} onOpen={(key) => go({ epic: key })} onOpenTicket={(epicKey, key) => go({ epic: epicKey, ticket: key })} />
+  );
+
   if (isMobile) {
+    const segments = <Segments label="Vue" options={VIEWS} value={view} onChange={choose} />;
     return (
       <AppShell>
-        {sheet ? (
-          <div data-projets-detail className="h-full overflow-y-auto px-4 pb-24 pt-3">{sheet}</div>
-        ) : (
-          <div className="flex h-full min-h-0 flex-col">
-            <div className="flex shrink-0 flex-col gap-2 border-b px-3 py-2.5" style={{ borderColor: "var(--border-subtle)" }}>
-              <div role="group" aria-label="Vue" className="flex gap-0.5 rounded-[var(--radius-md)] p-0.5" style={{ background: "var(--surface-2)" }}>
-                {(["moi", "epics"] as const).map((v) => (
-                  <Button
-                    key={v}
-                    variant="ghost"
-                    aria-pressed={view === v}
-                    className="h-9 min-h-9 flex-1 text-[13px]"
-                    style={view === v ? { background: "var(--surface-0)", color: "var(--text-primary)", boxShadow: "var(--shadow-sm)" } : { color: "var(--text-muted)" }}
-                    onPress={() => go({ vue: v })}
-                  >
-                    {v === "moi" ? "Mes tickets" : "Epics"}
-                  </Button>
-                ))}
+        <div className="relative h-full min-h-0">
+          {/* La liste reste montée sous la fiche : on y revient au même endroit. */}
+          <div inert={Boolean(sheet)} className="h-full min-h-0">
+            {view === "tableau" ? (
+              table(segments)
+            ) : (
+              <div className="flex h-full min-h-0 flex-col">
+                <div className="flex shrink-0 flex-col gap-2 border-b px-3 py-2.5" style={{ borderColor: "var(--border-subtle)" }}>
+                  {segments}
+                  {field}
+                  <Freshness query={mine} />
+                </div>
+                <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-24 pt-2">
+                  <div className="pb-2 empty:hidden"><ConnectNotice /></div>
+                  {view === "moi" ? schedule : board}
+                </div>
               </div>
-              {field}
-              <Freshness query={mine} />
-            </div>
-            <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-24 pt-2">
-              <div className="pb-2 empty:hidden"><ConnectNotice /></div>
-              {view === "moi" ? schedule : board}
-            </div>
+            )}
           </div>
-        )}
+          {sheet && (
+            <div data-projets-detail className="absolute inset-0 z-10 overflow-y-auto px-4 pb-24 pt-3" style={{ background: "var(--surface-0)" }}>{sheet}</div>
+          )}
+        </div>
+      </AppShell>
+    );
+  }
+
+  const selector = <Segments label="Vue" options={VIEWS.slice(0, 2)} value={view === "tableau" ? view : "moi"} onChange={choose} />;
+  if (view === "tableau") {
+    return (
+      <AppShell>
+        <div className="flex h-full min-h-0">
+          <div className="min-w-0 flex-1">{table(selector)}</div>
+          {sheet && back && (
+            <section data-projets-detail aria-label={detail ?? undefined} className="w-[46%] max-w-[760px] shrink-0 overflow-y-auto border-l px-6 py-3" style={{ borderColor: "var(--border)" }}>
+              <Button variant="ghost" className="-ml-2 mb-2 h-7 min-h-7 gap-1.5 px-2 text-[12.5px]" onPress={back}>
+                {backLabel === "Fermer la fiche" ? <X size={13} aria-hidden /> : <ArrowLeft size={13} aria-hidden />}
+                {backLabel}
+              </Button>
+              {sheet}
+            </section>
+          )}
+        </div>
       </AppShell>
     );
   }
@@ -149,6 +183,7 @@ export default function ProjetsPage() {
     <AppShell>
       <div className="flex h-full min-h-0 flex-col">
         <div className="flex shrink-0 items-center gap-3 border-b px-4 py-2" style={{ borderColor: "var(--border-subtle)" }}>
+          {selector}
           {field}
           <Freshness query={mine} />
           <dl className="ml-auto flex gap-5">

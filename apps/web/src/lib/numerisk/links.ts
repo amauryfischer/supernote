@@ -1,6 +1,6 @@
 import { useEffect, useMemo } from "react";
 import { trpc, trpcVanillaClient } from "@/lib/trpc/client";
-import type { TicketItem } from "./api";
+import { epicKeyOf, type TicketItem } from "./api";
 
 /** Doit rester égal à `MAIL_TICKET_TYPE_ID` du seed worker (non importable côté client). */
 const MAIL_TICKET_TYPE_ID = "mail_ticket";
@@ -69,6 +69,22 @@ export function useLinksOf(accountId: string, threadId: string): readonly Ticket
 export function useTicketMails(key: string): TicketLink[] {
   const links = useAllLinks();
   return useMemo(() => links.filter((l) => l.key === key), [links, key]);
+}
+
+/** Mails liés aux tickets d'un epic. */
+export function useEpicMails(epicKey: string): TicketLink[] {
+  const links = useAllLinks();
+  return useMemo(() => links.filter((l) => epicKeyOf(l.key) === epicKey), [links, epicKey]);
+}
+
+/** Nombre de mails liés, par ticket et par epic. */
+export function useMailCounts(): ReadonlyMap<string, number> {
+  const links = useAllLinks();
+  return useMemo(() => {
+    const threads = new Map<string, Set<string>>();
+    for (const l of links) for (const key of new Set([l.key, epicKeyOf(l.key)])) threads.set(key, (threads.get(key) ?? new Set()).add(l.threadId));
+    return new Map([...threads].map(([key, set]) => [key, set.size]));
+  }, [links]);
 }
 
 const changed = () => window.dispatchEvent(new CustomEvent(LINKS_EVENT));

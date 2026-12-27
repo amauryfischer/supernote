@@ -22,6 +22,18 @@ const key = (v) => typeof v === "string" && /^[A-Z][A-Z0-9]{0,9}-\d{1,6}(-\d{1,6
 const day = (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
 const secretLike = (v) => typeof v === "string" && /^[\w-]{20,512}$/.test(v);
 const oneOf = (...values) => (v) => values.includes(v);
+const priority = oneOf("CRITIQUE", "HAUTE", "NORMALE", "BASSE");
+
+/** Champs d'un epic qu'on modifie d'ici, chacun avec ses valeurs permises. */
+const EPIC_FIELDS = {
+  title: text(300),
+  status: oneOf("A_LANCER", "EN_COURS", "EN_PAUSE", "TERMINE", "ABANDONNE"),
+  urgency: oneOf("URGENT", "NON_URGENT"),
+  priority,
+  targetEnd: (v) => v === null || day(v),
+  ownerIds: (v) => Array.isArray(v) && v.length <= 20 && v.every(id),
+};
+const epicField = (v) => typeof v === "string" && Object.hasOwn(EPIC_FIELDS, v);
 
 /** Outils permis et arguments permis. Ni suppression, ni temps, ni charge, ni crise. */
 const TOOLS = {
@@ -33,7 +45,7 @@ const TOOLS = {
   chercher_ticket: { q: text(60) },
   creer_ticket: {
     title: text(300),
-    priority: oneOf("CRITIQUE", "HAUTE", "NORMALE", "BASSE"),
+    priority,
     epicId: id,
     parentId: id,
     assigneeId: id,
@@ -42,6 +54,7 @@ const TOOLS = {
   modifier_ticket: { id, description: text(20_000) },
   deplacer_ticket: { id, columnId: id, rank: Number.isSafeInteger },
   commenter_ticket: { id, text: text(10_000) },
+  modifier_projet: { id, field: epicField, value: (v, { field }) => epicField(field) && EPIC_FIELDS[field](v) },
 };
 
 class RelayError extends Error {
@@ -156,7 +169,7 @@ function checkedArgs(tool, args) {
   if (!spec) throw new RelayError(403, "invalid", "Action non permise.");
   const out = {};
   for (const [name, value] of Object.entries(args ?? {})) {
-    if (!Object.hasOwn(spec, name) || !spec[name](value)) throw new RelayError(400, "invalid", `Valeur refusée : ${name}.`);
+    if (!Object.hasOwn(spec, name) || !spec[name](value, args)) throw new RelayError(400, "invalid", `Valeur refusée : ${name}.`);
     out[name] = value;
   }
   return out;

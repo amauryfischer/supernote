@@ -38,8 +38,8 @@ function dropOldDetails(keep: number) {
   for (const { k } of details.slice(keep)) localStorage.removeItem(k);
 }
 
-function writeCache(name: string, data: unknown) {
-  const value = JSON.stringify({ at: Date.now(), data });
+function writeCache(name: string, data: unknown, at = Date.now()) {
+  const value = JSON.stringify({ at, data });
   try {
     localStorage.setItem(CACHE_PREFIX + name, value);
     if (name.includes(".")) dropOldDetails(DETAIL_MAX);
@@ -124,6 +124,19 @@ export function refreshAfterWrite(client: QueryClient, ticketKey: string) {
     [ROOT, "mine"],
   ])
     void client.invalidateQueries({ queryKey });
+}
+
+/** Après la modification d'un epic : la liste et sa fiche la montrent sans relecture, et gardent leur âge. */
+export async function patchEpicCache(client: QueryClient, key: string, patch: Partial<EpicItem>): Promise<void> {
+  const list = [ROOT, "epics"];
+  // Une lecture partie avant l'écriture rapporterait l'ancienne valeur.
+  const reading = client.isFetching({ queryKey: list }) > 0;
+  if (reading) await client.cancelQueries({ queryKey: list });
+  const at = client.getQueryState(list)?.dataUpdatedAt;
+  const epics = client.setQueryData<EpicItem[]>(list, (old) => old?.map((e) => (e.key === key ? { ...e, ...patch } : e)), { updatedAt: at });
+  if (epics) writeCache("epics", epics, at);
+  if (reading) void client.invalidateQueries({ queryKey: list });
+  void client.invalidateQueries({ queryKey: [ROOT, "projet", key] });
 }
 
 export function forgetQueries(client: QueryClient) {

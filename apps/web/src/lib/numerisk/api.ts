@@ -33,13 +33,20 @@ export interface Person {
   name: string;
 }
 
+/** Champ facultatif : absent quand Numérisk ne le fournit pas, vide ou `null` quand il n'est pas rempli. */
 export interface EpicItem {
   id: string;
   key: string;
   title: string;
   status: string;
   priority: string;
+  urgency?: string;
+  startDate?: string;
   targetEnd: string;
+  driveUrl?: string;
+  lastActivity?: string;
+  theme?: { id: string; name: string } | null;
+  stories?: { done: number; total: number } | null;
   owners: string[];
 }
 
@@ -62,6 +69,7 @@ export interface TicketItem {
 export interface EpicDetail extends EpicItem {
   objective: string;
   pole: string;
+  team: Person[];
   tickets: TicketItem[];
 }
 
@@ -118,6 +126,8 @@ function parseTicket(raw: Raw, epic: Raw = obj(raw["epic"])): TicketItem {
   };
 }
 
+const maybe = <T>(raw: Raw, name: string, parse: (v: unknown) => T): T | undefined => (raw[name] === undefined ? undefined : parse(raw[name]));
+
 function parseEpic(raw: Raw): EpicItem {
   return {
     id: str(raw["id"]),
@@ -125,7 +135,13 @@ function parseEpic(raw: Raw): EpicItem {
     title: str(raw["title"]),
     status: str(raw["status"]),
     priority: str(raw["priority"]),
+    urgency: maybe(raw, "urgency", str),
+    startDate: maybe(raw, "startDate", (v) => str(v).slice(0, 10)),
     targetEnd: str(raw["targetEnd"]).slice(0, 10),
+    driveUrl: maybe(raw, "driveUrl", (v) => (/^https?:\/\//i.test(str(v)) ? str(v) : "")),
+    lastActivity: maybe(raw, "lastActivity", (v) => str(v).slice(0, 10)),
+    theme: maybe(raw, "theme", (v) => (str(obj(v)["id"]) ? { id: str(obj(v)["id"]), name: str(obj(v)["name"]) } : null)),
+    stories: maybe(raw, "stories", (v) => (num(obj(v)["total"]) ? { done: num(obj(v)["done"]), total: num(obj(v)["total"]) } : null)),
     owners: arr(raw["owners"]).map((o) => str(o["name"])),
   };
 }
@@ -196,6 +212,7 @@ export async function fetchEpic(key: string): Promise<EpicDetail> {
     ...parseEpic(epic),
     objective: str(epic["objective"]),
     pole: str(obj(epic["pole"])["name"]),
+    team: arr(epic["owners"]).map((o) => ({ id: str(o["id"]), name: str(o["name"]) })),
     tickets: arr(epic["tickets"]).map((t) => parseTicket(t, epic)),
   };
 }
@@ -228,6 +245,8 @@ export async function createTicket(input: NewTicket): Promise<string> {
 
 export const describeTicket = (id: string, description: string) => call("modifier_ticket", { id, description });
 export const moveTicket = (id: string, columnId: string, rank: number) => call("deplacer_ticket", { id, columnId, rank });
+export type EpicField = "title" | "status" | "urgency" | "priority" | "targetEnd" | "ownerIds";
+export const patchEpic = (id: string, field: EpicField, value: string | string[] | null) => call("modifier_projet", { id, field, value });
 export const commentTicket = (id: string, text: string) => call("commenter_ticket", { id, text });
 
 const webBase = () => `${numeriskConfig()?.appUrl ?? ""}/admin/projets/epics/`;

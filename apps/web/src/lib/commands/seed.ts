@@ -77,13 +77,22 @@ export function buildSeedCommands(deps: SeedCommandDeps): Command[] {
       run: () => navigate("/agenda"),
     },
     {
+      id: "nav.projets.tableau",
+      label: "Projets : tableau",
+      icon: "kanban",
+      group: "navigation",
+      keywords: ["projets", "numerisk", "tableau", "epic", "admin"],
+      when: numeriskEnabled,
+      run: () => navigate("/projets?vue=tableau"),
+    },
+    {
       id: "nav.projets",
       label: "Projets : mes tickets",
       icon: "kanban",
       group: "navigation",
       keywords: ["projets", "numerisk", "ticket", "kanban"],
       when: numeriskEnabled,
-      run: () => navigate("/projets"),
+      run: () => navigate("/projets?vue=moi"),
     },
     {
       id: "nav.projets.epics",

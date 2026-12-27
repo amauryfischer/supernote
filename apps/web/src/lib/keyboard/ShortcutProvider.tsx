@@ -108,9 +108,10 @@ export function ShortcutProvider({ children }: { children: React.ReactNode }) {
       }
 
       // Menu, liste ou popover ouvert (non modal) : les lettres y font de la recherche par frappe.
+      // Case de grille modifiable : la première lettre ouvre la saisie.
       const typing =
         isTyping(e.target) ||
-        (e.target instanceof HTMLElement && !!e.target.closest("[role='menu'], [role='listbox'], [role='dialog']:not([aria-modal='true'])"));
+        (e.target instanceof HTMLElement && !!e.target.closest("[role='menu'], [role='listbox'], [role='dialog']:not([aria-modal='true']), [role='gridcell']:not([aria-readonly='true'])"));
       const modalOpen = !!document.querySelector("[aria-modal='true']");
       const eligible = (entry: ShortcutRegistryEntry) => {
         const scope = entry.shortcut.scope ?? "global";

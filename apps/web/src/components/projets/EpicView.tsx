@@ -4,10 +4,12 @@ import { useState } from "react";
 import { ArrowSquareOut, BookmarkSimple, Plus } from "@phosphor-icons/react";
 import { Button, EmptyState } from "@supernote/ui";
 import { EPIC_STATUS, epicUrl, type EpicDetail, type TicketItem } from "@/lib/numerisk/api";
+import { useEpicMails } from "@/lib/numerisk/links";
 import { openTicketPanel } from "@/lib/numerisk/panel";
 import { useEpic } from "@/lib/numerisk/queries";
 import { useNumerisk } from "@/lib/numerisk/session";
 import { Freshness, StateIcon, TicketKey, errorText } from "./bits";
+import { MailLinks } from "./MailLinks";
 import { Loading } from "./states";
 import { TicketRow } from "./TicketRow";
 import { Trame, tally } from "./Trame";
@@ -26,6 +28,7 @@ export function EpicView({ epicKey, onOpenTicket }: { epicKey: string; onOpenTic
 
 function Content({ epic, query, onOpenTicket }: { epic: EpicDetail; query: ReturnType<typeof useEpic>; onOpenTicket: (key: string) => void }) {
   const { status } = useNumerisk();
+  const mails = useEpicMails(epic.key);
   const [showDone, setShowDone] = useState(false);
   const [person, setPerson] = useState("");
   const plain = epic.tickets.filter((t) => !t.story);
@@ -88,6 +91,8 @@ function Content({ epic, query, onOpenTicket }: { epic: EpicDetail; query: Retur
           )}
         </div>
       </header>
+
+      <MailLinks mails={mails} showTicket />
 
       {!plain.length && !stories.length && <p className="text-[13px]" style={{ color: "var(--text-muted)" }}>Cet epic n'a pas encore de ticket.</p>}
 
