@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, forwardRef, useImperativeHandle, type ReactNode } from "react";
 import { spanLabel } from "@/lib/mail-age";
-import { ArrowSquareOut, Plus, X, PaperPlaneTilt, Quotes, Paperclip, Star, Envelope, ArrowBendUpRight, Sparkle, MagicWand, ArrowsClockwise, CaretUp, DotsThreeVertical, Copy, Image as ImageIcon, SpeakerSlash, UserMinus, UserPlus, WarningCircle, ShareNetwork, ArrowBendUpLeft, ArrowBendDoubleUpLeft, FilePlus, ListChecks, Database, CaretRight, NotePencil, PencilSimple, HighlighterCircle, Snowflake, WarningOctagon } from "@phosphor-icons/react";
+import { ArrowSquareOut, Plus, X, PaperPlaneTilt, Quotes, Paperclip, Star, Envelope, ArrowBendUpRight, Sparkle, MagicWand, ArrowsClockwise, CaretUp, DotsThreeVertical, Copy, Image as ImageIcon, SpeakerSlash, UserMinus, UserPlus, WarningCircle, ShareNetwork, ArrowBendUpLeft, ArrowBendDoubleUpLeft, FilePlus, ListChecks, Database, CaretRight, NotePencil, PencilSimple, HighlighterCircle, Kanban, Snowflake, WarningOctagon } from "@phosphor-icons/react";
 import { ThreadAnnotations, ThreadHighlights, type AnnotationEditing } from "./ThreadAnnotations";
 import { useMailAnnotations } from "./useMailAnnotations";
 import { Spinner, Popover } from "@heroui/react";
@@ -128,6 +128,9 @@ import { useNavigate } from "react-router-dom";
 import { useMobileBottomBar } from "@/components/shell/shell-chrome-context";
 import { LabelPicker } from "./LabelPicker";
 import { shortcutKey } from "@/lib/mail-shortcuts";
+import { MailTickets } from "@/components/projets/MailTickets";
+import { openTicketPanel } from "@/lib/numerisk/panel";
+import { useNumerisk } from "@/lib/numerisk/session";
 import { useKeyboardViewport } from "@/hooks/useKeyboardOpen";
 import { findTextRanges, paintHighlights, selectionWithin, MAIL_MARK } from "@/lib/mail-highlight";
 import { presendWarnings } from "@/lib/mail-presend";
@@ -353,6 +356,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
     ref,
   ) {
   const { settings } = useSettings();
+  const numerisk = useNumerisk().enabled;
   const clientId = settings.googleDrive.clientId.trim();
   const { toast } = useToast();
   const navigate = useNavigate();
@@ -1407,6 +1411,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
     );
   }
   const subject = thread.messages[0]?.subject;
+  const ticketThread = { accountId: selfEmail ?? "", threadId: thread.id, subject: subject ?? "" };
   const firstMsg = thread.messages[0]!;
   const self = (selfEmail ?? "").toLowerCase();
   // Pour l'enrichissement : dernier message du correspondant (pas « moi »).
@@ -1954,6 +1959,21 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
               Label
             </Button>
           </Tooltip>
+          {numerisk && !embedded && selfEmail && (
+            <Tooltip content={`Lier ou créer un ticket Numérisk (${shortcutKey("ticket")})`}>
+              <Button
+                variant="ghost"
+                size="icon"
+                onPress={() => openTicketPanel({ thread: ticketThread })}
+                aria-label={`Lier ou créer un ticket Numérisk (touche ${shortcutKey("ticket")})`}
+                className="flex h-5 min-h-5 w-auto min-w-0 items-center justify-center gap-1 rounded-full px-2 text-[11px] max-md:h-8 max-md:min-h-8"
+                style={{ border: "1px dashed var(--border)", color: "var(--text-muted)" }}
+              >
+                <Plus size={11} weight="bold" />
+                Ticket
+              </Button>
+            </Tooltip>
+          )}
         </div>
 
       </div>
@@ -1966,6 +1986,15 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
           annotation={annotation}
           editing={annotationEditing}
           onEditingChange={setAnnotationEditing}
+        />
+      )}
+
+      {!embedded && selfEmail && (
+        <MailTickets
+          accountId={selfEmail}
+          thread={thread}
+          subject={subject ?? ""}
+          onArchive={can("archive") ? () => triageFromMenu("archive") : undefined}
         />
       )}
 
@@ -2073,6 +2102,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
         forwardNotes={(id) => forwardsById.get(id)?.map((f) => forwardLabel(f, selfEmail))}
         highlights={annotation?.highlights}
         onHighlight={!embedded && selfEmail ? addHighlight : undefined}
+        onTicket={numerisk && !embedded && selfEmail ? (text) => openTicketPanel({ thread: ticketThread, selection: text, mode: "create" }) : undefined}
         focus={messageFocus}
         cold={cold}
       />
@@ -2776,6 +2806,7 @@ function ThreadTrunk({
   forwardNotes,
   highlights = [],
   onHighlight,
+  onTicket,
   focus,
   cold = false,
 }: {
@@ -2785,6 +2816,7 @@ function ThreadTrunk({
   forwardNotes: (messageId: string) => Array<{ label: string; title: string }> | undefined;
   highlights?: readonly MailHighlight[];
   onHighlight?: (messageId: string, text: string) => void;
+  onTicket?: ((text: string) => void) | undefined;
   /** Saut demandé vers un message (n change à chaque demande, même message compris). */
   focus?: { id: string; n: number } | null;
   cold?: boolean;
@@ -2904,6 +2936,7 @@ function ThreadTrunk({
                   reply={reply}
                   marks={marksOf(m.id)}
                   onHighlight={onHighlight ? (text) => onHighlight(m.id, text) : undefined}
+                  onTicket={onTicket}
                 />
               ) : (
                 <Button
@@ -2958,6 +2991,7 @@ function MessageBubble({
   reply = "",
   marks = "",
   onHighlight,
+  onTicket,
 }: {
   message: EmailMessage;
   kind: BubbleKind;
@@ -2969,6 +3003,8 @@ function MessageBubble({
   /** Passages surlignés de ce message, joints par \u0000. */
   marks?: string;
   onHighlight?: (text: string) => void;
+  /** Crée un ticket Numérisk avec le passage sélectionné. */
+  onTicket?: ((text: string) => void) | undefined;
 }) {
   // Dernière sélection dans ce message. Toucher le bouton efface la sélection avant le clic :
   // on la garde un instant pour qu'il sache encore quoi surligner.
@@ -2976,7 +3012,7 @@ function MessageBubble({
   const clearSelTimer = useRef<number | undefined>(undefined);
   const onSelectText = useCallback((text: string) => {
     window.clearTimeout(clearSelTimer.current);
-    if (text) setSelected(text.slice(0, 500));
+    if (text) setSelected(text);
     else clearSelTimer.current = window.setTimeout(() => setSelected(""), 1500);
   }, []);
   useEffect(() => () => window.clearTimeout(clearSelTimer.current), []);
@@ -3087,12 +3123,30 @@ function MessageBubble({
                   className="sn-hit -my-1 h-6 min-h-6 gap-1 px-1.5 font-sans text-[11px]"
                   style={{ color: "var(--text-primary)" }}
                   onPress={() => {
-                    onHighlight(selected);
+                    onHighlight(selected.slice(0, 500));
                     setSelected("");
                   }}
                 >
                   <HighlighterCircle size={13} aria-hidden />
                   Surligner
+                </Button>
+              </Tooltip>
+            )}
+            {selected && onTicket && (
+              <Tooltip content="Créer un ticket Numérisk avec la sélection">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label="Créer un ticket avec la sélection"
+                  className="sn-hit -my-1 h-6 min-h-6 gap-1 px-1.5 font-sans text-[11px]"
+                  style={{ color: "var(--text-primary)" }}
+                  onPress={() => {
+                    onTicket(selected);
+                    setSelected("");
+                  }}
+                >
+                  <Kanban size={13} aria-hidden />
+                  Ticket
                 </Button>
               </Tooltip>
             )}

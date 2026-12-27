@@ -29,6 +29,8 @@ import {
   SetCommitmentsOutput,
   SetAnnotationInput,
   SetAnnotationOutput,
+  SetTicketLinkInput,
+  SetTicketLinkOutput,
   SetReturnInput,
   SetReturnOutput,
   SetCoolingMarksInput,
@@ -157,6 +159,14 @@ export const mailRouter = router({
     .output(SetAnnotationOutput)
     .mutation(() => {
       throw notImplemented("mail.setAnnotation");
+    }),
+
+  /** Link a thread to a Numérisk ticket, or refresh its last known state (mail_ticket entity, synced). */
+  setTicketLink: publicProcedure
+    .input(SetTicketLinkInput)
+    .output(SetTicketLinkOutput)
+    .mutation(() => {
+      throw notImplemented("mail.setTicketLink");
     }),
 
   /** Set or clear the due date of a snoozed / followed-up thread (mail_return entity, synced). */

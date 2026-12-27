@@ -97,6 +97,9 @@ export const router: any = createBrowserRouter([
       // invitée du partage par lien), servi en priorité par le serveur pour
       // toute requête sans extension sur ce chemin exact.
       { path: "partage", lazy: lazyPage(() => import("./app/share/page")) },
+      // ── Projets (Numérisk) ────────────────────────────────────────────
+      { path: "projets", lazy: lazyPage(() => import("./app/projets/page")) },
+      { path: "numerisk/callback", lazy: lazyPage(() => import("./app/projets/callback/page")) },
       { path: "agenda", lazy: lazyPage(() => import("./app/agenda/page")) },
       { path: "carte", lazy: lazyPage(() => import("./app/carte/page")) },
 

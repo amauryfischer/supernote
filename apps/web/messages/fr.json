@@ -35,6 +35,7 @@
     "garden": "Jardin",
     "todos": "Todos",
     "habits": "Habitudes",
+    "projets": "Projets",
     "campfire": "Feu de camp",
     "contacts": "Contacts",
     "projects": "Projets",
@@ -267,6 +268,7 @@
       "schemas": "Schémas",
       "googleDrive": "Google Drive",
       "gmail": "Gmail",
+      "numerisk": "Numérisk",
       "coda": "Coda",
       "about": "À propos"
     },

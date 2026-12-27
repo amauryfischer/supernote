@@ -16,6 +16,7 @@ import { LocaleProvider } from "@/i18n/LocaleProvider";
 import { ShortcutProvider } from "@/lib/keyboard/ShortcutProvider";
 import { CommandSurface } from "@/components/command";
 import { NavProgress, ShellChromeProvider } from "@/components/shell";
+import { TicketPanelHost } from "@/components/projets/TicketPanelHost";
 import { OnboardingTour } from "@/components/onboarding/OnboardingTour";
 import { VaultInitBanner } from "@/lib/vault/VaultInitBanner";
 import { PwaBootstrap } from "@/lib/pwa/PwaBootstrap";
@@ -62,6 +63,7 @@ export function RootLayout() {
                 <AutomationNotificationBridge />
                 {/* Cmd+K command palette + seed commands */}
                 <CommandSurface />
+                <TicketPanelHost />
                 {/* Sons d'interface (check, save, celebration) — joue les
                     CustomEvents "supernote:ui-sound" si le réglage
                     Notifications → sons est actif. */}

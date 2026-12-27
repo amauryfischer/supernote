@@ -19,6 +19,7 @@ import {
   type NavItem,
   type NavGate,
 } from "@/lib/navigation/catalog";
+import { useNumerisk } from "@/lib/numerisk/session";
 
 // NotificationCenter is heavy and only mounts when the panel is open. Loading
 // it lazily keeps the initial sidebar bundle small (Turbopack can tree-shake
@@ -48,12 +49,14 @@ export const Sidebar = memo(function Sidebar() {
   // Le hook renvoie 0 (donc pas de badge) tant que Gmail n'est pas connecté.
   const mailUnread = useInboxUnreadCount();
   const coldCount = useColdCount();
+  const numeriskEnabled = useNumerisk().enabled;
   const gateEnabled: Record<NavGate, boolean> = {
     routines: routinesEnabled,
+    numerisk: numeriskEnabled,
   };
   const isItemVisible = useCallback(
     (item: NavItem) => (item.gate ? gateEnabled[item.gate] : true),
-    [routinesEnabled],
+    [routinesEnabled, numeriskEnabled],
   );
   // Show the active vault name in the brand header. In Electron the PWA hook
   // is bypassed (vault === null) and we fall back to the static product name.

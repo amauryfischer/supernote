@@ -85,6 +85,7 @@ import { ownsKeyboard, useMailKeyboard } from "@/components/mail/useMailKeyboard
 import { ActiveTunnel, CampfireTunnel } from "@/components/tunnel/Tunnel";
 import type { TunnelEntry } from "@/components/tunnel/useTunnelQueue";
 import { useMailList, DEFAULT_MAIL_QUERY } from "@/components/mail/useMailList";
+import { openTicketPanel } from "@/lib/numerisk/panel";
 import { useMailAnnotations } from "@/components/mail/useMailAnnotations";
 import { useMailMirror } from "@/components/mail/useMailMirror";
 import { useMailDrafts } from "@/components/mail/useMailDrafts";
@@ -2377,6 +2378,16 @@ export default function MailPage() {
       const id = targetThreadId();
       if (id) triageThread(id, action);
     };
+    const openTicket = (mode: "link" | "done") => {
+      if (!accountId) return;
+      const row = selectedThreadId || activeGroup ? undefined : shownRows[selectedRowIndex];
+      const many = selectedThreadIds.size > 0 && !selectedThreadId ? itemsOf([...selectedThreadIds]) : row?.kind === "group" ? row.items : [];
+      const id = targetThreadId();
+      const [thread, ...others] = many.length
+        ? many.map((it) => ({ accountId, threadId: it.id, subject: it.subject }))
+        : id ? [{ accountId, threadId: id, subject: targetSubject() }] : [];
+      if (thread) openTicketPanel({ thread, others, mode });
+    };
     return {
       next: () => moveCursor(1),
       prev: () => moveCursor(-1),
@@ -2449,6 +2460,8 @@ export default function MailPage() {
         const id = targetThreadId();
         if (id && !inDrafts) void runBulkAction("todo", [id]);
       },
+      ticket: () => openTicket("link"),
+      ticketDone: () => openTicket("done"),
       mute: () => {
         const id = targetThreadId();
         if (!id || !triageAllowed("archive", labelsOf(id) ?? [INBOX_LABEL])) return;
@@ -2513,6 +2526,7 @@ export default function MailPage() {
     submitSearch,
     targetThreadId,
     selectedThreadIds,
+    itemsOf,
     runBulkAction,
     triageGroup,
     targetSubject,

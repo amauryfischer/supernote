@@ -91,6 +91,14 @@ Appels REST directs depuis le navigateur, token GIS mis en cache par couverture 
 
 Les écritures (triage, labels, étoile, lu) passent par l'outbox `mail_outbox` : échec réseau, jeton, 429 ou 5xx ne comptent pas comme tentative, un refus 4xx attend avec backoff. Pas de poll : la vidange part sur `MAIL_OUTBOX_EVENT` (`lib/mail-mirror.ts`), `online`, `visibilitychange`, la reconnexion et le vault prêt. `MailFollowupRunner`, monté dans toute l'app, porte aussi le réveil des reports et les relances.
 
+## Projets Numérisk
+
+Relais `apps/web/numerisk-backend.mjs` (`/api/numerisk/{config,token,revoke,call}`) vers `/mcp` et `/oauth` de Numérisk seulement : même origine, liste blanche d'outils, ni jeton ni contenu dans les journaux. Actif avec `NUMERISK_OAUTH_CLIENT_ID` (`NUMERISK_URL` ne sert qu'aux essais) ; sans lui, la fonction est invisible. Côté client, `src/lib/numerisk/` : `session.ts` (PKCE, jetons en `localStorage` seulement, rotation sous `navigator.locks`), `queries.ts` (dernier état gardé sur l'appareil ; exclu de l'invalidation globale de `lib/trpc/Provider.tsx`, car Numérisk compte 120 lectures par minute), `once.ts` (création et commentaire envoyés une seule fois : trace dans `supernote.numerisk.draft.sent.*`, verrou entre onglets, relecture jusqu'à 30 s avant tout renvoi, question posée si le titre existe déjà), `actions.ts` (déplacer, annuler, commenter). Se déconnecter efface tout `supernote.numerisk.*` sauf la configuration, brouillons compris.
+
+⚠️ Quotas : Numérisk compte 20 `/oauth/token` et 600 `/mcp` par minute et par IP, celle de notre serveur étant commune à tous. Le relais signe donc les jetons qu'il rend (HMAC, `SHARE_SECRET`) : un appel `/call` sans marque valable est refusé sans partir, et un inconnu n'entame que la part des nouvelles connexions (8 par minute), jamais celle des rafraîchissements.
+
+ Le lien mail ↔ ticket est l'entité système `mail_ticket`, écrite par `mail.setTicketLink` ; délier pose `mt_off`.
+
 ## Google Agenda
 
 Même mécanique de jeton que Gmail via `googleRequest`, état de reconnexion suivi par famille de scopes (`googleReconnectRequired("calendar")`). Scopes `calendar.events` et `calendar.calendarlist.readonly`. `lib/gcal.ts` parle à l'API v3 ; `lib/calendar-sync.ts` vide `cal_outbox` puis tire une fenêtre glissante J−60 → J+180 par agenda coché : complète une fois par jour, delta par `updatedMin` + `showDeleted` sinon. ⚠️ Pas de `syncToken` : Google l'interdit avec `timeMin`/`timeMax`. `CalendarRunner` (monté dans `RootLayout.tsx`) synchronise toutes les 5 min et au retour sur l'onglet, **seulement avec un jeton en cache** : sans jeton, `/agenda` affiche « Synchro en pause · Reprendre » (le clic est le geste qui autorise la popup GIS). Une demande de synchro pendant un tour en cours en relance un seul derrière lui. Les écritures passent `sendUpdates=all` (invités prévenus), sauf le glisser dans la grille (`sendUpdates: "none"` dans le payload de l'outbox).

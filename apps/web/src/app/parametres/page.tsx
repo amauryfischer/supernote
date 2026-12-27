@@ -15,6 +15,7 @@ import {
   FloppyDisk,
   BookmarkSimple,
   Database,
+  Kanban,
   Table,
   EnvelopeSimple,
 } from "@phosphor-icons/react";
@@ -35,6 +36,7 @@ import {
   GoogleDriveTab,
   GmailTab,
   CodaTab,
+  NumeriskTab,
 } from "@/components/settings";
 import type { SettingsTab } from "@/components/settings";
 import { useTranslations } from "next-intl";
@@ -58,6 +60,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "google-drive", labelKey: "settings.tabs.googleDrive", icon: Database },
   { id: "gmail", labelKey: "settings.tabs.gmail", icon: EnvelopeSimple },
   { id: "coda", labelKey: "settings.tabs.coda", icon: Table },
+  { id: "numerisk", labelKey: "settings.tabs.numerisk", icon: Kanban },
   { id: "about", labelKey: "settings.tabs.about", icon: Info },
 ];
 
@@ -75,6 +78,7 @@ function TabContent({ active, onOpenSync }: { active: SettingsTab; onOpenSync: (
     case "google-drive": return <GoogleDriveTab />;
     case "gmail": return <GmailTab />;
     case "coda": return <CodaTab />;
+    case "numerisk": return <NumeriskTab />;
     case "about": return <AboutTab />;
   }
 }
@@ -95,7 +99,7 @@ function SettingsContent() {
   // Mobile chrome — publish the active section name as the page title
   useMobileTitle(isMobile ? t("settings.title") : null, isMobile ? t(activeItem.labelKey) : null);
   const saveable =
-    activeTab !== "about" && activeTab !== "templates" && activeTab !== "schemas";
+    activeTab !== "about" && activeTab !== "templates" && activeTab !== "schemas" && activeTab !== "numerisk";
   // Sous md, « Enregistrer » monte dans la barre du haut : seul sur sa rangée,
   // il coûtait 60px de hauteur à chaque onglet.
   useMobileHeaderActions(

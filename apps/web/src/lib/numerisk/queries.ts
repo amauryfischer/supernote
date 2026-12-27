@@ -1,0 +1,134 @@
+import { useQuery, type QueryClient, type UseQueryResult } from "@tanstack/react-query";
+import {
+  epicKeyOf,
+  fetchEpic,
+  fetchEpics,
+  fetchMine,
+  fetchPeople,
+  fetchTicket,
+  searchTickets,
+  type EpicDetail,
+  type EpicItem,
+  type Person,
+  type TicketDetail,
+  type TicketItem,
+} from "./api";
+import { refreshLinks } from "./links";
+import { CACHE_PREFIX, useNumerisk } from "./session";
+
+const ROOT = "numerisk";
+/** Fiches gardées sur l'appareil, les plus anciennes sortent ; les listes restent. */
+const DETAIL_MAX = 40;
+
+function readCache<T>(name: string): { at: number; data: T } | null {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(CACHE_PREFIX + name) ?? "null");
+    const entry = raw as { at?: unknown; data?: unknown } | null;
+    return entry && typeof entry.at === "number" && entry.data ? { at: entry.at, data: entry.data as T } : null;
+  } catch {
+    return null;
+  }
+}
+
+function dropOldDetails(keep: number) {
+  const details = Object.keys(localStorage)
+    .filter((k) => k.startsWith(`${CACHE_PREFIX}ticket.`) || k.startsWith(`${CACHE_PREFIX}projet.`))
+    .map((k) => ({ k, at: readCache(k.slice(CACHE_PREFIX.length))?.at ?? 0 }))
+    .sort((a, b) => b.at - a.at);
+  for (const { k } of details.slice(keep)) localStorage.removeItem(k);
+}
+
+function writeCache(name: string, data: unknown) {
+  const value = JSON.stringify({ at: Date.now(), data });
+  try {
+    localStorage.setItem(CACHE_PREFIX + name, value);
+    if (name.includes(".")) dropOldDetails(DETAIL_MAX);
+  } catch {
+    dropOldDetails(5);
+    try {
+      localStorage.setItem(CACHE_PREFIX + name, value);
+    } catch {
+      /* stockage plein : cet écran attendra le réseau au prochain démarrage */
+    }
+  }
+}
+
+/** Dernier état gardé sur l'appareil affiché tout de suite, rafraîchi derrière. */
+function useCached<T>(name: string, fetcher: () => Promise<T>, opts: { enabled?: boolean; load?: boolean; staleTime?: number } = {}): UseQueryResult<T> {
+  const { enabled, status } = useNumerisk();
+  const wanted = opts.enabled ?? true;
+  return useQuery({
+    queryKey: [ROOT, ...name.split(".")],
+    queryFn: async () => {
+      const data = await fetcher();
+      writeCache(name, data);
+      return data;
+    },
+    enabled: enabled && status === "connected" && wanted && (opts.load ?? true),
+    initialData: () => (wanted ? readCache<T>(name)?.data : undefined),
+    initialDataUpdatedAt: () => readCache<T>(name)?.at,
+    staleTime: opts.staleTime ?? 60_000,
+    refetchOnWindowFocus: true,
+    networkMode: "always",
+  });
+}
+
+export const useMyTickets = (enabled = true) =>
+  useCached<TicketItem[]>("mine", async () => {
+    const tickets = await fetchMine();
+    void refreshLinks(tickets);
+    return tickets;
+  }, { enabled });
+
+export const useEpics = (enabled = true) => useCached<EpicItem[]>("epics", fetchEpics, { enabled, staleTime: 5 * 60_000 });
+
+export const usePeople = (enabled = true) => useCached<Person[]>("people", fetchPeople, { enabled, staleTime: 60 * 60_000 });
+
+/** La liste d'un epic ne dit pas quelles colonnes valent « terminé » ; la fiche d'un de ses tickets, si. */
+async function fetchEpicStates(key: string): Promise<EpicDetail> {
+  const epic = await fetchEpic(key);
+  const first = epic.tickets[0];
+  const siblings = first ? await fetchTicket(first.key).then((t) => t.siblings, () => []) : [];
+  const states = new Map(siblings.map((s) => [s.id, s.category]));
+  return { ...epic, tickets: epic.tickets.map((t) => ({ ...t, category: states.get(t.id) ?? "" })) };
+}
+
+/** `load: false` : montre le dernier état gardé, sans rien demander. */
+export const useEpic = (key: string | null | undefined, opts: { staleTime?: number; load?: boolean } = {}) =>
+  useCached<EpicDetail>(`projet.${key ?? ""}`, () => fetchEpicStates(key!), { enabled: Boolean(key), ...opts });
+
+export const useTicket = (key: string | null | undefined) =>
+  useCached<TicketDetail>(`ticket.${key ?? ""}`, async () => {
+    const ticket = await fetchTicket(key!);
+    void refreshLinks([ticket]);
+    return ticket;
+  }, { enabled: Boolean(key) });
+
+export function useTicketSearch(q: string) {
+  const { enabled, status } = useNumerisk();
+  const query = q.trim();
+  return useQuery({
+    queryKey: [ROOT, "search", query.toLowerCase()],
+    queryFn: () => searchTickets(query),
+    enabled: enabled && status === "connected" && query.length >= 2,
+    staleTime: 60_000,
+    networkMode: "always",
+  });
+}
+
+/** Après une écriture : la fiche, son epic et mes tickets sont relus. */
+export function refreshAfterWrite(client: QueryClient, ticketKey: string) {
+  for (const queryKey of [
+    [ROOT, "ticket", ticketKey],
+    [ROOT, "projet", epicKeyOf(ticketKey)],
+    [ROOT, "mine"],
+  ])
+    void client.invalidateQueries({ queryKey });
+}
+
+export function forgetQueries(client: QueryClient) {
+  void client.cancelQueries({ queryKey: [ROOT] });
+  // Le `null` prévient les écrans ouverts, qui se redessinent sur une mémoire vide.
+  client.setQueriesData({ queryKey: [ROOT] }, null);
+  client.removeQueries({ queryKey: [ROOT] });
+}

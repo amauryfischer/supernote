@@ -29,3 +29,4 @@ export { SchemasTab } from "./tabs/SchemasTab";
 export { GoogleDriveTab } from "./tabs/GoogleDriveTab";
 export { GmailTab } from "./tabs/GmailTab";
 export { CodaTab } from "./tabs/CodaTab";
+export { NumeriskTab } from "./tabs/NumeriskTab";

@@ -308,6 +308,26 @@ export type SetAnnotationInput = z.infer<typeof SetAnnotationInput>;
 export const SetAnnotationOutput = z.object({ ok: z.boolean() });
 export type SetAnnotationOutput = z.infer<typeof SetAnnotationOutput>;
 
+// ── mail.setTicketLink ─────────────────────────────────────────────────────
+// Lien fil ↔ ticket Numérisk et dernier état connu du ticket : entité mail_ticket.
+// Champ absent = inchangé.
+
+export const SetTicketLinkInput = z.object({
+  accountId: z.string(),
+  threadId: z.string(),
+  key: z.string(),
+  title: z.string().optional(),
+  state: z.string().optional(),
+  column: z.string().optional(),
+  assignee: z.string().optional(),
+  subject: z.string().optional(),
+  off: z.boolean().optional(),
+});
+export type SetTicketLinkInput = z.infer<typeof SetTicketLinkInput>;
+
+export const SetTicketLinkOutput = z.object({ ok: z.boolean() });
+export type SetTicketLinkOutput = z.infer<typeof SetTicketLinkOutput>;
+
 // ── mail.setReturn ─────────────────────────────────────────────────────────
 // Report ou relance d'un fil : entité mail_return, lue par les autres appareils et par le serveur.
 

@@ -27,6 +27,7 @@ import {
   Gear,
   Graph,
   GridNine,
+  Kanban,
   Fire,
   Lightning,
   Robot,
@@ -40,7 +41,7 @@ import {
 export type NavGroupId = "navigation" | "knowledge" | "tools";
 
 /** Gate de visibilité — même sémantique appliquée sur toutes les surfaces. */
-export type NavGate = "routines";
+export type NavGate = "routines" | "numerisk";
 
 export interface NavItem {
   href: string;
@@ -74,6 +75,7 @@ export const NAV_HEADERLESS_GROUPS: ReadonlySet<NavGroupId> = new Set<NavGroupId
 export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/mail", labelKey: "nav.mail", icon: EnvelopeSimple, group: "navigation", shortcut: "g m" },
   { href: "/agenda", labelKey: "nav.agenda", icon: CalendarBlank, group: "navigation", shortcut: "g a" },
+  { href: "/projets", labelKey: "nav.projets", icon: Kanban, group: "navigation", gate: "numerisk", shortcut: "g p" },
   { href: "/ai", labelKey: "nav.ai", icon: Robot, group: "navigation", shortcut: "g o" },
 
   { href: "/notes", labelKey: "nav.notes", icon: FileText, group: "knowledge", shortcut: "g n" },
