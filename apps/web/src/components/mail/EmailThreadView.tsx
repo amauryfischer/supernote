@@ -2543,7 +2543,7 @@ function senderTint(key: string): { bg: string; border: string; ink: string } {
 const MAIL_FRAME_CSS = `
 html, body { margin: 0; padding: 0; overflow: hidden; }
 body { font-size: 14px; line-height: 1.5; overflow-wrap: break-word; }
-#sn-root { transform-origin: 0 0; }
+#sn-root { transform-origin: 0 0; box-sizing: border-box; }
 img { max-width: 100%; height: auto; }
 pre { white-space: pre-wrap; word-break: break-word; }
 blockquote { margin: 0.5em 0; padding-left: 0.75em; border-left: 2px solid rgb(128 128 128 / 0.4); }
@@ -2614,7 +2614,10 @@ function MailHtmlFrame({
         root.style.width = "";
         root.style.transform = "";
         const avail = iframe.clientWidth;
-        const natural = Math.max(root.scrollWidth, root.offsetWidth);
+        // scrollWidth s'arrête au bord droit du contenu : on rend la marge droite du conteneur,
+        // sinon le gabarit mis à l'échelle déborde d'autant et perd sa symétrie.
+        const padRight = parseFloat(getComputedStyle(root).paddingRight) || 0;
+        const natural = root.scrollWidth > root.offsetWidth ? root.scrollWidth + padRight : root.offsetWidth;
         const scale = natural > avail && avail > 0 ? avail / natural : 1;
         if (scale < 1) {
           root.style.width = `${natural}px`;
@@ -2656,8 +2659,21 @@ function MailHtmlFrame({
       };
     };
     iframe.addEventListener("load", setup);
-    if (iframe.contentDocument?.readyState === "complete") setup();
+    const initialDoc = iframe.contentDocument;
+    if (initialDoc?.readyState === "complete") setup();
+    // `load` attend toutes les images : un serveur lent laisserait le texte masqué.
+    // Borné : remonté sur un document déjà chargé, aucun nouveau document ne viendra.
+    const deadline = performance.now() + 5000;
+    let frame = requestAnimationFrame(function whenParsed(now) {
+      const doc = iframe.contentDocument;
+      if (doc && doc !== initialDoc && doc.readyState !== "loading") setup();
+      else if (now < deadline) frame = requestAnimationFrame(whenParsed);
+    });
+    const stopWaiting = () => cancelAnimationFrame(frame);
+    iframe.addEventListener("load", stopWaiting);
     return () => {
+      stopWaiting();
+      iframe.removeEventListener("load", stopWaiting);
       iframe.removeEventListener("load", setup);
       cleanup();
     };

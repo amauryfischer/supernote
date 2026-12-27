@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { withInbox, workerCall, MESSAGE } from "./helpers";
+import { withInbox, workerCall, MESSAGE, withUndoSend } from "./helpers";
 
 // Trois vraies questions, une politesse (écartée), une signature (écartée).
 const BODY = [
@@ -22,15 +22,17 @@ const QUESTIONS_MESSAGE = {
   },
 };
 
-async function openThread(page: Page): Promise<void> {
+async function openThread(page: Page, opts: { undoSend?: boolean } = {}): Promise<void> {
   await withInbox(page, [QUESTIONS_MESSAGE]);
+  if (opts.undoSend) await withUndoSend(page);
   await page.goto("/mail");
   await page.getByText("Compte rendu réunion").first().click();
 }
 
 test.describe("27 — parapheur", () => {
   test("r ouvre les questions, une touche par réponse, la promesse suivie devient une tâche datée", async ({ page }) => {
-    await openThread(page);
+    // Délai d'annulation rétabli : c'est son toast qui porte « Réponse envoyée · … ».
+    await openThread(page, { undoSend: true });
     await expect(page.getByRole("button", { name: /3\s*questions/ })).toBeVisible({ timeout: 20_000 });
 
     await page.keyboard.press("r");

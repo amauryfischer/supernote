@@ -2131,6 +2131,23 @@ main:has(.sn-campfire-scene) {
   }
 }
 
+/* ── Popovers ancrés à une barre d'outils (Bases : filtre, tri, format, pivot) ──
+ * Bureau : ancrés sous leur bouton, largeur propre. Téléphone : leur largeur
+ * (360-520px) dépasse l'écran. L'ancre redevient statique, le popover se cale
+ * alors sur la barre (son ancêtre positionné) et prend toute sa largeur ; sa
+ * position verticale reste celle du flux, juste sous la rangée du bouton. */
+@media (max-width: 767px) {
+  .sn-toolbar-pop-anchor { position: static; }
+  .sn-toolbar-pop {
+    left: 8px !important;
+    right: 8px !important;
+    width: auto !important;
+    min-width: 0 !important;
+    max-height: 60dvh;
+    overflow-y: auto;
+  }
+}
+
 @keyframes sn-overlay-in {
   from { opacity: 0; transform: translateY(8px) scale(0.985); }
   to   { opacity: 1; transform: translateY(0)   scale(1); }

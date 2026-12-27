@@ -176,6 +176,11 @@ export function buildGmailBatchResponse(
   return { contentType: `multipart/mixed; boundary=${boundary}`, body: parts.join("") + `--${boundary}--` };
 }
 
+/** Vrai pour la recherche Gmail des notes à soi (`in:inbox from:me to:me`) lancée par `useSelfNotes`. */
+export function isSelfNotesSearch(url: URL): boolean {
+  return url.pathname.endsWith("/threads") && (url.searchParams.get("q") ?? "").includes("from:me to:me");
+}
+
 /** Boîte Gmail d'un seul fil ; Agenda et Drive vides. `messages` remplace le contenu du fil, GET direct comme batch. */
 export async function withInbox(page: Page, messages?: unknown[]): Promise<void> {
   await bootCloud(page, { googleAccount: "moi@exemple.fr" });
@@ -188,9 +193,25 @@ export async function withInbox(page: Page, messages?: unknown[]): Promise<void>
       );
       return route.fulfill({ status: 200, contentType, body });
     }
+    // Recherche des notes à soi (useSelfNotes) : la boîte simulée n'en contient pas. Sans ce
+    // cas, `/threads` rend le fil quel que soit `q` et la ligne devient une « Note à moi ».
+    if (isSelfNotesSearch(url)) return route.fulfill({ json: { threads: [] } });
     return route.fulfill({ json: resolveInboxPath(url.pathname.replace("/gmail/v1/users/me", ""), messages) });
   });
   await page.route("https://www.googleapis.com/**", (route) => route.fulfill({ json: { items: [] } }));
+}
+
+/**
+ * Rétablit le délai « Annuler l'envoi » (0 par défaut : l'envoi part tout de suite).
+ * À appeler après `bootCloud`/`withInbox`, avant `page.goto`.
+ */
+export async function withUndoSend(page: Page, seconds = 8): Promise<void> {
+  await page.addInitScript((s) => {
+    const raw = localStorage.getItem("supernote.settings");
+    const parsed = (raw ? JSON.parse(raw) : {}) as { gmail?: Record<string, unknown> };
+    parsed.gmail = { ...parsed.gmail, undoSendSeconds: s, undoSendZeroApplied: true };
+    localStorage.setItem("supernote.settings", JSON.stringify(parsed));
+  }, seconds);
 }
 
 /** Crée une note dans un coffre cloud neuf, lui donne un titre, attend l'éditeur prêt. */

@@ -6,7 +6,7 @@
  */
 
 import type { Database } from "./sqlite-adapter";
-import { row, rows, type SqlRow } from "./sql";
+import { row, rows, runInTransaction, type SqlRow } from "./sql";
 import { generateId } from "./fsa-file-io";
 import { derivePath } from "./path-utils";
 import { COOLING_MARK_TYPE_ID, EMAIL_AI_CACHE_TYPE_ID, MAIL_ANNOTATION_TYPE_ID, MAIL_COMMITMENT_TYPE_ID } from "./seed-default-types";
@@ -167,11 +167,6 @@ export function isTombstoned(db: Database, id: string): boolean {
  * after `vault.reindex` completes so the index reflects the disk truth.
  */
 export function ftsRebuild(db: Database, vaultId: string): void {
-  // `entity_fts` is shared by all vaults in this DB — but in practice the
-  // worker only ever sees one vault. Wiping unconditionally keeps the
-  // rebuild logic simple and matches the old `initMiniSearch` behavior
-  // (which dropped and recreated the in-memory index on every call).
-  db.run(`DELETE FROM entity_fts`);
   const allEntities = rows(
     db.exec(
       `SELECT e.id, e.typeId, e.filePath, e.fields, e.body,
@@ -184,16 +179,21 @@ export function ftsRebuild(db: Database, vaultId: string): void {
       [vaultId, EMAIL_AI_CACHE_TYPE_ID, MAIL_COMMITMENT_TYPE_ID, MAIL_ANNOTATION_TYPE_ID, COOLING_MARK_TYPE_ID],
     ),
   );
-  for (const r of allEntities) {
-    ftsAdd(db, {
-      id: r["id"] as string,
-      typeId: r["typeId"] as string,
-      title: deriveTitle(r["fields"] as string | null, r["filePath"] as string | null),
-      body: (r["body"] as string) ?? "",
-      tags: (r["tagPaths"] as string) ?? "",
-      path: derivePath(r["filePath"] as string | null),
-    });
-  }
+  // Une seule transaction : sinon chaque ligne coûte un commit OPFS, plusieurs secondes au démarrage.
+  runInTransaction(db, () => {
+    // Purge sans condition : le worker ne voit qu'un coffre à la fois.
+    db.run(`DELETE FROM entity_fts`);
+    for (const r of allEntities) {
+      ftsAdd(db, {
+        id: r["id"] as string,
+        typeId: r["typeId"] as string,
+        title: deriveTitle(r["fields"] as string | null, r["filePath"] as string | null),
+        body: (r["body"] as string) ?? "",
+        tags: (r["tagPaths"] as string) ?? "",
+        path: derivePath(r["filePath"] as string | null),
+      });
+    }
+  });
   console.info(`[search] ftsRebuild indexed ${allEntities.length} entit(y/ies) for vault ${vaultId}`);
 }
 

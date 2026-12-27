@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { MAIL_SENT_EVENT } from "@/lib/mail-outgoing";
 import {
-  ModalRoot,
   ModalBackdrop,
   ModalContainer,
   ModalDialog,
@@ -413,13 +412,15 @@ export function ComposeModal({
 
   return (
     <>
-      <ModalRoot
+      {/* Pas de ModalRoot (DialogTrigger) pour une modale pilotée : cf. Modal.tsx de @supernote/ui. */}
+      <ModalBackdrop
         isOpen={isOpen}
         onOpenChange={(o) => {
           if (!o) onClose();
         }}
+        isDismissable={false}
+        className="fixed inset-0 z-[var(--z-overlay)]"
       >
-        <ModalBackdrop isDismissable={false} className="fixed inset-0 z-[var(--z-overlay)]">
           {/* ⚠️ pas de h-dvh sous md : dvh ignore le clavier virtuel, la hauteur native HeroUI (--visual-viewport-height) le suit. */}
           <ModalContainer size="full" className="fixed inset-0 z-[var(--z-modal)] flex w-full p-0 md:h-dvh">
             <ModalDialog className="flex h-full w-full max-w-none flex-col rounded-none border-0 bg-[var(--surface-1)] p-0 text-[var(--text-primary)] shadow-none">
@@ -760,7 +761,6 @@ export function ComposeModal({
             </ModalDialog>
           </ModalContainer>
         </ModalBackdrop>
-      </ModalRoot>
 
       <TemplateManager
         isOpen={managerOpen}

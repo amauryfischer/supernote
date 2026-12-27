@@ -189,7 +189,8 @@ test("26 — synchro d'un dossier avec Drive (Drive simulé)", async ({ page }) 
   await page.keyboard.press("g");
   await page.keyboard.press("n");
   await expect(page).toHaveURL(/\/notes/);
-  await expect(page.getByRole("img", { name: /Synchronisé avec Drive/ }).first()).toBeVisible();
+  // Le repère nomme le dossier Drive lié (« Synchronisé avec <chemin Drive> »).
+  await expect(page.getByRole("img", { name: /Synchronisé avec .*SN-test/ }).first()).toBeVisible();
 
   // h) Google Doc créé sur Drive → pointeur dans le coffre, ouvert par GDocViewer
   drive.add("Rapport", root.id, "application/vnd.google-apps.document");

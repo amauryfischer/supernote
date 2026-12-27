@@ -36,7 +36,9 @@ test.describe("12 — assistant du coffre", () => {
     await page.goto("/mail");
     await expect(page.getByText("Compte rendu réunion").first()).toBeVisible({ timeout: 20_000 });
 
-    await page.getByRole("button", { name: "Ouvrir l'assistant" }).click();
+    // L'assistant est une entrée du menu « Actions IA » (raccourci i), plus un bouton dédié.
+    await page.getByRole("button", { name: "Actions IA" }).click();
+    await page.getByRole("menuitem", { name: /Assistant de boîte/ }).click();
     await expect(page).toHaveURL(/\/ai$/);
 
     await page.getByRole("button", { name: "Où en est le dernier devis ?" }).click({ timeout: 20_000 });

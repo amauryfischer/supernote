@@ -2197,6 +2197,22 @@ export function buildRouter(
         })
       : [];
 
+    // Champs système « Créé le » / « Modifié le » : leur valeur vit dans les
+    // colonnes `entity.createdAt` / `updatedAt`, jamais dans le blob `fields`.
+    // On la pose sous l'id du champ pour que cellules, filtres, tris et formules
+    // la lisent comme n'importe quelle colonne. La colonne SQL fait foi : elle
+    // écrase toute valeur périmée qui aurait été persistée dans le blob.
+    const systemDateDefs = allFieldDefs.filter(
+      (f) => f.kind === "createdAt" || f.kind === "updatedAt",
+    );
+    if (systemDateDefs.length > 0) {
+      for (const entity of allRows) {
+        for (const d of systemDateDefs) {
+          entity.fields[d.id] = d.kind === "createdAt" ? entity.createdAt : entity.updatedAt;
+        }
+      }
+    }
+
     const derivedDefs = allFieldDefs.filter(
       (f) => f.kind === "formula" || f.kind === "rollup" || f.kind === "lookup",
     );

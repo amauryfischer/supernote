@@ -93,7 +93,7 @@ export function ConditionalFormatBuilder({
 
   return (
     <div
-      className="absolute right-0 top-full z-50 mt-1 rounded-lg border shadow-lg"
+      className="sn-toolbar-pop absolute left-0 top-full z-50 mt-1 rounded-lg border shadow-lg"
       style={{
         width: 520,
         maxHeight: "70vh",

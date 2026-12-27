@@ -7,6 +7,7 @@
  */
 
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Button, Input } from "@supernote/ui";
 import {
   PencilSimple,
@@ -29,6 +30,8 @@ import { VIEW_KIND_LABEL } from "./ViewKindIcon";
 
 interface ViewSettingsMenuProps {
   view: View;
+  /** Rectangle écran de l'onglet : le menu se pose dessous, en `fixed`. */
+  anchor: { left: number; bottom: number };
   onClose: () => void;
   /** Called with the new view id after a duplicate so the parent can switch. */
   onDuplicated?: (newId: string) => void;
@@ -52,6 +55,7 @@ const KIND_ICONS: Record<ViewKind, React.ComponentType<{ size?: number }>> = {
 
 export function ViewSettingsMenu({
   view,
+  anchor,
   onClose,
   onDuplicated,
   onDeleted,
@@ -125,12 +129,24 @@ export function ViewSettingsMenu({
     onClose();
   };
 
-  return (
+  // Portail + `fixed` : la bande d'onglets défile en X, donc rogne aussi en Y
+  // (overflow-x: auto force overflow-y: auto). Ancré en `absolute` dedans, le
+  // menu n'était visible qu'en faisant défiler une fenêtre de 49px.
+  const MENU_WIDTH = 220;
+  const top = anchor.bottom + 4;
+  const left = Math.max(8, Math.min(anchor.left, window.innerWidth - MENU_WIDTH - 8));
+
+  return createPortal(
     <div
       ref={popoverRef}
-      className="sn-pop-in absolute z-50 mt-1 rounded-lg border shadow-lg"
+      role="dialog"
+      aria-label="Options de la vue"
+      className="sn-pop-in fixed z-[var(--z-dropdown)] overflow-y-auto rounded-lg border shadow-lg"
       style={{
-        minWidth: 220,
+        top,
+        left,
+        width: MENU_WIDTH,
+        maxHeight: `calc(100dvh - ${top + 8}px)`,
         backgroundColor: "var(--surface-1)",
         borderColor: "var(--border-subtle)",
       }}
@@ -183,7 +199,7 @@ export function ViewSettingsMenu({
               variant="ghost"
               size="sm"
               onPress={() => changeKind(kind)}
-              className="sn-motion-colors flex items-center gap-2 rounded px-2 py-1 text-left text-xs hover:bg-[var(--surface-2)]"
+              className="sn-motion-colors flex w-full items-center justify-start gap-2 rounded px-2 py-1 text-left text-xs hover:bg-[var(--surface-2)]"
               style={{
                 color: active ? "var(--text-primary)" : "var(--text-secondary)",
                 backgroundColor: active ? "var(--surface-3)" : "transparent",
@@ -227,7 +243,8 @@ export function ViewSettingsMenu({
             />
         </>
       )}
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -247,7 +264,7 @@ function MenuButton({
       variant="ghost"
       size="sm"
       onPress={onClick}
-      className="sn-motion-colors flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs hover:bg-[var(--surface-2)]"
+      className="sn-motion-colors flex w-full items-center justify-start gap-2 px-3 py-1.5 text-left text-xs hover:bg-[var(--surface-2)]"
       style={{ color: danger ? "#EF4444" : "var(--text-secondary)" }}
     >
       {icon}
