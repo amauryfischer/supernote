@@ -44,6 +44,8 @@ import {
   loadAutoDraft,
   saveAutoDraft,
   clearAutoDraft,
+  forwardDraftKey,
+  recipientDraftKey,
   COMPOSE_DRAFT_KEY,
 } from "@/lib/mail-draft-store";
 import {
@@ -75,6 +77,8 @@ export interface ComposeRestore {
   body: string;
   attachments: PendingAttachment[];
   thread?: ForwardThread;
+  /** Brouillon enregistré d'où venait le message : l'édition y reprend. */
+  draftKey: string;
 }
 
 /**
@@ -111,6 +115,15 @@ export function ComposeModal({
 }) {
   const { settings } = useSettings();
   const signature = settings.gmail.signature ?? "";
+  // Un message pré-rempli (transfert, fiche contact, désabonnement) a son propre brouillon : le « Nouveau message » en cours reste intact.
+  const draftKey =
+    restore?.draftKey ??
+    (thread
+      ? forwardDraftKey(thread)
+      : initialTo || initialSubject || initialBody
+        ? recipientDraftKey(parseRecipientInput(initialTo), initialSubject)
+        : COMPOSE_DRAFT_KEY);
+  const startBody = withSignature(initialBody, signature);
   const { createDraft } = useCreateDraft();
   const { scheduleSend, undoSeconds } = useDeferredSend();
   const { templates, upsert, remove } = useMailTemplates();
@@ -149,13 +162,11 @@ export function ComposeModal({
   // Clavier ouvert, la zone de geste iOS est sous le clavier : sa marge serait perdue.
   const keyboardOpen = useKeyboardOpen();
 
-  // Ouverture : on restaure le brouillon auto-sauvegardé s'il y en a un et que
-  // l'appelant n'impose pas de contenu (transfert, modèle…). Sinon champs
-  // neufs, avec la signature déjà en place.
+  // Ouverture : on restaure le brouillon auto-sauvegardé de ce message s'il y en
+  // a un. Sinon champs neufs, avec la signature déjà en place.
   useEffect(() => {
     if (!isOpen) return;
-    const prefilled = Boolean(restore || initialTo || initialSubject || initialBody);
-    const draft = prefilled ? null : loadAutoDraft(COMPOSE_DRAFT_KEY);
+    const draft = restore ? null : loadAutoDraft(draftKey);
     setFrom((restore ?? draft)?.from ?? "");
     if (restore) {
       setRecipients(restore.to);
@@ -173,7 +184,7 @@ export function ComposeModal({
       setCcOpen(Boolean(draft.cc?.length || draft.bcc?.length));
       setSubject(draft.subject ?? "");
       setBody(draft.body);
-      setAttachments([]);
+      setAttachments(initialAttachments ?? []);
       setRestored(true);
     } else {
       setRecipients(parseRecipientInput(initialTo));
@@ -181,7 +192,7 @@ export function ComposeModal({
       setBccList([]);
       setCcOpen(false);
       setSubject(initialSubject);
-      setBody(withSignature(initialBody, signature));
+      setBody(startBody);
       setAttachments(initialAttachments ?? []);
       setRestored(false);
     }
@@ -190,16 +201,27 @@ export function ComposeModal({
     setBccInput("");
     setOrgOpen(false);
     setNotice(null);
-  }, [isOpen, restore, initialTo, initialSubject, initialBody, initialAttachments, signature]);
+  }, [isOpen, restore, initialTo, initialSubject, initialBody, initialAttachments, signature, draftKey]);
 
   // Sauvegarde automatique pendant la frappe : fermer la fenêtre ou recharger
   // l'onglet ne perd plus le message en cours. Débattue pour ne pas écrire à
   // chaque caractère.
   useEffect(() => {
-    if (!isOpen) return undefined;
+    // Pendant l'envoi, une sauvegarde en attente recréerait le brouillon qu'on vient de purger.
+    if (!isOpen || busy) return undefined;
+    const untouched =
+      !from &&
+      subject === initialSubject &&
+      body === startBody &&
+      recipients.join() === parseRecipientInput(initialTo).join() &&
+      ccList.length + bccList.length === 0;
     const id = setTimeout(() => {
+      if (untouched) {
+        clearAutoDraft(draftKey);
+        return;
+      }
       saveAutoDraft({
-        key: COMPOSE_DRAFT_KEY,
+        key: draftKey,
         subject,
         body,
         to: recipients,
@@ -209,7 +231,7 @@ export function ComposeModal({
       });
     }, 500);
     return () => clearTimeout(id);
-  }, [isOpen, subject, body, recipients, ccList, bccList, from]);
+  }, [isOpen, busy, subject, body, recipients, ccList, bccList, from, draftKey, initialTo, initialSubject, startBody]);
 
   useEffect(() => {
     setConfirmArmed(false);
@@ -338,7 +360,7 @@ export function ComposeModal({
       (message) => setNotice({ tone: "danger", text: `Échec du brouillon : ${message}` }),
     );
     if (!url) return;
-    clearAutoDraft(COMPOSE_DRAFT_KEY);
+    clearAutoDraft(draftKey);
     window.open(url, "_blank", "noopener,noreferrer");
     await new Promise((resolve) => setTimeout(resolve, SUCCESS_BEFORE_CLOSE_MS));
     onClose();
@@ -398,9 +420,9 @@ export function ComposeModal({
           {
             ...(sendAt !== undefined ? { sendAt } : {}),
             onCancel: () => {
-              // Texte aussi sur disque : si /mail a été quitté, le prochain composeur le retrouve.
-              saveAutoDraft({ key: COMPOSE_DRAFT_KEY, subject, body, to: allTo, cc, bcc, from });
-              onSendCancelled?.({ from, to: allTo, cc, bcc, subject, body, attachments, ...(thread ? { thread } : {}) });
+              // Texte aussi sur disque : si /mail a été quitté, rouvrir ce message le retrouve.
+              saveAutoDraft({ key: draftKey, subject, body, to: allTo, cc, bcc, from });
+              onSendCancelled?.({ from, to: allTo, cc, bcc, subject, body, attachments, draftKey, ...(thread ? { thread } : {}) });
             },
           },
         );
@@ -408,7 +430,7 @@ export function ComposeModal({
       (message) => setNotice({ tone: "danger", text: `Échec de l'envoi : ${message}` }),
     );
     if (!result) return;
-    clearAutoDraft(COMPOSE_DRAFT_KEY);
+    clearAutoDraft(draftKey);
     await new Promise((resolve) => setTimeout(resolve, SUCCESS_BEFORE_CLOSE_MS));
     onClose();
   };
@@ -495,11 +517,13 @@ export function ComposeModal({
                         variant="ghost"
                         className="ml-auto h-7 min-h-7 px-2 text-xs"
                         onPress={() => {
-                          clearAutoDraft(COMPOSE_DRAFT_KEY);
+                          clearAutoDraft(draftKey);
                           setFrom("");
-                          setRecipients([]);
-                          setSubject("");
-                          setBody(withSignature("", signature));
+                          setRecipients(parseRecipientInput(initialTo));
+                          setCcList([]);
+                          setBccList([]);
+                          setSubject(initialSubject);
+                          setBody(startBody);
                           setRestored(false);
                         }}
                       >
