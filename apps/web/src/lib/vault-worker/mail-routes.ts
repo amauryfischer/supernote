@@ -14,9 +14,9 @@ import { nextTs, now, tombstoneAdd } from "./entity-helpers";
 /** Helpers du miroir mail dont `sync.applyOps` a besoin pour répercuter les ops reçues. */
 export interface MailMirror {
   MAIL_STATE_THREAD_ID: string;
-  dropMirroredThread: (fieldsJson: unknown, writtenAt: number) => void;
+  dropMirroredThread: (fieldsJson: unknown) => void;
   adoptSharedMailState: (accountId: string, f: Record<string, unknown>) => void;
-  upsertSharedMailThread: (accountId: string, threadId: string, f: Record<string, unknown>, writtenAt: number) => void;
+  upsertSharedMailThread: (accountId: string, threadId: string, f: Record<string, unknown>) => void;
 }
 
 export function buildMailRoutes(
@@ -305,6 +305,7 @@ export function buildMailRoutes(
         threadCount: 0,
         pendingOutbox: 0,
         failedOutbox: 0,
+        gestureSeq,
       };
     }
     const s = row(
@@ -333,6 +334,7 @@ export function buildMailRoutes(
       threadCount: tc ? Number(tc["c"]) : 0,
       pendingOutbox: ob ? Number(ob["c"]) : 0,
       failedOutbox: fb ? Number(fb["c"]) : 0,
+      gestureSeq,
     };
   };
 
@@ -355,20 +357,30 @@ export function buildMailRoutes(
   };
 
   type LabelChange = { addLabelIds?: string[]; removeLabelIds?: string[] };
-  // En mémoire : une lecture Gmail en vol ne survit pas non plus au rechargement.
-  const passedChanges: Array<LabelChange & { accountId: string; threadId: string; at: number }> = [];
+  // Gestes confirmés par Gmail, numérotés : l'horloge de l'appareil peut reculer. En mémoire : une lecture
+  // Gmail en vol ne survit pas non plus au rechargement.
+  let passedChanges: Array<LabelChange & { accountId: string; threadId: string; at: number }> = [];
+  let gestureSeq = 0;
 
   /**
-   * Labels rendus par une lecture Gmail commencée à `readAt`, gestes d'ici rejoués par-dessus : ceux en file, et
-   * ceux que Gmail n'a confirmés que depuis. Sans quoi une lecture partie avant un geste l'effacerait.
+   * Labels rendus par une lecture Gmail, gestes d'ici rejoués par-dessus : ceux en file, et ceux que Gmail n'a
+   * confirmés que depuis le départ de la lecture (`readAt`, rendu par `mail.getState`). Sans quoi une lecture
+   * partie avant un geste l'effacerait.
    */
   const withLocalChanges = (accountId: string, threadId: string, labelIds: string[], readAt = Infinity): string[] => {
-    const passed = passedChanges.filter((c) => c.threadId === threadId && c.accountId === accountId && c.at >= readAt);
+    const passed = passedChanges.filter((c) => c.threadId === threadId && c.accountId === accountId && c.at > readAt);
     const queued = rows(db.exec(
       `SELECT payloadJson FROM mail_outbox WHERE accountId = ? AND threadId = ? AND status != 'failed' ORDER BY createdAt ASC`,
       [accountId, threadId],
     )).map((r) => parseFields(r["payloadJson"]) as LabelChange);
     return [...passed, ...queued].reduce((l, c) => patchLabels(l, c.addLabelIds ?? [], c.removeLabelIds ?? []), labelIds);
+  };
+
+  /** Un fil rejoué n'est plus celui que Gmail a rendu : sans version, la prochaine passe le relit au lieu de le croire à jour. */
+  const replayed = <T extends { id: string; labelIds?: string[]; historyId?: string }>(accountId: string, t: T, readAt?: number): T => {
+    const read = t.labelIds ?? [];
+    const labelIds = withLocalChanges(accountId, t.id, read, readAt);
+    return labelIds.join() === read.join() ? t : { ...t, labelIds, historyId: undefined };
   };
 
   /** Un geste d'ici remet-il en boîte ce fil que Gmail dit sorti ? */
@@ -397,8 +409,14 @@ export function buildMailRoutes(
     }
   };
 
-  const upsertSharedMailThread = (accountId: string, threadId: string, f: Record<string, unknown>, writtenAt: number): void => {
+  const upsertSharedMailThread = (accountId: string, threadId: string, f: Record<string, unknown>): void => {
     if (typeof f["eac_label_ids"] !== "string") return;
+    const historyId = f["eac_thread_history_id"];
+    const t = replayed(accountId, {
+      id: threadId,
+      labelIds: parseStrArr(f["eac_label_ids"]),
+      historyId: isHistoryId(historyId) ? historyId : undefined,
+    });
     db.run(
       `INSERT INTO mail_thread
          (accountId, id, historyId, subject, fromName, fromEmail, snippet, lastDate, lastInternalDate, labelIds, messagesLoaded, updatedAt)
@@ -424,25 +442,25 @@ export function buildMailRoutes(
       [
         accountId,
         threadId,
-        isHistoryId(f["eac_thread_history_id"]) ? f["eac_thread_history_id"] : null,
+        t.historyId ?? null,
         String(f["eac_subject"] ?? ""),
         String(f["eac_from_name"] ?? ""),
         String(f["eac_from_email"] ?? ""),
         String(f["eac_snippet"] ?? ""),
         String(f["eac_date"] ?? ""),
         Number(f["eac_internal_date"]) || 0,
-        JSON.stringify(withLocalChanges(accountId, threadId, parseStrArr(f["eac_label_ids"]), writtenAt)),
+        JSON.stringify(t.labelIds),
         Date.now(),
       ],
     );
   };
 
-  const dropMirroredThread = (fieldsJson: unknown, writtenAt: number): void => {
+  const dropMirroredThread = (fieldsJson: unknown): void => {
     const f = parseFields(fieldsJson);
     const tid = f["eac_thread_id"];
     const acct = f["eac_account_email"];
     if (typeof tid !== "string" || typeof acct !== "string" || tid === MAIL_STATE_THREAD_ID) return;
-    if (putBackHere(acct, tid, writtenAt)) return;
+    if (putBackHere(acct, tid)) return;
     db.run(`DELETE FROM mail_message WHERE accountId = ? AND threadId = ?`, [acct, tid]);
     db.run(`DELETE FROM mail_thread WHERE accountId = ? AND id = ?`, [acct, tid]);
   };
@@ -766,7 +784,9 @@ export function buildMailRoutes(
     }) ?? {};
     if (!accountId) return { threads: 0, messages: 0, removed: 0 };
     const ts = Date.now();
-    const incoming = (threads ?? []).map((t) => ({ ...t, labelIds: withLocalChanges(accountId, t.id, t.labelIds ?? [], readAt) }));
+    // Une seule passe à la fois : ce qu'elle savait en partant ne servira plus.
+    passedChanges = passedChanges.filter((c) => c.accountId !== accountId || readAt === undefined || c.at > readAt);
+    const incoming = (threads ?? []).map((t) => replayed(accountId, t, readAt));
     const removedIds = (removeThreadIds ?? []).filter((id) => !putBackHere(accountId, id, readAt));
     // Batch entier en une transaction : le DELETE des messages d'un thread suivi
     // de leur ré-INSERT ne peut plus laisser un thread vidé sur disque si l'onglet
@@ -865,8 +885,9 @@ export function buildMailRoutes(
     });
 
     // Fils avant curseur : un appareil qui adopte le curseur a déjà reçu les fils.
+    // Ce que Gmail a rendu, tel quel : un geste qu'il n'a pas encore accepté ne regarde que cet appareil.
     runInTransaction(db, () => {
-      for (const t of incoming) {
+      for (const t of threads ?? []) {
         upsertEmailAiCacheEntity(accountId, t.id, {
           eac_subject: t.subject ?? "",
           eac_from_name: t.from?.name ?? "",
@@ -879,7 +900,7 @@ export function buildMailRoutes(
           eac_thread_history_id: t.historyId ?? "",
         });
       }
-      for (const id of removedIds) deleteSystemEntity(EMAIL_AI_CACHE_TYPE_ID, emailAiCacheEntityId(accountId, id));
+      for (const id of removeThreadIds ?? []) deleteSystemEntity(EMAIL_AI_CACHE_TYPE_ID, emailAiCacheEntityId(accountId, id));
       const state: Record<string, unknown> = {};
       if (historyId) state["eac_history_id"] = historyId;
       if (markFullSync) state["eac_full_sync_at"] = Date.now();
@@ -927,7 +948,8 @@ export function buildMailRoutes(
       const t = stored();
       if (t) {
         const next = patchLabels(parseStrArr(t["labelIds"]), addLabelIds, removeLabelIds);
-        db.run(`UPDATE mail_thread SET labelIds = ?, updatedAt = ? WHERE accountId = ? AND id = ?`, [
+        // Sans version : refusé ou sans effet chez Gmail, ce geste n'y laisserait aucune trace qui fasse relire le fil.
+        db.run(`UPDATE mail_thread SET labelIds = ?, historyId = NULL, updatedAt = ? WHERE accountId = ? AND id = ?`, [
           JSON.stringify(next),
           ts,
           accountId,
@@ -966,7 +988,7 @@ export function buildMailRoutes(
           ts,
         ],
       );
-    } else passedChanges.push({ accountId, threadId, at: ts, addLabelIds, removeLabelIds });
+    } else passedChanges.push({ accountId, threadId, at: ++gestureSeq, addLabelIds, removeLabelIds });
     return { ok: true };
     });
   };
@@ -1020,7 +1042,7 @@ export function buildMailRoutes(
             ...(parseFields(op["payloadJson"]) as LabelChange),
             accountId: op["accountId"] as string,
             threadId: op["threadId"] as string,
-            at: Date.now(),
+            at: ++gestureSeq,
           });
         }
         db.run(`DELETE FROM mail_outbox WHERE opId = ?`, [opId]);

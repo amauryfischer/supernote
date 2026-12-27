@@ -218,7 +218,7 @@ export function buildSyncRoutes(
               ftsRemove(db, op.entityId);
               mentionsRemove(db, op.entityId);
               tombstoneAdd(db, op.entityId, tombstoneSource, deletedAt); // block reindex resurrection
-              if (existing["typeId"] === EMAIL_AI_CACHE_TYPE_ID) dropMirroredThread(existing["fields"], opTs);
+              if (existing["typeId"] === EMAIL_AI_CACHE_TYPE_ID) dropMirroredThread(existing["fields"]);
             });
             return "applied";
           }
@@ -406,7 +406,7 @@ export function buildSyncRoutes(
             const acct = fields["eac_account_email"] as string | undefined;
             if (tid === MAIL_STATE_THREAD_ID && acct) adoptSharedMailState(acct, fields);
             else if (tid && acct) {
-              upsertSharedMailThread(acct, tid, fields, opTs);
+              upsertSharedMailThread(acct, tid, fields);
               db.run(
                 `UPDATE mail_thread
                    SET aiCategory          = COALESCE(?, aiCategory),
