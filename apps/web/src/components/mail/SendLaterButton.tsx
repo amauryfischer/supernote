@@ -7,9 +7,9 @@
  * date libre) avec ses propres propositions : l'utilisateur n'a pas deux
  * grammaires de dates à apprendre.
  *
- * Limite affichée honnêtement dans l'infobulle : l'envoi part à l'heure dite
- * SI l'app est ouverte, sinon à la première ouverture suivante — il n'y a pas
- * de serveur Supernote pour poster à notre place.
+ * Limite affichée dans la fenêtre : l'envoi part de cet appareil, app ouverte à
+ * l'écran. Le serveur ne garde pas le contenu des messages, il ne peut pas
+ * poster à notre place.
  */
 
 import { useState } from "react";
@@ -32,6 +32,9 @@ const SEND_LATER_PRESETS: readonly SnoozePreset[] = [
   { id: "monday", label: "Lundi matin (8 h)", computeUntil: nextMonday },
 ];
 
+export const SEND_LATER_NOTE =
+  "Part à l'heure dite si Supernote est ouvert à l'écran sur cet appareil, sinon à sa prochaine ouverture ici.";
+
 export function SendLaterButton({
   onPick,
   isDisabled = false,
@@ -45,7 +48,7 @@ export function SendLaterButton({
   const [open, setOpen] = useState(false);
   return (
     <>
-      <Tooltip content="Envoyer plus tard (l'app doit être ouverte à l'heure dite)">
+      <Tooltip content="Envoyer plus tard">
         <Button
           variant="ghost"
           size={iconOnly ? "icon" : "sm"}
@@ -64,6 +67,7 @@ export function SendLaterButton({
         title="Envoyer plus tard"
         presets={SEND_LATER_PRESETS}
         confirmLabel="Programmer"
+        note={<p className="text-xs" style={{ color: "var(--text-muted)" }}>{SEND_LATER_NOTE}</p>}
       />
     </>
   );
