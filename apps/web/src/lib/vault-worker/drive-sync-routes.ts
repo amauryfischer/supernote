@@ -42,15 +42,19 @@ export function buildDriveSyncRoutes(db: Database, vaultId: string, deps: DriveS
     }
   };
 
+  // Longueur comptée par SQLite : celle de JS compte double un emoji.
+  const inFolder = (prefix: string) =>
+    rows(
+      db.exec(
+        `SELECT id, filePath FROM entity WHERE vaultId = ? AND sourceVaultId IS NULL AND substr(filePath, 1, length(?)) = ?`,
+        [vaultId, `${prefix}/`, `${prefix}/`],
+      ),
+    );
+
   return {
     "driveSync.localFiles": async (input) => {
       const { prefix } = input as { prefix: string };
-      const found = rows(
-        db.exec(
-          `SELECT id, filePath FROM entity WHERE vaultId = ? AND sourceVaultId IS NULL AND substr(filePath, 1, ?) = ?`,
-          [vaultId, prefix.length + 1, `${prefix}/`],
-        ),
-      ).filter((r) => isMarkdown(r["filePath"] as string));
+      const found = inFolder(prefix).filter((r) => isMarkdown(r["filePath"] as string));
       // Une lecture ratée lève et annule la passe : une note absente de la liste serait prise pour supprimée.
       const out: DriveSyncLocalFile[] = [];
       for (const r of found) out.push(await snapshot(r["id"] as string, r["filePath"] as string));
@@ -59,12 +63,7 @@ export function buildDriveSyncRoutes(db: Database, vaultId: string, deps: DriveS
 
     "driveSync.localPointers": async (input) => {
       const { prefix } = input as { prefix: string };
-      return rows(
-        db.exec(
-          `SELECT id, filePath FROM entity WHERE vaultId = ? AND sourceVaultId IS NULL AND substr(filePath, 1, ?) = ?`,
-          [vaultId, prefix.length + 1, `${prefix}/`],
-        ),
-      )
+      return inFolder(prefix)
         .filter((r) => isGooglePointer(r["filePath"] as string))
         .map((r) => ({ entityId: r["id"] as string, filePath: r["filePath"] as string }));
     },

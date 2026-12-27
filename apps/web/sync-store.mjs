@@ -76,6 +76,33 @@ const latestOpSql = (table, p1, p2) =>
   `SELECT seq, opid, clientid, kind, entityid, ts, payload FROM ${table}
     WHERE seq = (SELECT seq FROM ${table} WHERE vault = ${p1} AND entityid = ${p2} ORDER BY ts DESC, seq DESC LIMIT 1)`;
 
+/**
+ * Ops candidates à la compaction, sans leur contenu. `updatedAt` est l'expression SQL qui lit la date du payload.
+ * `ishead` : garder la dernière op du salon, sinon `headSeq` recule sous les appareils qui l'attendent.
+ */
+const contestedOpsSql = (table, updatedAt, cutoff) =>
+  `SELECT seq, vault AS vault, entityid AS entityid, ts, createdat AS createdat, ${updatedAt} AS updatedat,
+          seq = (SELECT MAX(h.seq) FROM ${table} h WHERE h.vault = o.vault) AS ishead
+     FROM ${table} o
+    WHERE (kind = 'delete' OR payload IS NOT NULL)
+      AND (vault, entityid) IN (SELECT vault, entityid FROM ${table} GROUP BY vault, entityid
+                                 HAVING COUNT(*) > 1 AND MIN(createdat) < ${cutoff})
+    ORDER BY seq`;
+
+/** Même gagnant que `syncApplyOps` (lib/vault-worker/sync-routes.ts) : date la plus haute, puis dernière arrivée. */
+function supersededSeqs(rows, cutoffMs) {
+  const keyOf = (r) => JSON.stringify([r.vault, r.entityid]);
+  const dateOf = (r) => Date.parse(r.updatedat) || Number(r.ts);
+  const winners = new Map();
+  for (const r of rows) {
+    const best = winners.get(keyOf(r));
+    if (!best || dateOf(r) >= dateOf(best)) winners.set(keyOf(r), r);
+  }
+  return rows
+    .filter((r) => winners.get(keyOf(r)) !== r && !r.ishead && Number(r.createdat) < cutoffMs)
+    .map((r) => r.seq);
+}
+
 // ── SQLite engine ─────────────────────────────────────────────────────────────
 
 export function resolveSqlitePath() {
@@ -139,11 +166,13 @@ async function createSqliteStore() {
   );
   const headStmt = db.prepare(`SELECT COALESCE(MAX(seq), 0) AS head FROM op WHERE vault = ?`);
   const latestStmt = db.prepare(latestOpSql("op", "?", "?"));
-  const compactStmt = db.prepare(
-    `DELETE FROM op
-      WHERE createdAt < ?
-        AND seq NOT IN (SELECT MAX(seq) FROM op GROUP BY vault, entityId)`,
-  );
+  const contestedStmt = db.prepare(contestedOpsSql("op", "json_extract(payload, '$.updatedAt')", "?"));
+  const deleteOpStmt = db.prepare(`DELETE FROM op WHERE seq = ?`);
+  const compact = db.transaction((cutoffMs) => {
+    const seqs = supersededSeqs(contestedStmt.all(cutoffMs), cutoffMs);
+    for (const seq of seqs) deleteOpStmt.run(seq);
+    return seqs.length;
+  });
   const listVaultsStmt = db.prepare(listVaultsSql("op"));
   const getPwStmt = db.prepare(`SELECT value FROM meta WHERE key = ?`);
   const claimPwStmt = db.prepare(`INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)`);
@@ -196,7 +225,7 @@ async function createSqliteStore() {
       const r = latestStmt.get(vault, entityId);
       return r ? rowToStoredOp(r) : null;
     },
-    compact: async (cutoffMs) => compactStmt.run(cutoffMs).changes,
+    compact: async (cutoffMs) => compact(cutoffMs),
     listVaults: async () => listVaultsStmt.all().map(rowToVaultSummary),
     getVaultPassword: async (vault) => getPwStmt.get(PW_PREFIX + vault)?.value ?? null,
     claimVaultPassword: async (vault, record) =>
@@ -330,12 +359,12 @@ async function createPgStore(url) {
       return res.rows.length > 0 ? rowToStoredOp(res.rows[0]) : null;
     },
     compact: async (cutoffMs) => {
-      const res = await pool.query(
-        `DELETE FROM sync_op
-          WHERE createdat < $1
-            AND seq NOT IN (SELECT MAX(seq) FROM sync_op GROUP BY vault, entityid)`,
-        [cutoffMs],
-      );
+      // Postgres refuse de lire un JSON qui porte \u0000 ou un demi-emoji : `\u` neutralisé, `\\u` reste un échappement valide.
+      const updatedAt = `replace(payload, '\\u', '/')::json ->> 'updatedAt'`;
+      const { rows } = await pool.query(contestedOpsSql("sync_op", updatedAt, "$1"), [cutoffMs]);
+      const seqs = supersededSeqs(rows, cutoffMs);
+      if (seqs.length === 0) return 0;
+      const res = await pool.query(`DELETE FROM sync_op WHERE seq = ANY($1::bigint[])`, [seqs]);
       return res.rowCount ?? 0;
     },
     listVaults: async () => {

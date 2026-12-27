@@ -12,7 +12,8 @@
  *  - replay the op-log since the last applied seq, then stream live ops,
  *  - apply peers' ops to the local vault (own echoes are filtered out),
  *  - batch + push local ops produced by the worker,
- *  - seed the server with a one-time full snapshot of this device's vault.
+ *  - seed the server with a full snapshot of this device's vault, once and
+ *    again whenever the durable journal had to drop ops.
  *
  * The class is transport-only: applying ops and producing a snapshot are
  * injected by {@link OnlineSyncClientOptions} so this file never imports the
@@ -21,6 +22,7 @@
 
 import type { EntityOp, StoredOp, SyncInfo, PullResponse, PushResponse, SyncStreamEvent } from "@supernote/sync";
 import { dedupeByOpId, rejectOwnOps, maxSeq } from "@supernote/sync";
+import { standingDeletes } from "./pendingStore";
 
 export type OnlineSyncStatus =
   | "disabled" // not configured / turned off
@@ -38,10 +40,13 @@ export interface OnlineSyncClientOptions {
   seeded: boolean;
   /** Server epoch seen by this device (empty when never connected). */
   epoch: string;
-  applyOps: (ops: EntityOp[]) => Promise<void>;
+  /** Resolves with the `opId`s that threw in the worker; rejects only when the batch as a whole failed. */
+  applyOps: (ops: EntityOp[]) => Promise<string[]>;
   getSnapshot: () => Promise<EntityOp[]>;
   onSeq: (seq: number) => void;
   onSeeded: () => void;
+  /** The journal dropped the upserts of these entities: persist that a re-seed is due. */
+  onSeedNeeded: (entityIds: string[]) => void;
   /**
    * The server's op-log was reset (new epoch): the cursor and seeded flag
    * were just zeroed in-memory; persist the same reset + the new epoch.
@@ -51,28 +56,38 @@ export interface OnlineSyncClientOptions {
   /** Durable journal of unacknowledged local ops (survives tab death). */
   pending: {
     load: () => EntityOp[];
-    /** "overflow" → journal dropped; client schedules a full re-seed. */
+    /** "overflow" → only deletes were kept; client schedules a re-seed. */
     save: (ops: EntityOp[]) => "ok" | "overflow";
   };
 }
 
 const PUSH_DEBOUNCE_MS = 800;
+// Une rafale (dossier renommé) émet une op par note : une seule écriture du journal pour toutes.
+const PERSIST_DELAY_MS = 300;
+const MAX_REFUSALS = 3;
+const SEED_CATCHUP_MS = 60_000;
 const RECONNECT_BASE_MS = 2_000;
 const RECONNECT_MAX_MS = 30_000;
 // Deux pings serveur (25 s chacun) sans rien recevoir.
 const STALE_STREAM_MS = 50_000;
+
+const backoffMs = (attempt: number): number => Math.min(RECONNECT_BASE_MS * 2 ** attempt, RECONNECT_MAX_MS);
 
 export class OnlineSyncClient {
   private readonly opts: OnlineSyncClientOptions;
   private es: EventSource | null = null;
   private seq: number;
   private seeded: boolean;
+  private seeding = false;
   private epoch: string;
   private stopped = false;
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pushBuffer: EntityOp[] = [];
   private pushTimer: ReturnType<typeof setTimeout> | null = null;
+  private persistTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Le journal a débordé mais pushBuffer a encore tout : une fois envoyé, plus besoin de renvoi complet. */
+  private journalPartial = false;
   private pushing: Promise<void> = Promise.resolve();
   private applying: Promise<void> = Promise.resolve();
   /** Dernier événement du flux, pings compris : un flux muet au-delà de deux pings est mort. */
@@ -91,14 +106,24 @@ export class OnlineSyncClient {
 
   /** Persist the current in-memory buffer; on overflow schedule a re-seed. */
   private persistBuffer(): void {
-    if (this.opts.pending.save(this.pushBuffer) === "overflow") {
-      // Journal dropped — over-pushing is harmless (server dedupes by opId),
-      // under-pushing loses data, so replay the whole vault next connect.
-      this.pushBuffer = [];
-      this.seeded = false;
-      console.warn("[online-sync] pending journal overflow — full re-seed scheduled");
+    if (this.persistTimer) clearTimeout(this.persistTimer);
+    this.persistTimer = null;
+    if (this.opts.pending.save(this.pushBuffer) === "ok") return;
+    const upserts = this.pushBuffer.filter((op) => op.kind === "upsert");
+    if (upserts.length === 0) return;
+    this.opts.onSeedNeeded([...new Set(upserts.map((op) => op.entityId))]);
+    // Flux ouvert : l'envoi suit dans la seconde. Hors ligne, la mémoire ne
+    // doit pas grossir sans fin.
+    if (this.es) {
+      this.journalPartial = true;
+      return;
     }
+    this.pushBuffer = standingDeletes(this.pushBuffer);
+    this.seeded = false;
+    console.warn("[online-sync] pending journal overflow — full re-seed scheduled");
   }
+
+  private readonly onHide = (): void => void this.flush({ keepalive: true });
 
   private base(): string {
     return this.opts.serverUrl.replace(/\/+$/, "");
@@ -113,6 +138,8 @@ export class OnlineSyncClient {
   /** Probe the server, then open the stream. Resolves once the probe is done. */
   async start(): Promise<void> {
     this.stopped = false;
+    window.addEventListener("pagehide", this.onHide);
+    document.addEventListener("visibilitychange", this.onHide);
     this.opts.onStatus("connecting");
     let info: SyncInfo;
     try {
@@ -194,7 +221,10 @@ export class OnlineSyncClient {
   }
 
   stop(): void {
+    if (this.persistTimer) this.persistBuffer();
     this.stopped = true;
+    window.removeEventListener("pagehide", this.onHide);
+    document.removeEventListener("visibilitychange", this.onHide);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.pushTimer) clearTimeout(this.pushTimer);
     this.reconnectTimer = null;
@@ -210,41 +240,50 @@ export class OnlineSyncClient {
   enqueue(ops: EntityOp[]): void {
     if (this.stopped || ops.length === 0) return;
     for (const op of ops) this.pushBuffer.push({ ...op, clientId: this.opts.clientId });
-    // Journal BEFORE the debounce: a tab killed inside the 800ms window must
-    // not lose the op (next session re-pushes it; server dedupes by opId).
-    this.persistBuffer();
+    // Journal BEFORE the push: a tab killed before the server's ack must not
+    // lose the op (next session re-pushes it; server dedupes by opId).
+    this.persistTimer ??= setTimeout(() => this.persistBuffer(), PERSIST_DELAY_MS);
     if (this.pushTimer) clearTimeout(this.pushTimer);
     this.pushTimer = setTimeout(() => void this.flush(), PUSH_DEBOUNCE_MS);
   }
 
   /**
-   * Force any buffered ops out immediately. `keepalive` lets the request
-   * outlive the page (pagehide flush) — bodies over ~64 KB are rejected by
-   * the browser in that mode, in which case the journal simply carries the
-   * ops to the next session.
+   * Force any buffered ops out immediately; the journal is written before the
+   * first await, so a closing tab has it. `keepalive` lets the request outlive
+   * the page (pagehide flush) — bodies over ~64 KB are rejected by the browser
+   * in that mode, in which case the journal simply carries the ops to the next
+   * session.
    */
   async flush(opts?: { keepalive?: boolean }): Promise<void> {
     if (this.pushTimer) {
       clearTimeout(this.pushTimer);
       this.pushTimer = null;
     }
-    const batch = this.pushBuffer;
-    if (batch.length === 0) return;
-    this.pushBuffer = [];
-    this.pushing = this.pushing
-      .then(() => this.postOps(batch, opts?.keepalive))
-      .then(() => {
-        // Acked: drop the pushed ops from the durable journal (whatever was
-        // enqueued meanwhile is still in pushBuffer and gets re-persisted).
-        this.persistBuffer();
-      })
-      .catch((err) => {
-        // Re-buffer on failure so a transient outage doesn't drop writes.
-        this.pushBuffer.unshift(...batch);
-        this.persistBuffer();
-        console.warn("[online-sync] push failed, will retry", err);
-      });
+    if (this.persistTimer) this.persistBuffer();
+    if (this.pushBuffer.length === 0) return;
+    this.pushing = this.pushing.then(() => this.pushPending(opts?.keepalive));
     return this.pushing;
+  }
+
+  /** Ops leave the buffer (hence the journal) only once acked. */
+  private async pushPending(keepalive?: boolean): Promise<void> {
+    const acked = new Set<EntityOp>();
+    try {
+      for (const chunk of chunkBySize(this.pushBuffer, PUSH_CHUNK_BYTES)) {
+        await this.postOps(chunk, keepalive);
+        for (const op of chunk) acked.add(op);
+      }
+    } catch (err) {
+      console.warn("[online-sync] push failed, will retry", err);
+    }
+    // Arrêté entre-temps : le journal appartient déjà au client suivant du même salon.
+    if (this.stopped || acked.size === 0) return;
+    this.pushBuffer = this.pushBuffer.filter((op) => !acked.has(op));
+    this.persistBuffer();
+    if (this.journalPartial && this.pushBuffer.length === 0) {
+      this.journalPartial = false;
+      if (this.seeded && !this.seeding) this.opts.onSeeded();
+    }
   }
 
   private async postOps(ops: EntityOp[], keepalive = false): Promise<void> {
@@ -277,13 +316,12 @@ export class OnlineSyncClient {
     es.onopen = () => {
       this.reconnectAttempt = 0;
       this.opts.onStatus("connected");
-      // One-time seed: push our whole vault so the server (and peers) get this
-      // device's existing notes. Runs after connect so any server-side ops
-      // have already begun streaming in.
-      if (!this.seeded) void this.seed();
       // Push any ops inherited from a previous session (durable journal) or
       // buffered during the outage — they'd otherwise wait for the next edit.
       if (this.pushBuffer.length > 0) void this.flush();
+      // Push our whole vault so the server (and peers) get this device's
+      // existing notes, or those the journal had to drop.
+      if (!this.seeded) void this.seed();
     };
 
     es.onmessage = (ev) => {
@@ -326,13 +364,7 @@ export class OnlineSyncClient {
       // re-pull, but only apply peers' ops.
       const highest = maxSeq(incoming, this.seq);
       const toApply = dedupeByOpId(rejectOwnOps(incoming, this.opts.clientId));
-      if (toApply.length > 0) {
-        try {
-          await this.opts.applyOps(toApply);
-        } catch (err) {
-          console.warn("[online-sync] applyOps failed", err);
-        }
-      }
+      if (toApply.length > 0) await this.applyUntilSettled(toApply);
       // A continuation resumed AFTER stop() must not touch the persisted
       // cursor: the config may already belong to ANOTHER room (vault switch),
       // and seq is a server-global sequence — writing room A's seq into room
@@ -345,7 +377,59 @@ export class OnlineSyncClient {
     }
   }
 
+  /**
+   * Rend la main quand chaque op est appliquée, ou abandonnée après MAX_REFUSALS échecs face à un
+   * worker qui répond. Un worker muet fait attendre : avancer le curseur perdrait ses ops pour cet appareil.
+   */
+  private async applyUntilSettled(ops: EntityOp[]): Promise<void> {
+    let refusals = 0;
+    for (let attempt = 0; !this.stopped; attempt++) {
+      let answered = false;
+      try {
+        const failed = new Set(await this.opts.applyOps(ops));
+        answered = true;
+        ops = ops.filter((op) => failed.has(op.opId));
+        if (ops.length === 0) return;
+      } catch (err) {
+        console.warn(`[online-sync] applyOps failed (${ops.length} op(s))`, err);
+      }
+      if (this.stopped) return;
+      const workerAlive =
+        answered ||
+        (await this.opts.applyOps([]).then(
+          () => true,
+          () => false,
+        ));
+      if (workerAlive && !answered && ops.length > 1) {
+        const mid = ops.length >> 1;
+        await this.applyUntilSettled(ops.slice(0, mid));
+        await this.applyUntilSettled(ops.slice(mid));
+        return;
+      }
+      if (workerAlive && ++refusals >= MAX_REFUSALS) {
+        console.error("[online-sync] op(s) abandonnée(s) sur cet appareil", ops.map((op) => `${op.opId} ${op.entityId}`));
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, backoffMs(attempt)));
+    }
+  }
+
   private async seed(): Promise<void> {
+    // Vrai dès le départ : une reconnexion ne relance pas l'envoi, et un journal qui déborde pendant
+    // celui-ci le remet à faux.
+    this.seeded = true;
+    this.seeding = true;
+    // Un instantané pris avant les suppressions des autres appareils les annulerait sur le serveur. Pas au
+    // premier contact : un appareil neuf y renverrait tout le salon qu'il vient de recevoir.
+    if (this.seq > 0) await this.caughtUp(SEED_CATCHUP_MS);
+    // Dans la file des envois : une suppression faite pendant l'instantané doit partir après lui.
+    this.pushing = this.pushing.then(() => this.pushSnapshot());
+    await this.pushing;
+    this.seeding = false;
+  }
+
+  private async pushSnapshot(): Promise<void> {
+    if (this.stopped) return;
     try {
       const ops = await this.opts.getSnapshot();
       // The snapshot RPC can resolve (or time out) long after stop() — e.g.
@@ -356,26 +440,22 @@ export class OnlineSyncClient {
       // Par paquets : l'instantané porte les scènes de canvas, et un seul POST
       // dépassait la limite de 32 Mo du serveur. Il dédoublonne par opId, donc un
       // paquet renvoyé au prochain essai est sans effet.
-      for (const chunk of chunkBySize(ops, SEED_CHUNK_BYTES)) {
+      for (const chunk of chunkBySize(ops, PUSH_CHUNK_BYTES)) {
         await this.postOps(chunk.map((op) => ({ ...op, clientId: this.opts.clientId })));
         if (this.stopped) return;
       }
       if (this.stopped) return;
-      this.seeded = true;
-      this.opts.onSeeded();
+      if (this.seeded) this.opts.onSeeded();
       console.info(`[online-sync] seeded ${ops.length} entit(y/ies) to the server`);
     } catch (err) {
+      this.seeded = false;
       console.warn("[online-sync] seed failed (will retry on next connect)", err);
     }
   }
 
   private scheduleReconnect(): void {
     if (this.stopped || this.reconnectTimer) return;
-    const delay = Math.min(
-      RECONNECT_BASE_MS * 2 ** this.reconnectAttempt,
-      RECONNECT_MAX_MS,
-    );
-    this.reconnectAttempt++;
+    const delay = backoffMs(this.reconnectAttempt++);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       void this.start();
@@ -447,7 +527,7 @@ export async function changeVaultPassword(
   return passwordError(res);
 }
 
-const SEED_CHUNK_BYTES = 4 * 1024 * 1024;
+const PUSH_CHUNK_BYTES = 4 * 1024 * 1024;
 
 function chunkBySize(ops: EntityOp[], maxBytes: number): EntityOp[][] {
   const chunks: EntityOp[][] = [];

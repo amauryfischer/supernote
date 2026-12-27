@@ -59,6 +59,7 @@ import {
   deleteExcalidrawSibling,
   extractCanvasField,
   parseCanvasJson,
+  renameFileFields,
 } from "./canvas-excalidraw-io";
 import { parseFormula, evaluate, type FormulaContext, type Value as FormulaValue, type Scope, type FormulaAST } from "@supernote/formulas";
 import type { VariableInput } from "@supernote/core";
@@ -73,10 +74,11 @@ import {
   buildVaultFormulaContext,
 } from "./variables";
 import { isMountedPath } from "./mount-provenance";
+import { excalidrawSiblingPath } from "@supernote/canvas/excalidraw";
 import { isSyncedAttachment, sha256Hex } from "../attachments-path";
 import { resolveFileNameStem } from "./entity-filename";
 import { decodeTagPaths } from "./tag-paths";
-import { sanitizePath, stripPathSlashes, sanitizeFolderPath, derivePath } from "./path-utils";
+import { sanitizePath, stripPathSlashes, sanitizeFolderPath, derivePath, firstFreePath } from "./path-utils";
 import { TEMPLATE_TYPE_ID, TEMPLATE_FOLDER, TEMPLATE_SEED_TS } from "./seed-default-types";
 import { SEED_TEMPLATES } from "@supernote/templates/seeds";
 
@@ -420,12 +422,167 @@ export function buildRouter(
     return foldersList();
   };
 
+  /** Entités rangées dans ce dossier ou plus bas. LIKE ignore la casse et lit `_` comme un joker : le tri exact se fait ici. */
+  const entitiesInFolder = (folder: string): SqlRow[] =>
+    rows(db.exec(
+      `SELECT id, typeId, filePath, fields, body, updatedAt, sourceVaultId FROM entity
+        WHERE vaultId = ?
+          AND (filePath = ? OR filePath LIKE ? || '/%')`,
+      [vaultId, folder, folder],
+    )).filter((r) => r["filePath"] === folder || (r["filePath"] as string).startsWith(`${folder}/`));
+
+  const pathInDb = (p: string): boolean =>
+    !!row(db.exec(`SELECT 1 FROM entity WHERE vaultId = ? AND filePath = ? LIMIT 1`, [vaultId, p]));
+
+  /** Fichiers d'un dossier en cours de déplacement : sans cette liste, le reindex adopterait les copies comme de nouvelles pièces jointes. */
+  const movingPaths = new Set<string>();
+
+  type FolderMove = {
+    id: string;
+    typeId: string;
+    body: string;
+    updatedAt: string;
+    fields: Record<string, unknown>;
+    oldPath: string;
+    newPath: string;
+    oldScene: string | null;
+    newScene: string | null;
+  };
+
   /**
-   * Rename a folder: rewrites every nested .md file at its new path on
-   * disk, deletes the originals, then updates the DB rows + the explicit
-   * path list to match. Done in this order so that if the disk write fails
-   * we never end up with a DB pointing at a missing file.
+   * Déplace tout le contenu d'un dossier, ou rien : copies d'abord, lignes en une transaction, sources ensuite.
+   * Rend faux, sans rien changer, si une entité ou une destination a bougé entre-temps.
    */
+  const moveFolderContent = async (from: string, to: string): Promise<boolean> => {
+    const affected = entitiesInFolder(from);
+    const planned = new Set<string>();
+    const isTaken = async (p: string): Promise<boolean> => {
+      if (planned.has(p) || pathInDb(p) || (await fileExistsAt(p))) return true;
+      const scene = excalidrawSiblingPath(p);
+      return !!scene && (await fileExistsAt(scene));
+    };
+    const moves: FolderMove[] = [];
+    for (const r of affected) {
+      const oldPath = r["filePath"] as string;
+      const wanted = to + oldPath.slice(from.length);
+      if (wanted.toLowerCase() === oldPath.toLowerCase() && !pathInDb(wanted) && (await fileExistsAt(wanted))) {
+        throw new Error("Ce disque ne distingue pas majuscules et minuscules : passez par un autre nom.");
+      }
+      const newPath = (await isTaken(wanted)) ? await firstFreePath(wanted, isTaken) : wanted;
+      planned.add(newPath);
+      const fields = safeParseFieldsBlob((r["fields"] as string) || "{}");
+      renameFileFields(fields, oldPath, newPath);
+      moves.push({
+        id: r["id"] as string,
+        typeId: r["typeId"] as string,
+        body: (r["body"] as string) ?? "",
+        updatedAt: r["updatedAt"] as string,
+        fields,
+        oldPath,
+        newPath,
+        oldScene: excalidrawSiblingPath(oldPath),
+        newScene: excalidrawSiblingPath(newPath),
+      });
+    }
+
+    const written = new Set<string>();
+    /** Faux si le fichier est apparu depuis le calcul des destinations. */
+    const copyTo = (path: string, content: string | ArrayBuffer): Promise<boolean> =>
+      runSerialized(`path:${path}`, async () => {
+        if (written.has(path)) return true;
+        if (await fileExistsAt(path)) return false;
+        written.add(path);
+        if (typeof content === "string") await writeVaultFile(vaultHandle, path.split("/"), content);
+        else await writeVaultFileBinary(vaultHandle, path.split("/"), content);
+        return true;
+      });
+    const copyAll = async (): Promise<boolean> => {
+      for (const m of moves) {
+        // Pièce jointe (PDF, image, pointeur .gdoc…) : le fichier fait foi et voyage tel quel ; le réécrire en markdown
+        // détruisait son contenu. Ligne reçue par la synchro sans fichier local : rien à copier, la ligne suit quand même.
+        if (/\.(md|markdown)$/i.test(m.oldPath)) {
+          const typeName = row(db.exec(`SELECT name FROM entity_type WHERE id = ?`, [m.typeId]))?.["name"] ?? "";
+          if (!(await copyTo(m.newPath, serializeFrontmatter({ id: m.id, type: typeName, ...m.fields }, m.body)))) return false;
+        } else if (await fileExistsAt(m.oldPath)) {
+          if (!(await copyTo(m.newPath, await readVaultFileBinary(vaultHandle, m.oldPath.split("/"))))) return false;
+        }
+        if (m.oldScene && m.newScene && (await fileExistsAt(m.oldScene))) {
+          if (!(await copyTo(m.newScene, await readVaultFileBinary(vaultHandle, m.oldScene.split("/"))))) return false;
+        }
+      }
+      // Laisse finir les éditions déjà lancées, pour que la transaction voie leur `updatedAt`.
+      await Promise.all(moves.map((m) => runSerialized(m.id, async () => undefined)));
+      return true;
+    };
+    const commit = (): boolean =>
+      runInTransaction(db, () => {
+        const changed = moves.some((m) => {
+          const cur = row(db.exec(`SELECT filePath, updatedAt FROM entity WHERE id = ?`, [m.id]));
+          return !cur || cur["filePath"] !== m.oldPath || cur["updatedAt"] !== m.updatedAt || pathInDb(m.newPath);
+        });
+        if (changed) return false;
+        const ts = now();
+        for (const m of moves) {
+          db.run(
+            `UPDATE entity SET filePath = ?, fields = ?, updatedAt = ? WHERE id = ?`,
+            [m.newPath, JSON.stringify(m.fields), ts, m.id],
+          );
+          db.run(`UPDATE entity_fts SET path = ? WHERE id = ?`, [derivePath(m.newPath), m.id]);
+        }
+        renameExplicitFolders(from, to);
+        return true;
+      });
+    const removeFile = async (path: string): Promise<void> => {
+      try {
+        if (await fileExistsAt(path)) await deleteVaultFile(vaultHandle, path.split("/"));
+      } catch (err) {
+        console.warn("[folders.rename] file cleanup failed", path, err);
+      }
+    };
+
+    const touched = moves.flatMap((m) => [m.oldPath, m.newPath, m.oldScene, m.newScene]).filter((p): p is string => !!p);
+    for (const p of touched) movingPaths.add(p);
+    let done = false;
+    try {
+      done = (await copyAll()) && commit();
+      if (done) {
+        for (const m of moves) {
+          // Sans le hook, aucune op de synchro : les autres appareils gardaient l'ancien dossier.
+          try {
+            const updated = (await entitiesGet({ id: m.id })) as object;
+            hooks.onEntityUpdated?.(updated, { ...updated, filePath: m.oldPath, updatedAt: m.updatedAt });
+          } catch (e) {
+            console.warn("[hook] onEntityUpdated", e);
+          }
+        }
+      }
+      return done;
+    } finally {
+      // Une entité arrivée entre-temps à l'un de ces chemins (synchro) garde son fichier.
+      for (const m of moves) {
+        if (done) {
+          if (pathInDb(m.oldPath)) continue;
+          await removeFile(m.oldPath);
+          if (m.oldScene && written.has(m.newScene ?? "")) await removeFile(m.oldScene);
+        } else if (!pathInDb(m.newPath)) {
+          for (const p of [m.newPath, m.newScene]) if (p && written.has(p)) await removeFile(p);
+        }
+      }
+      for (const p of touched) movingPaths.delete(p);
+    }
+  };
+
+  /** Chemins, couleurs et icônes des dossiers suivis à la main ; à appeler dans la transaction du déplacement. */
+  const renameExplicitFolders = (from: string, to: string): void => {
+    const remapped = readExplicitFolders().map((entry) =>
+      entry.path === from || entry.path.startsWith(`${from}/`)
+        ? { ...entry, path: to + entry.path.slice(from.length) }
+        : entry,
+    );
+    // Dedupe by path in case a rename collides with an existing entry.
+    writeExplicitFolders(Array.from(new Map(remapped.map((e) => [e.path, e])).values()));
+  };
+
   const foldersRename = async (input: unknown): Promise<FolderEntry[]> => {
     const { oldPath, newPath } = (input ?? {}) as {
       oldPath?: string;
@@ -436,84 +593,24 @@ export function buildRouter(
     if (!oldCleaned || !newCleaned) throw new Error("Invalid folder path");
     if (oldCleaned === newCleaned) return foldersList();
     if (isSystemFolder(oldCleaned) || isSystemFolder(newCleaned)) {
-      throw new Error(`Cannot rename system folder: ${oldCleaned}`);
+      throw new Error("Un dossier système ne se renomme pas et n'accueille pas d'autre dossier.");
+    }
+    if (isMountedPath(`${oldCleaned}/`) || isMountedPath(`${newCleaned}/`)) {
+      throw new Error("Lecture seule : un vault monté ne se réorganise pas d'ici.");
     }
 
-    // 1. Move every affected .md file to its new location. We re-read the
-    //    raw entity row so we can write the same body+frontmatter at the
-    //    new path before deleting the old file.
-    const affected = rows(db.exec(
-      `SELECT id, typeId, filePath, fields, body FROM entity
-        WHERE vaultId = ?
-          AND (filePath = ? OR filePath LIKE ? || '/%')`,
-      [vaultId, oldCleaned, oldCleaned],
-    ));
-
-    const ts = now();
-    for (const r of affected) {
-      const oldFilePath = r["filePath"] as string;
-      const newFilePath = newCleaned + oldFilePath.slice(oldCleaned.length);
-      const fields = JSON.parse((r["fields"] as string) || "{}") as Record<string, unknown>;
-      const typeRow = row(db.exec(
-        `SELECT name FROM entity_type WHERE id = ?`,
-        [r["typeId"] as string],
-      ));
-      // See entitiesCreate: top-level keys, no nested `fields:` blob.
-      const frontmatter: Record<string, unknown> = {
-        id: r["id"],
-        type: typeRow?.["name"] ?? "",
-        ...fields,
-      };
-      const content = serializeFrontmatter(frontmatter, (r["body"] as string) ?? "");
+    return runSerialized("folders.rename", async () => {
+      for (let attempt = 1; !(await moveFolderContent(oldCleaned, newCleaned)); attempt++) {
+        if (attempt === 3) throw new Error("Son contenu change en ce moment. Rien n'a été déplacé, réessayez.");
+      }
       try {
-        // Pièce jointe (PDF, image, pointeur .gdoc…) : le fichier fait foi et voyage tel quel ; le réécrire en markdown
-        // détruisait son contenu.
-        if (/\.(md|markdown)$/i.test(oldFilePath)) {
-          await writeVaultFile(vaultHandle, newFilePath.split("/"), content);
-          await moveExcalidrawSibling(vaultHandle, oldFilePath, newFilePath);
-        } else if (await fileExistsAt(oldFilePath)) {
-          await writeVaultFileBinary(vaultHandle, newFilePath.split("/"), await readVaultFileBinary(vaultHandle, oldFilePath.split("/")));
-        }
-        // Ligne reçue par la synchro sans fichier local : rien à retirer, la ligne suit quand même.
-        if (await fileExistsAt(oldFilePath)) await deleteVaultFile(vaultHandle, oldFilePath.split("/"));
+        // Seulement ce qui est vide : un fichier non déplacé (échec, fichier hors coffre) y survit.
+        await deleteEmptyVaultDirectory(vaultHandle, oldCleaned.split("/"));
       } catch (err) {
-        // La ligne garde l'ancien chemin, où le fichier est resté.
-        console.warn("[folders.rename] file move failed", oldFilePath, "→", newFilePath, err);
-        continue;
+        console.warn("[folders.rename] old dir cleanup failed", oldCleaned, err);
       }
-      const previous = await entitiesGet({ id: r["id"] as string }).catch(() => null);
-      db.run(
-        `UPDATE entity SET filePath = ?, updatedAt = ? WHERE id = ?`,
-        [newFilePath, ts, r["id"] as string],
-      );
-      // Sans le hook, aucune op de synchro : les autres appareils gardaient l'ancien dossier.
-      try { hooks.onEntityUpdated?.(await entitiesGet({ id: r["id"] as string }), previous); } catch (e) { console.warn("[hook] onEntityUpdated", e); }
-    }
-
-    // 2. Try to drop the now-empty old directory. Best-effort: if there are
-    //    leftover non-vault files we just leave them.
-    try {
-      // Seulement ce qui est vide : un fichier non déplacé (échec, fichier hors coffre) y survit.
-      await deleteEmptyVaultDirectory(vaultHandle, oldCleaned.split("/"));
-    } catch (err) {
-      console.warn("[folders.rename] old dir cleanup failed", oldCleaned, err);
-    }
-
-    // 3. Rewrite the explicit-folder list. Map both the path and preserve
-    //    any per-folder color/icon — those are tied to the path the user
-    //    customized, so renaming the folder must keep them attached.
-    const remapped = readExplicitFolders().map((entry) => {
-      if (entry.path === oldCleaned || entry.path.startsWith(`${oldCleaned}/`)) {
-        return { ...entry, path: newCleaned + entry.path.slice(oldCleaned.length) };
-      }
-      return entry;
+      return foldersList();
     });
-    // Dedupe by path in case a rename collides with an existing entry.
-    const seen = new Map<string, FolderEntry>();
-    for (const e of remapped) seen.set(e.path, e);
-    writeExplicitFolders(Array.from(seen.values()));
-
-    return foldersList();
   };
 
   /**
@@ -536,12 +633,7 @@ export function buildRouter(
     }
 
     // 1. Find every note inside the folder (including all sub-folders).
-    const affected = rows(db.exec(
-      `SELECT id, filePath FROM entity
-        WHERE vaultId = ?
-          AND (filePath = ? OR filePath LIKE ? || '/%')`,
-      [vaultId, cleaned, cleaned],
-    ));
+    const affected = entitiesInFolder(cleaned);
 
     // 2. Delete each note's .md file, DB row and search-index entry.
     for (const r of affected) {
@@ -556,7 +648,7 @@ export function buildRouter(
       db.run(`DELETE FROM entity WHERE id = ?`, [id]);
       ftsRemove(db, id);
       mentionsRemove(db, id);
-      tombstoneAdd(db, id); // block reindex resurrection if the .md survived
+      tombstoneAdd(db, id, r["sourceVaultId"] as string | null); // block reindex resurrection if the .md survived
       try { hooks.onEntityDeleted?.(id, previous); } catch (e) { console.warn("[hook] onEntityDeleted", e); }
     }
 
@@ -1146,6 +1238,8 @@ export function buildRouter(
       }
     }
 
+    if (isMove) renameFileFields(newFields, oldPath, effectivePath);
+
     // Canvas split on update: mirrors entitiesCreate. If the incoming
     // fields carry a fresh canvas JSON, write it to the sibling and
     // replace with a canvasFile pointer.
@@ -1265,7 +1359,7 @@ export function buildRouter(
           `UPDATE entity SET fields = ?, body = ?, fileHash = ?, filePath = ?, updatedAt = ? WHERE id = ?`,
           [JSON.stringify(newFields), newBody, hash, effectivePath, ts, id],
         );
-        tombstoneClear(db, id); // a live, edited entity is not a tombstone
+        tombstoneClear(db, id, provenance); // a live, edited entity is not a tombstone
 
         if (tags !== undefined) {
           db.run(`DELETE FROM entity_tag WHERE entityId = ?`, [id]);
@@ -1415,7 +1509,7 @@ export function buildRouter(
   const entitiesDelete = async (input: unknown): Promise<unknown> => {
     const { id } = input as { id: string };
     return runSerialized(id, async () => {
-    const existing = row(db.exec(`SELECT filePath FROM entity WHERE id = ?`, [id]));
+    const existing = row(db.exec(`SELECT filePath, sourceVaultId FROM entity WHERE id = ?`, [id]));
     const previousForHook = existing ? await entitiesGet({ id }).catch(() => null) : null;
     if (existing) {
       const filePath = (existing["filePath"] as string) ?? "";
@@ -1432,7 +1526,7 @@ export function buildRouter(
         db.run(`DELETE FROM entity WHERE id = ?`, [id]);
         ftsRemove(db, id);
         mentionsRemove(db, id);
-        tombstoneAdd(db, id);
+        tombstoneAdd(db, id, existing["sourceVaultId"] as string | null);
       });
     }
     try { hooks.onEntityDeleted?.(id, previousForHook); } catch (e) { console.warn("[hook] onEntityDeleted", e); }
@@ -3325,6 +3419,7 @@ export function buildRouter(
       // legacy `canvas` row into a virtual `note`, so skip the early
       // `existing.has` guard for that extension and let the branch decide.
       if (existing.has(file.relativePath) && !isExcalidrawExt(file.ext)) continue;
+      if (movingPaths.has(file.relativePath)) continue;
       try {
         if (isMarkdownExt(file.ext)) {
           const content = await file.read();

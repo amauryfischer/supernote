@@ -1,9 +1,11 @@
 export interface MountCursor {
   lastSeq: number;
   epoch: string;
+  /** Entités montées éditées ici, sorties du journal faute de place : à relire et renvoyer. */
+  resend: string[];
 }
 
-const DEFAULT: MountCursor = { lastSeq: 0, epoch: "" };
+const DEFAULT: MountCursor = { lastSeq: 0, epoch: "", resend: [] };
 
 function key(parentVaultId: string, mountId: string): string {
   return `supernote.onlineSync.mountCursors.${parentVaultId}.${mountId}`;
@@ -18,6 +20,7 @@ export function loadMountCursor(parentVaultId: string, mountId: string): MountCu
     return {
       lastSeq: typeof p.lastSeq === "number" ? p.lastSeq : 0,
       epoch: typeof p.epoch === "string" ? p.epoch : "",
+      resend: Array.isArray(p.resend) ? p.resend : [],
     };
   } catch {
     return { ...DEFAULT };

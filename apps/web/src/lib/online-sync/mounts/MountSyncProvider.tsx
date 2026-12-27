@@ -22,17 +22,37 @@
  */
 
 import { useEffect, useRef } from "react";
-import type { EntityOp } from "@supernote/sync";
+import { newOpId, type EntityOp, type EntityOpPayload } from "@supernote/sync";
 import { useVault } from "@/lib/pwa/PwaVaultSetup";
 import { onWorkerMessage } from "@/lib/trpc/browser-link";
 import { trpcVanillaClient, isCloudVaultActive } from "@/lib/trpc/client";
 import { loadOnlineSyncConfig, getOrCreateClientId } from "../config-storage";
-import { cloudVaultId } from "../room-id";
+import { cloudVaultId, stripMountPath } from "../room-id";
 import { OnlineSyncClient } from "../client";
-import { loadMountCursor, saveMountCursor, clearMountCursor } from "./mount-cursors";
+import { loadMountCursor, saveMountCursor, clearMountCursor, type MountCursor } from "./mount-cursors";
 import { loadPendingOps, savePendingOps } from "../pendingStore";
 import { MountSyncManager, type MountClient } from "./MountSyncManager";
 import type { MountNode } from "./resolve-mounts";
+
+/** État actuel de ces entités montées, en ops pour leur salon d'origine. */
+async function readMountedOps(cloudId: string, ids: string[]): Promise<EntityOp[]> {
+  const ops: EntityOp[] = [];
+  for (const id of ids) {
+    let e: EntityOpPayload;
+    try {
+      // Rend aussi `typeFields`, que son contrat IPC ne déclare pas.
+      e = await trpcVanillaClient.entities.get.query({ id });
+    } catch (err) {
+      // Supprimée depuis : sa suppression est restée dans le journal.
+      if (err instanceof Error && err.message.startsWith("Entity not found")) continue;
+      throw err;
+    }
+    const filePath = stripMountPath(cloudId, e.filePath);
+    if (!filePath) continue;
+    ops.push({ opId: newOpId(), clientId: "", kind: "upsert", entityId: id, ts: Date.parse(e.updatedAt) || Date.now(), payload: { ...e, filePath } });
+  }
+  return ops;
+}
 
 export function MountSyncProvider({ children }: { children: React.ReactNode }) {
   const vault = useVault();
@@ -57,19 +77,21 @@ export function MountSyncProvider({ children }: { children: React.ReactNode }) {
 
     const makeClient = (cloudId: string, node: MountNode): MountClient => {
       const cur = loadMountCursor(parentVaultId, cloudId);
+      const patchCursor = (patch: Partial<MountCursor>) =>
+        saveMountCursor(parentVaultId, cloudId, { ...loadMountCursor(parentVaultId, cloudId), ...patch });
       return new OnlineSyncClient({
         serverUrl: node.serverUrl,
         vaultKey: node.vaultKey,
         token: node.token,
         clientId,
         initialSeq: cur.lastSeq,
-        // Un montage ne sème JAMAIS : ses entités appartiennent au salon monté,
-        // jamais au coffre père. On ne pousse que les éditions locales d'entités
-        // déjà montées (routées par onEntityChange), pas un snapshot du père.
-        seeded: true,
+        // Un montage ne sème JAMAIS le coffre père : ses entités appartiennent au
+        // salon monté. On ne pousse que les éditions locales d'entités déjà montées
+        // (routées par onEntityChange), y compris celles que le journal a dû lâcher.
+        seeded: cur.resend.length === 0,
         epoch: cur.epoch,
         applyOps: async (ops: EntityOp[]) => {
-          await trpcVanillaClient.sync.applyOps.mutate({ ops, sourceVaultId: cloudId });
+          const res = await trpcVanillaClient.sync.applyOps.mutate({ ops, sourceVaultId: cloudId });
           // Réveille TanStack Query pour refléter immédiatement les changements
           // des pairs montés (même hook que la synchro du père).
           if (typeof window !== "undefined") {
@@ -79,21 +101,16 @@ export function MountSyncProvider({ children }: { children: React.ReactNode }) {
               }),
             );
           }
+          return res.failed ?? [];
         },
-        // Un montage ne sème pas → getSnapshot ne doit jamais être appelé
-        // (seeded:true court-circuite le seed dans OnlineSyncClient.openStream).
-        getSnapshot: async () => {
-          throw new Error("un montage ne sème jamais");
-        },
-        onSeq: (seq) =>
-          saveMountCursor(parentVaultId, cloudId, {
-            ...loadMountCursor(parentVaultId, cloudId),
-            lastSeq: seq,
-          }),
-        onSeeded: () => {},
+        getSnapshot: () => readMountedOps(cloudId, loadMountCursor(parentVaultId, cloudId).resend),
+        onSeq: (seq) => patchCursor({ lastSeq: seq }),
+        onSeeded: () => patchCursor({ resend: [] }),
+        onSeedNeeded: (ids) =>
+          patchCursor({ resend: [...new Set([...loadMountCursor(parentVaultId, cloudId).resend, ...ids])] }),
         // Epoch serveur changé (op-log purgé) : le curseur du montage est
         // obsolète, on le remet à zéro avec la nouvelle epoch.
-        onEpochChange: (epoch) => saveMountCursor(parentVaultId, cloudId, { lastSeq: 0, epoch }),
+        onEpochChange: (epoch) => patchCursor({ lastSeq: 0, epoch }),
         pending: {
           load: () => loadPendingOps(`mount.${cloudId}`),
           save: (ops) => savePendingOps(`mount.${cloudId}`, ops),
@@ -162,8 +179,14 @@ export function MountSyncProvider({ children }: { children: React.ReactNode }) {
       manager.onEntityChange({ sourceVaultId: m.sourceVaultId ?? null, op: m.op });
     });
 
+    // Synchrone, comme dans OnlineSyncProvider : une reprise d'ops lancée après la mort
+    // du worker attendrait le suivant et les écrirait dans un autre coffre.
+    const onUnready = () => manager.stop();
+    window.addEventListener("supernote:vault-unready", onUnready);
+
     return () => {
       unsub();
+      window.removeEventListener("supernote:vault-unready", onUnready);
       manager.stop();
       managerRef.current = null;
     };

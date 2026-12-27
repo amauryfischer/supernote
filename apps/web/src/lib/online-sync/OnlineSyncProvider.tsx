@@ -194,11 +194,16 @@ export function OnlineSyncProvider({ children }: { children: React.ReactNode }) 
       window.dispatchEvent(
         new CustomEvent("supernote:index-progress", { detail: { indexed: count, total: count } }),
       );
+    // Le cache mail (objets, expéditeurs, extraits, résumés IA) ne part que
+    // dans un salon protégé : un salon libre se lit avec son seul nom.
+    const mayLeave = (op: EntityOp) => !op.entityId.startsWith("eac_") || !!config.token.trim();
     const applyWithFiles = async (ops: EntityOp[], files: Record<string, ArrayBuffer>) => {
       if (!roomStillActive()) throw new Error("sync room changed");
       const res = await trpcVanillaClient.sync.applyOps.mutate({ ops, files });
       refreshUi(ops.length);
-      return res.missing ?? [];
+      // Une reprise qui lève reste en attente, comme sans ses octets.
+      const failed = new Set(res.failed);
+      return [...(res.missing ?? []), ...ops.filter((op) => failed.has(op.opId)).map((op) => op.entityId)];
     };
     const client = new OnlineSyncClient({
       serverUrl: config.serverUrl,
@@ -220,11 +225,12 @@ export function OnlineSyncProvider({ children }: { children: React.ReactNode }) 
             window.dispatchEvent(new CustomEvent(MAIL_MIRROR_RECEIVED_EVENT));
           }
         }
+        return res.failed ?? [];
       },
       getSnapshot: async () => {
         if (!roomStillActive()) throw new Error("sync room changed");
         const res = await trpcVanillaClient.sync.snapshot.query();
-        return res.ops as EntityOp[];
+        return (res.ops as EntityOp[]).filter(mayLeave);
       },
       onSeq: (seq) => {
         if (!roomStillActive()) return;
@@ -235,6 +241,10 @@ export function OnlineSyncProvider({ children }: { children: React.ReactNode }) 
         if (!roomStillActive()) return;
         const latest = loadOnlineSyncConfig();
         saveOnlineSyncConfig({ ...latest, seeded: true });
+      },
+      onSeedNeeded: () => {
+        if (!roomStillActive()) return;
+        saveOnlineSyncConfig({ ...loadOnlineSyncConfig(), seeded: false });
       },
       onEpochChange: (epoch) => {
         if (!roomStillActive()) return;
@@ -275,22 +285,12 @@ export function OnlineSyncProvider({ children }: { children: React.ReactNode }) 
         // Les entités montées (provenance ≠ null) ne vont JAMAIS dans le salon
         // du père — le MountSyncManager les route vers leur salon d'origine.
         if (m.sourceVaultId) return;
-        // Le cache mail (objets, expéditeurs, extraits, résumés IA) ne part que
-        // dans un salon protégé : un salon libre se lit avec son seul nom.
-        if (m.op?.entityId.startsWith("eac_") && !config.token.trim()) return;
-        if (!m.op) return;
+        if (!m.op || !mayLeave(m.op)) return;
         client.enqueue([m.op]);
         const upload = attachmentUpload(m.op);
         if (upload) scheduleUpload(upload);
       }
     });
-
-    // Flush pending pushes before the tab goes away. `keepalive` lets the
-    // request survive the page teardown; if it still fails, the durable
-    // pending journal carries the ops to the next session.
-    const onHide = () => void client.flush({ keepalive: true });
-    window.addEventListener("pagehide", onHide);
-    document.addEventListener("visibilitychange", onHide);
 
     // Vault switches terminate the worker SYNCHRONOUSLY (and then rewrite
     // the sync config) long before React commits the state change that runs
@@ -303,8 +303,6 @@ export function OnlineSyncProvider({ children }: { children: React.ReactNode }) 
       unsub();
       clearInterval(parkedTimer);
       clearInterval(uploadTimer);
-      window.removeEventListener("pagehide", onHide);
-      document.removeEventListener("visibilitychange", onHide);
       window.removeEventListener("supernote:vault-unready", onUnready);
       client.stop();
       clientRef.current = null;

@@ -101,9 +101,10 @@ export function deriveTitle(fieldsJson: string | null, filePath: string | null):
  * FTS5 has its own query syntax (AND OR NOT NEAR, quoted phrases, prefix
  * `*`, column filters with `col:`). Forwarding raw user input would let a
  * stray colon or unbalanced quote throw a syntax error AND would change
- * semantics in surprising ways. We sanitize each whitespace-delimited
- * token, wrap it as a quoted phrase, and append `*` for prefix matching —
- * matching MiniSearch's old `prefix: true` behavior.
+ * semantics in surprising ways. Each whitespace-delimited word becomes a
+ * quoted phrase with a trailing `*` (prefix match). Inside the quotes the
+ * unicode61 tokenizer splits on punctuation exactly as it did at index time,
+ * so "compte-rendu" looks for `compte` followed by `rendu…`.
  *
  * Fuzzy matching (`fuzzy: 0.2` in the old MiniSearch config) is not
  * supported by FTS5 natively. The prefix glob covers most of what fuzzy
@@ -113,13 +114,9 @@ export function deriveTitle(fieldsJson: string | null, filePath: string | null):
  */
 export function buildFtsMatch(raw: string): string | null {
   const tokens = raw
-    .toLowerCase()
-    // Strip FTS5 special characters. Keep letters/digits/underscore — the
-    // unicode61 tokenizer with `remove_diacritics 2` does case-folding and
-    // diacritic removal at index time, so passing "lea" matches "Léa".
-    .split(/\s+/)
-    .map((t) => t.replace(/["():\-.\^*¬]/g, ""))
-    .filter((t) => t.length > 0);
+    // Le guillemet et l'octet nul sont les seuls caractères qui sortent d'une phrase FTS5.
+    .split(/[\s"\0]+/)
+    .filter((t) => /[\p{L}\p{N}\p{Co}]/u.test(t));
   if (tokens.length === 0) return null;
   return tokens.map((t) => `"${t}"*`).join(" ");
 }
@@ -143,18 +140,30 @@ export function ftsRemove(db: Database, id: string): void {
  * Entity-deletion tombstones — see the `deleted_entity` table in db-schema.ts.
  * Mark on delete, clear on (re)create/upsert, and check in the reindex so an
  * orphan .md (one whose disk removal failed during a delete) can't resurrect a
- * deleted entity on the next boot.
+ * deleted entity on the next boot. `deletedAt` also lets `sync.applyOps` ignore
+ * an upsert older than the deletion.
  */
-export function tombstoneAdd(db: Database, id: string): void {
+export function tombstoneAdd(db: Database, id: string, provenance: string | null = null, deletedAt = now()): void {
   db.run(
     `INSERT INTO deleted_entity (id, deletedAt) VALUES (?, ?)
-     ON CONFLICT(id) DO UPDATE SET deletedAt = excluded.deletedAt`,
-    [id, now()],
+     ON CONFLICT(id) DO UPDATE SET deletedAt = MAX(deletedAt, excluded.deletedAt)`,
+    [tombstoneKey(id, provenance), deletedAt],
   );
 }
 
-export function tombstoneClear(db: Database, id: string): void {
-  db.run(`DELETE FROM deleted_entity WHERE id = ?`, [id]);
+export function tombstoneClear(db: Database, id: string, provenance: string | null = null): void {
+  db.run(`DELETE FROM deleted_entity WHERE id = ?`, [tombstoneKey(id, provenance)]);
+}
+
+/** Date de suppression en ms, 0 si l'entité n'est pas supprimée. */
+export function tombstoneTs(db: Database, id: string, provenance: string | null): number {
+  const r = row(db.exec(`SELECT deletedAt FROM deleted_entity WHERE id = ?`, [tombstoneKey(id, provenance)]));
+  return r ? Date.parse(r["deletedAt"] as string) || 0 : 0;
+}
+
+// Un même id peut vivre dans deux salons : une suppression dans un coffre monté ne doit pas bloquer la note native.
+function tombstoneKey(id: string, provenance: string | null): string {
+  return provenance ? `${provenance}:${id}` : id;
 }
 
 export function isTombstoned(db: Database, id: string): boolean {

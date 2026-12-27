@@ -72,3 +72,20 @@ export function derivePath(filePath: string | null): string {
   if (!filePath) return "";
   return filePath.replace(/\.md$/i, "").split("/").join(" ");
 }
+
+/** Premier nom libre en ajoutant `-2`, `-3`… avant l'extension. */
+export async function firstFreePath(path: string, isTaken: (p: string) => Promise<boolean>): Promise<string> {
+  const dot = path.lastIndexOf(".");
+  const cut = dot > path.lastIndexOf("/") + 1 ? dot : path.length;
+  for (let n = 2; n <= 9999; n++) {
+    const candidate = `${path.slice(0, cut)}-${n}${path.slice(cut)}`;
+    if (!(await isTaken(candidate))) return candidate;
+  }
+  throw new Error(`Aucun nom libre pour ${path}.`);
+}
+
+/** Vrai si deux chemins ne diffèrent que par leur suffixe `-N` (`Idee.md`, `Idee-2.md`). */
+export function sameButSuffix(a: string, b: string): boolean {
+  const bare = (p: string): string => p.replace(/(-\d+)+(\.[^./]*)?$/, "$2");
+  return bare(a) === bare(b);
+}

@@ -186,12 +186,12 @@ export async function syncLink(clientId: string, vaultId: string, link: DriveSyn
     return conflict(l, r, content);
   };
 
-  // Coffre changé ou dossier lié renommé pendant la passe : elle s'arrête, sinon elle écrirait dans le mauvais coffre
-  // ou ramènerait des notes sous l'ancien chemin.
+  // Coffre changé, liaison suspendue ou dossier lié renommé pendant la passe : elle s'arrête, sinon elle écrirait dans
+  // le mauvais coffre, enverrait des notes refusées ou en ramènerait sous l'ancien chemin.
   const assertCurrent = () => {
     const current = readLinks(vaultId).find((l) => l.id === link.id);
-    if (getLastVaultReady()?.vaultId !== vaultId || current?.vaultFolder !== link.vaultFolder) {
-      throw new PassInterrupted("Passe interrompue : coffre ou dossier lié changé entre-temps");
+    if (getLastVaultReady()?.vaultId !== vaultId || !current?.enabled || current.vaultFolder !== link.vaultFolder) {
+      throw new PassInterrupted("Passe interrompue : coffre ou liaison changé entre-temps");
     }
   };
 

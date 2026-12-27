@@ -59,14 +59,56 @@ export function patchLink(vaultId: string, id: string, patch: Partial<DriveSyncL
   writeLinks(vaultId, readLinks(vaultId).map((l) => (l.id === id ? { ...l, ...patch } : l)));
 }
 
-/** Un dossier renommé ou déplacé emporte ses liaisons : sans ça, la passe suivante le trouverait vide. */
+/** Liaisons suspendues le temps d'une vérification, telles qu'elles doivent redevenir : un second déplacement les relit ici. */
+const checking = new Map<string, DriveSyncLink>();
+
+/**
+ * Un dossier renommé ou déplacé emporte ses liaisons : sans ça, la passe suivante le trouverait vide. Déplacé sur un
+ * homonyme il fusionne : la liaison de l'un ou de l'autre couvrirait des notes que personne n'a demandé d'envoyer.
+ */
 export function followFolderRename(oldPath: string, newPath: string): void {
   const vaultId = getLastVaultReady()?.vaultId;
   if (!vaultId) return;
-  const moved = readLinks(vaultId).filter((l) => covers(oldPath, l.vaultFolder));
-  for (const l of moved) patchLink(vaultId, l.id, { vaultFolder: newPath + l.vaultFolder.slice(oldPath.length) });
-  // Une passe en cours s'interrompt en voyant le dossier changer : on la relance sur le nouveau.
-  if (moved.length) requestDriveSync();
+  const touched = readLinks(vaultId)
+    .filter((l) => covers(oldPath, l.vaultFolder) || covers(newPath, l.vaultFolder))
+    .map((l) => ({
+      ...(checking.get(l.id) ?? l),
+      vaultFolder: covers(oldPath, l.vaultFolder) ? newPath + l.vaultFolder.slice(oldPath.length) : l.vaultFolder,
+    }));
+  // Suspendues tout de suite : une passe pendant la vérification enverrait déjà les notes.
+  for (const l of touched) {
+    checking.set(l.id, l);
+    patchLink(vaultId, l.id, { vaultFolder: l.vaultFolder, enabled: false, lastError: "Dossier déplacé, contenu à vérifier avant de réactiver la liaison" });
+  }
+  for (const l of touched) void resumeIfOnlySynced(vaultId, l);
+}
+
+async function resumeIfOnlySynced(vaultId: string, link: DriveSyncLink): Promise<void> {
+  let refused = linkConflict(vaultId, link.vaultFolder, undefined, link.id);
+  try {
+    const [local, state] = await Promise.all([
+      trpcVanillaClient.driveSync.localFiles.query({ prefix: link.vaultFolder }),
+      trpcVanillaClient.driveSync.stateList.query({ linkId: link.id }),
+    ]);
+    if (getLastVaultReady()?.vaultId !== vaultId) throw new Error("coffre changé pendant la vérification");
+    const synced = new Set(state.map((s) => s.entityId));
+    if (local.some((l) => !synced.has(l.entityId))) {
+      refused ??= `« ${link.vaultFolder} » contient des notes jamais synchronisées. Réactivez la liaison pour les envoyer aussi sur Drive.`;
+    }
+  } catch (err) {
+    console.warn("[drive-sync] vérification du dossier déplacé", err);
+    refused ??= `Contenu de « ${link.vaultFolder} » non vérifié après son déplacement. Réactivez la liaison pour tout envoyer sur Drive.`;
+  }
+  // Déplacé de nouveau entre-temps : la vérification suivante tranche.
+  if (checking.get(link.id) !== link) return;
+  checking.delete(link.id);
+  if (refused) {
+    patchLink(vaultId, link.id, { enabled: false, lastError: refused });
+    window.dispatchEvent(new CustomEvent<DriveSyncDone>(DRIVE_SYNC_DONE_EVENT, { detail: { linkId: link.id, error: refused } }));
+    return;
+  }
+  patchLink(vaultId, link.id, { enabled: link.enabled, lastError: link.lastError });
+  requestDriveSync();
 }
 
 export function requestDriveSync(linkId?: string): void {
