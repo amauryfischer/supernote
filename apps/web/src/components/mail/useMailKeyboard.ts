@@ -37,8 +37,8 @@ export interface UseMailKeyboardOptions {
   handlers: Partial<Record<MailActionId, () => void>>;
 }
 
-/** True quand la cible de l'événement est une zone de saisie (on ne vole rien). */
-function isEditable(target: EventTarget | null): boolean {
+/** Champ, éditeur, fenêtre ou menu : ses frappes sont à lui, et le focus y reste. */
+export function ownsKeyboard(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
   if (!el) return false;
   if (el.isContentEditable) return true;
@@ -46,7 +46,7 @@ function isEditable(target: EventTarget | null): boolean {
   // Une modale ouverte par un composant enfant (barre de report…) ne passe pas par l'état de la page.
   // Une case à cocher focalisée (sélection multiple) n'est pas une saisie : les raccourcis restent actifs.
   const typing = tag === "INPUT" ? !["checkbox", "radio"].includes((el as HTMLInputElement).type) : tag === "TEXTAREA" || tag === "SELECT";
-  return typing || !!el.closest?.('[role="dialog"]');
+  return typing || !!el.closest?.('[role="dialog"], [role="alertdialog"], [role="menu"]');
 }
 
 /**
@@ -85,7 +85,7 @@ export function useMailKeyboard({
     const onKey = (e: KeyboardEvent) => {
       // AltGr (AZERTY : `#` = AltGr+3) remonte ctrl+alt sous Windows : ce n'est pas un modificateur.
       if (e.metaKey || ((e.ctrlKey || e.altKey) && !e.getModifierState("AltGraph"))) return;
-      if (isEditable(e.target)) return;
+      if (ownsKeyboard(e.target)) return;
       // Fil ouvert : Entrée sur un bouton du fil (Répondre…) reste au bouton.
       if (
         e.key === "Enter" &&
@@ -113,6 +113,8 @@ export function useMailKeyboard({
       clearChord();
       if (!run) return;
       e.preventDefault();
+      // ⚠️ Touche tenue : le fil suivant s'ouvre seul, `e` viderait la boîte.
+      if (e.repeat && res.id !== "next" && res.id !== "prev") return;
       run();
     };
 

@@ -80,7 +80,7 @@ import { LabelPicker } from "@/components/mail/LabelPicker";
 import { usePullToRefresh } from "@/components/mail/usePullToRefresh";
 import { SwipeableRow, type SwipeAction } from "@/components/mail/SwipeableRow";
 import type { ForwardPrefill } from "@/lib/mail-forward";
-import { useMailKeyboard } from "@/components/mail/useMailKeyboard";
+import { ownsKeyboard, useMailKeyboard } from "@/components/mail/useMailKeyboard";
 import { ActiveTunnel, CampfireTunnel } from "@/components/tunnel/Tunnel";
 import type { TunnelEntry } from "@/components/tunnel/useTunnelQueue";
 import { useMailList, DEFAULT_MAIL_QUERY } from "@/components/mail/useMailList";
@@ -131,7 +131,7 @@ import {
   MAIL_MIRROR_RECEIVED_EVENT,
   type MirrorMutation,
 } from "@/lib/mail-mirror";
-import { ensureThread, prefetchThreadBodies, PREFETCH_THREAD_COUNT } from "@/lib/mail-sync";
+import { ensureThread, mailSyncFailureLabel, prefetchThreadBodies, PREFETCH_THREAD_COUNT, syncFailureOf } from "@/lib/mail-sync";
 import { gmailHasRoom, gmailUnits } from "@/lib/gmail-budget";
 import { isWorkerReady } from "@/lib/trpc/browser-link";
 import { hasWorkerBackend, trpcVanillaClient } from "@/lib/trpc/client";
@@ -430,10 +430,12 @@ export default function MailPage() {
   // Ligne de liste du fil demandé : elle le représente tant que `thread` n'est pas arrivé.
   const [openedItem, setOpenedItem] = useState<ThreadListItem | null>(null);
   const openItem = openedItem?.id === selectedThreadId ? openedItem : null;
+  /** Le Tunnel montre aussi des fils absents de la liste : leur objet vient de sa file. */
+  const tunnelSubjectRef = useRef("");
   // Compteur : chaque « . » demande à la liste d'ouvrir le menu de la ligne sous le curseur.
   const [rowMenuRequest, setRowMenuRequest] = useState(0);
   const openSubject = selectedThreadId
-    ? annotations.get(selectedThreadId)?.title || (thread?.messages[0] ?? openItem)?.subject || "(sans objet)"
+    ? annotations.get(selectedThreadId)?.title || (thread?.messages[0] ?? openItem)?.subject || (thread || openItem ? "(sans objet)" : "Email")
     : null;
   useMobileTitle(
     isMobile ? (openSubject ?? folder?.label ?? "Mail") : null,
@@ -879,21 +881,8 @@ export default function MailPage() {
       setThread((t) => (t?.id === threadId ? t : null));
       setPeekList(false); // sélection faite → on referme l'overlay liste
 
-      // Lu quand son contenu s'affiche (la vue du fil le dit à Gmail), pas quand on le survole avec j/k.
-      // Un fil déjà lu laisse la liste intacte : la recomposer redessinerait toutes les lignes.
-      const unreadHere = (it: ThreadListItem) => it.id === threadId && it.labelIds.includes("UNREAD");
-      const markRead = (it: ThreadListItem) => ({ ...it, labelIds: it.labelIds.filter((id) => id !== "UNREAD") });
       const show = (t: EmailThread) => {
-        if (reqId !== reqRef.current) return;
-        setThread(t);
-        setRows((rs) => {
-          if (!rs.some((r) => (r.kind === "single" ? unreadHere(r.item) : r.items.some(unreadHere)))) return rs;
-          return rs.map<OverlayRow>((r) => {
-            if (r.kind === "single") return unreadHere(r.item) ? { ...r, item: markRead(r.item) } : r;
-            if (!r.items.some(unreadHere)) return r;
-            return { ...r, items: r.items.map((it) => (unreadHere(it) ? markRead(it) : it)) };
-          });
-        });
+        if (reqId === reqRef.current) setThread(t);
       };
       let partial = false;
       try {
@@ -906,10 +895,27 @@ export default function MailPage() {
           }),
         );
       } catch (err) {
-        if (reqId === reqRef.current && !partial) setThreadError(err instanceof Error ? err.message : String(err));
+        if (reqId !== reqRef.current || partial) return;
+        const cause = syncFailureOf(err);
+        setThreadError(`${cause === "unknown" ? "Gmail ne répond pas" : mailSyncFailureLabel(cause)}. Le contenu de cet email n'est pas encore sur cet appareil.`);
       }
     },
-    [accountId, clientId, setRows],
+    [accountId, clientId],
+  );
+
+  /** Lignes retouchées sur place : recomposer la liste pourrait en sortir le fil ouvert. */
+  const markRowRead = useCallback(
+    (threadId: string) => {
+      const here = (it: ThreadListItem) => it.id === threadId;
+      const read = (it: ThreadListItem) => (here(it) ? { ...it, labelIds: it.labelIds.filter((id) => id !== "UNREAD") } : it);
+      setRows((rs) =>
+        rs.map<OverlayRow>((r) => {
+          if (r.kind === "single") return here(r.item) ? { ...r, item: read(r.item) } : r;
+          return r.items.some(here) ? { ...r, items: r.items.map(read) } : r;
+        }),
+      );
+    },
+    [setRows],
   );
 
   // Voisins lus d'avance : `j`, `k` ou un fil rangé ouvrent sans attendre Gmail.
@@ -933,7 +939,7 @@ export default function MailPage() {
     if (!intent || !thread) return;
     pendingIntentRef.current = null;
     const h = threadRef.current;
-    if (!h) return;
+    if (!h || ownsKeyboard(document.activeElement)) return;
     if (intent === "reply") h.focusReply();
     else if (intent === "replyAll") h.replyAll();
     else if (intent === "forward") h.forward();
@@ -1012,7 +1018,8 @@ export default function MailPage() {
   // de repartir du haut du document. `tabIndex={-1}` rend le conteneur focusable
   // sans l'insérer dans l'ordre de tabulation.
   useEffect(() => {
-    if (!thread) return;
+    // ⚠️ Arrivé pendant une saisie : prendre le focus ferait des lettres suivantes autant de raccourcis.
+    if (!thread || ownsKeyboard(document.activeElement)) return;
     threadScrollRef.current?.focus({ preventScroll: true });
   }, [thread?.id]);
 
@@ -1144,7 +1151,8 @@ export default function MailPage() {
   );
 
   // ── Annuler (raccourci `z` ; pastille cliquable après chaque triage) ────────
-  const lastUndoableRef = useRef<{ entry: UndoEntry; at: number } | null>(null);
+  // Pile : ranger ouvre le suivant, on en range donc plusieurs avant de voir l'erreur.
+  const undoStackRef = useRef<{ entry: UndoEntry; at: number }[]>([]);
   // Pastille visible pendant UNDO_TOAST_DURATION_MS : état (pas juste le ref
   // ci-dessus) pour déclencher le rendu.
   const [undoBanner, setUndoBanner] = useState<UndoEntry | null>(null);
@@ -1165,7 +1173,9 @@ export default function MailPage() {
   const showUndo = useCallback(
     (entry: UndoEntry) => {
       setLiveMessage(undoTextOf(entry));
-      lastUndoableRef.current = { entry, at: Date.now() };
+      const last = undoStackRef.current.at(-1);
+      if (last && Date.now() - last.at >= UNDO_WINDOW_MS) undoStackRef.current = [];
+      undoStackRef.current.push({ entry, at: Date.now() });
       setUndoBanner(entry);
       armUndoBannerTimer();
     },
@@ -1283,10 +1293,11 @@ export default function MailPage() {
       const giveBack = (ids: string[]) => {
         if (ids.length === 0) return;
         onBack?.(ids);
-        const last = lastUndoableRef.current;
-        const rest = last && withoutThreads(last.entry, ids);
-        lastUndoableRef.current = last && rest ? { ...last, entry: rest } : null;
-        setUndoBanner((e) => e && withoutThreads(e, ids));
+        undoStackRef.current = undoStackRef.current.flatMap((u) => {
+          const entry = withoutThreads(u.entry, ids);
+          return entry ? [{ ...u, entry }] : [];
+        });
+        setUndoBanner((e) => e && (undoStackRef.current.at(-1)?.entry ?? null));
         const failure =
           mutations.length > 1 ? `Échec pour ${ids.length} email${ids.length > 1 ? "s" : ""} sur ${mutations.length}` : "Échec : Gmail a refusé";
         setLiveMessage(failure);
@@ -1367,11 +1378,13 @@ export default function MailPage() {
   }, []);
 
   const performUndo = useCallback(
-    (entry: UndoEntry) => {
-      if (!clientId) return;
-      lastUndoableRef.current = null; // consommé
-      if (undoBannerTimerRef.current) clearTimeout(undoBannerTimerRef.current);
-      setUndoBanner(null);
+    () => {
+      const entry = clientId ? undoStackRef.current.pop()?.entry : undefined;
+      if (!entry) return;
+      const previous = undoStackRef.current.at(-1);
+      if (previous) previous.at = Date.now();
+      setUndoBanner(previous?.entry ?? null);
+      armUndoBannerTimer();
       if (entry.kind === "label") {
         // La liste a pu changer depuis (autre boîte, recherche) : l'annulation vise quand même ces fils.
         setThreadsLabel(entry.items.map((it) => it.id), entry.labelId, !entry.on, undefined, entry.items);
@@ -1412,7 +1425,7 @@ export default function MailPage() {
           });
         });
     },
-    [clientId, accountId, toast, pushOutboxNow, setThreadsLabel, putBack, openThread],
+    [clientId, accountId, toast, pushOutboxNow, setThreadsLabel, putBack, openThread, armUndoBannerTimer],
   );
 
   /** Sort un fil du Spam ou de la Corbeille vers la boîte de réception. */
@@ -1492,7 +1505,9 @@ export default function MailPage() {
         if (item) recordAction(item.from.email, "archive");
       }
       // Le fil ouvert laisse sa place au suivant. Ouvert avant d'être retiré : le retrait ferme le fil sélectionné.
-      const next = id === selectedThreadId && !selectedGroup && !isMobile ? neighborIds[0] : undefined;
+      // Pas dans le Spam : ouvrir le suivant chargerait ses images.
+      const next =
+        id === selectedThreadId && !selectedGroup && !isMobile && !labelIds?.includes("SPAM") ? neighborIds[0] : undefined;
       if (next) {
         const rowOf = (tid: string) => shownRows.findIndex((r) => r.kind === "single" && r.item.id === tid);
         setSelectedRowIndex(rowOf(next) - (rowOf(next) > rowOf(id) ? 1 : 0));
@@ -2239,11 +2254,12 @@ export default function MailPage() {
 
   /** Fil visé par une action : le fil ouvert, sinon l'item sous le curseur. */
   const targetThreadId = useCallback((): string | null => {
-    if (selectedThreadId) return selectedThreadId;
+    // Ni fil ni ligne de liste : son objet n'est pas à l'écran, rien ne doit le ranger à l'aveugle.
+    if (selectedThreadId) return thread || openItem ? selectedThreadId : null;
     if (activeGroup) return activeGroup.items[groupCursor]?.id ?? null;
     const row = shownRows[selectedRowIndex];
     return row && row.kind === "single" ? row.item.id : null;
-  }, [selectedThreadId, activeGroup, groupCursor, shownRows, selectedRowIndex]);
+  }, [selectedThreadId, thread, openItem, activeGroup, groupCursor, shownRows, selectedRowIndex]);
 
   /** Sujet du fil visé (pour les intitulés de menus). */
   const targetSubject = useCallback((): string => {
@@ -2448,10 +2464,8 @@ export default function MailPage() {
         );
       },
       undo: () => {
-        const last = lastUndoableRef.current;
-        if (last && Date.now() - last.at < UNDO_WINDOW_MS) {
-          performUndo(last.entry);
-        }
+        const last = undoStackRef.current.at(-1);
+        if (last && Date.now() - last.at < UNDO_WINDOW_MS) performUndo();
       },
       reply: () => openThenIntent("reply"),
       replyAll: () => openThenIntent("replyAll"),
@@ -3331,6 +3345,7 @@ export default function MailPage() {
       enableShortcuts={false}
       onTriage={handleThreadTriage}
       canTriage={triageAllowed}
+      onRead={markRowRead}
       commitMutation={commitMutation}
       onLabelsChanged={syncThreadLabels}
       onLabelCreated={addLabel}
@@ -3345,7 +3360,9 @@ export default function MailPage() {
   ) : (
     <ThreadPreview
       item={openItem}
-      title={openSubject ?? ""}
+      title={(!openItem && isTunnel && tunnelSubjectRef.current) || (openSubject ?? "")}
+      error={threadError}
+      onRetry={() => selectedThreadId && void openThread(selectedThreadId)}
       selfEmail={settings.gmail.connectedEmail}
       summary={aiConfigured && openItem ? (listSummaries.summaries.get(openItem.id) ?? "") : undefined}
       onClose={isMobile || isTunnel ? undefined : closeThread}
@@ -3357,19 +3374,7 @@ export default function MailPage() {
 
   const pane3 = (
     <div className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
-      {threadError && (
-        <div role="alert" className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
-          <p className="text-sm" style={{ color: "var(--danger)" }}>
-            {threadError}
-          </p>
-          {selectedThreadId && (
-            <Button size="sm" variant="ghost" onPress={() => void openThread(selectedThreadId)}>
-              Réessayer
-            </Button>
-          )}
-        </div>
-      )}
-      {!threadError && selectedThreadId && (
+      {selectedThreadId ? (
         <div
           // L'aperçu et le fil partagent ce cadre : le contenu arrive sans rejouer l'entrée ni changer de place.
           key={selectedThreadId}
@@ -3408,27 +3413,15 @@ export default function MailPage() {
             )}
           </div>
         </div>
-      )}
-      {!threadError && !selectedThreadId && (
+      ) : (
         <div className="h-full overflow-y-auto">{!todayOpen && <TodayPanel />}</div>
       )}
     </div>
   );
 
-  const renderTunnelThread = (threadId: string) =>
-    threadError ? (
-      <div role="alert" className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
-        <p className="text-sm" style={{ color: "var(--danger)" }}>
-          {threadError}
-        </p>
-        <Button size="sm" variant="ghost" onPress={() => void openThread(threadId)}>
-          Réessayer
-        </Button>
-      </div>
-    ) : (
-      threadView
-    );
+  const renderTunnelThread = () => threadView;
   const onTunnelCurrent = (e: TunnelEntry | null) => {
+    tunnelSubjectRef.current = e?.kind === "mail" ? e.subject : "";
     if (e?.kind === "mail") void openThread(e.threadId);
     else closeThread();
   };
@@ -3597,7 +3590,7 @@ export default function MailPage() {
               size="sm"
               className="min-h-[32px] min-w-[32px]"
               aria-label={`Annuler : ${undoTextOf(undoBanner)}`}
-              onPress={() => performUndo(undoBanner)}
+              onPress={performUndo}
             >
               Annuler<span className="max-md:hidden">&nbsp;(z)</span>
             </Button>

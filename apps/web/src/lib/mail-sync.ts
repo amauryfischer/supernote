@@ -371,6 +371,11 @@ export async function prefetchThreadBodies(
   if (!clientId || !accountId) return;
   const connection = (navigator as Navigator & { connection?: NetworkInformationLike }).connection;
   if (connection?.saveData) return;
+  // Chacun pour soi : un voisin lent ne retient ni l'écriture de l'autre, ni son ouverture.
+  if (priority !== "idle" && threadIds.length > 1) {
+    await Promise.all(threadIds.map((id) => prefetchThreadBodies(clientId, accountId, [id], priority)));
+    return;
+  }
   // Une passe peut attendre son tour : la suivante relirait les mêmes corps.
   const keyOf = (id: string) => `${accountId}:${priority}:${id}`;
   const mine = threadIds.filter((id) => !prefetching.has(keyOf(id)));
@@ -387,9 +392,7 @@ export async function prefetchThreadBodies(
       const items =
         priority === "idle"
           ? (await getThreadsFull(clientId, slice, priority)).items
-          : (await Promise.allSettled(slice.map((id) => getThread(clientId, id, priority)))).flatMap((r) =>
-              r.status === "fulfilled" ? [r.value] : [],
-            );
+          : await Promise.all(slice.map((id) => getThread(clientId, id, priority)));
       await trpcVanillaClient.mail.syncUpsert.mutate({
         accountId,
         messages: items.map((t) => ({
@@ -591,7 +594,7 @@ export function syncMailbox(clientId: string, accountId: string): Promise<void> 
 
 export type MailSyncFailure = "quota" | "auth" | "offline" | "unknown";
 
-function syncFailureOf(err: unknown): MailSyncFailure {
+export function syncFailureOf(err: unknown): MailSyncFailure {
   if (err instanceof GoogleAuthError) return "auth";
   if (!navigator.onLine) return "offline";
   if (!(err instanceof GoogleApiError)) return "unknown";

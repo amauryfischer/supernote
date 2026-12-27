@@ -126,6 +126,7 @@ export function Tunnel({ mode, queue, renderThread, onDone, onSecondary, onCurre
       if (own) {
         e.preventDefault();
         e.stopImmediatePropagation();
+        if (e.repeat) return;
         if (k === "Escape") onExit();
         else if (!finished) act(k === "e" ? "forward" : "back");
         return;

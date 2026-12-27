@@ -23,6 +23,8 @@ export function ThreadPreview({
   summary,
   onClose,
   tunnel = false,
+  error,
+  onRetry,
   children,
 }: {
   item: ThreadListItem | null;
@@ -32,6 +34,9 @@ export function ThreadPreview({
   summary?: string;
   onClose?: () => void;
   tunnel?: boolean;
+  /** Le contenu n'est pas arrivé : le dire sous ce que la liste sait déjà. */
+  error?: string | null;
+  onRetry: () => void;
   children?: ReactNode;
 }) {
   const isMobile = useIsMobile();
@@ -39,7 +44,7 @@ export function ThreadPreview({
   const mine = item !== null && classifyBubble(item.from.email, selfEmail) === "mine";
   const tint = item && !mine ? senderTint(item.from.email || item.from.name) : null;
   return (
-    <div className={`flex flex-col gap-2${tunnel ? "" : " min-h-full"}`} aria-busy>
+    <div className={`flex flex-col gap-2${tunnel ? "" : " min-h-full"}`} aria-busy={!error}>
       {bottomSlot && createPortal(<div className="h-[52px]" />, bottomSlot)}
       <div
         className={`-mx-4 flex flex-col gap-1.5 border-b px-4 pb-1.5 ${tunnel ? "pt-5" : "pt-1"} max-md:contents`}
@@ -118,9 +123,20 @@ export function ThreadPreview({
           </div>
         </div>
       )}
-      <div className="flex justify-center py-2">
-        <Spinner size="sm" aria-label="Chargement de l'email" />
-      </div>
+      {error ? (
+        <div role="alert" className="flex flex-col items-center gap-2 px-6 py-4 text-center">
+          <p className="text-sm" style={{ color: "var(--danger)" }}>
+            {error}
+          </p>
+          <Button size="sm" variant="ghost" className="max-md:min-h-10" onPress={onRetry}>
+            Réessayer
+          </Button>
+        </div>
+      ) : (
+        <div className="flex justify-center py-2">
+          <Spinner size="sm" aria-label="Chargement de l'email" />
+        </div>
+      )}
     </div>
   );
 }

@@ -9,7 +9,7 @@
  * (handle impératif d'`EmailThreadView`).
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   draftReplyVariants,
   toMailAiThread,
@@ -62,8 +62,13 @@ export function useMailDrafts(
     return to;
   }, [thread, selfEmail]);
 
+  const threadId = thread?.id ?? null;
+  const threadIdRef = useRef(threadId);
+  threadIdRef.current = threadId;
+
   const generate = useCallback(async () => {
     if (!aiThread || busy) return;
+    const here = () => threadIdRef.current === threadId;
     setBusy(true);
     setVariants([]);
     setError(null);
@@ -71,14 +76,14 @@ export function useMailDrafts(
       await draftReplyVariants(
         aiThread,
         { useNotes, ...(recipientLabel ? { recipient: recipientLabel } : {}) },
-        (v) => setVariants((prev) => [...prev, v]),
+        (v) => here() && setVariants((prev) => [...prev, v]),
       );
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Ollama injoignable");
+      if (here()) setError(e instanceof Error ? e.message : "Ollama injoignable");
     } finally {
-      setBusy(false);
+      if (here()) setBusy(false);
     }
-  }, [aiThread, busy, useNotes, recipientLabel]);
+  }, [aiThread, busy, useNotes, recipientLabel, threadId]);
 
   const clear = useCallback(() => {
     setVariants([]);
@@ -86,7 +91,6 @@ export function useMailDrafts(
   }, []);
 
   // Pas de « fuite » d'un fil à l'autre.
-  const threadId = thread?.id ?? null;
   useEffect(() => {
     setVariants([]);
     setBusy(false);
