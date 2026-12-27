@@ -16,6 +16,7 @@ import { Plus, Trash, ArrowUp, ArrowDown, CaretDown, ArrowsOutSimple } from "@ph
 import type { EntityType, Field, SelectOption } from "@supernote/core";
 import type { View, SortClause } from "@supernote/ipc";
 import { EmptyState, useToast, Button } from "@supernote/ui";
+import { useOfferUndo } from "@/components/trash/useTrash";
 import { trpc } from "@/lib/trpc/client";
 import { coreFieldToIpc } from "@/components/schemas/adapters";
 import { Cell, READONLY_KINDS, type AdvanceDir } from "./Cell";
@@ -145,6 +146,7 @@ export function DataGrid({ base, view, maxHeight, readOnly = false, searchQuery 
   const mut = useEntityMutations(base.id);
   const { update: updateView } = useViewMutations();
   const { toast } = useToast();
+  const offerUndo = useOfferUndo();
   const { openColumnEditor, openEntityPeek } = useShellChrome();
 
   // Mutation schéma (renommer colonne, supprimer colonne)
@@ -629,59 +631,14 @@ export function DataGrid({ base, view, maxHeight, readOnly = false, searchQuery 
     [fieldById],
   );
 
-  // Restaure la même entité (id, corps, tags, chemin) : les relations qui la
-  // pointent depuis d'autres entités redeviennent valides.
-  const restoreEntity = useCallback(
-    (e: (typeof items)[number]) => {
-      mut.create.mutate({
-        id: e.id,
-        typeId: base.id,
-        fields: {
-          ...storedFields(e.fields),
-          ...(e.filePath ? { filePath: e.filePath } : {}),
-        } as Record<string, never>,
-        body: e.body ?? "",
-        tags: e.tags,
-      });
-    },
-    [mut.create, base.id, storedFields],
-  );
-
   const deleteWithUndo = useCallback(
-    (entityId: string) => {
-      const snapshot = items.find((e) => e.id === entityId);
-      if (!snapshot) return;
-      mut.delete.mutate({ id: entityId });
-      toast({
-        title: "Entrée supprimée",
-        duration: 5000,
-        action: { label: "Annuler", onClick: () => restoreEntity(snapshot) },
-      });
-    },
-    [items, mut.delete, restoreEntity, toast],
-  );
-
-  const bulkDeleteWithUndo = useCallback(
     (ids: string[]) => {
-      const snapshots = ids
-        .map((id) => items.find((e) => e.id === id))
-        .filter(Boolean) as typeof items;
-      if (snapshots.length === 0) return;
-      for (const e of snapshots) {
-        mut.delete.mutate({ id: e.id });
-      }
-      toast({
-        title: `${snapshots.length} entrée${snapshots.length > 1 ? "s" : ""} supprimée${snapshots.length > 1 ? "s" : ""}`,
-        duration: 5000,
-        action: {
-          label: "Annuler",
-          onClick: () => {
-            for (const e of snapshots) restoreEntity(e);
-          },
-        },
-      });
+      if (ids.length === 0) return;
+      for (const id of ids) mut.delete.mutate({ id });
+      if (mut.readOnly) return;
+      offerUndo(ids, ids.length > 1 ? `${ids.length} entrées supprimées` : "Entrée supprimée");
     },
-    [items, mut.delete, restoreEntity, toast],
+    [mut.delete, mut.readOnly, offerUndo],
   );
 
   // ── Dupliquer une entité (menu contextuel + Cmd/Ctrl+D) ───────────────────
@@ -732,15 +689,11 @@ export function DataGrid({ base, view, maxHeight, readOnly = false, searchQuery 
         return;
       }
       setSelectedIds(new Set());
-      if (ids.length === 1 && ids[0]) {
-        deleteWithUndo(ids[0]);
-      } else {
-        bulkDeleteWithUndo(ids);
-      }
+      deleteWithUndo(ids);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selectedIds, deleteWithUndo, bulkDeleteWithUndo, duplicateEntity]);
+  }, [selectedIds, deleteWithUndo, duplicateEntity]);
 
   // ── Navigation + copier/coller clavier ───────────────────────────────────
   const itemsRef = useRef(items);
@@ -1654,7 +1607,7 @@ export function DataGrid({ base, view, maxHeight, readOnly = false, searchQuery 
                       size="sm"
                       className="rounded p-1 opacity-0 transition-opacity hover:bg-[var(--surface-2)] group-hover:opacity-100"
                       aria-label="Supprimer la ligne"
-                      onPress={() => deleteWithUndo(entity.id)}
+                      onPress={() => deleteWithUndo([entity.id])}
                       style={{ color: "var(--text-muted)" }}
                     >
                       <Trash size={14} />
@@ -1893,10 +1846,10 @@ export function DataGrid({ base, view, maxHeight, readOnly = false, searchQuery 
           }}
           onDelete={() => {
             if (selectedIds.size > 1 && selectedIds.has(rowMenu.entityId)) {
-              bulkDeleteWithUndo(Array.from(selectedIds));
+              deleteWithUndo(Array.from(selectedIds));
               setSelectedIds(new Set());
             } else {
-              deleteWithUndo(rowMenu.entityId);
+              deleteWithUndo([rowMenu.entityId]);
             }
             setRowMenu(null);
           }}

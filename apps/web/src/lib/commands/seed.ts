@@ -126,6 +126,14 @@ export function buildSeedCommands(deps: SeedCommandDeps): Command[] {
       run: () => navigate("/templates"),
     },
     {
+      id: "nav.trash",
+      label: "Ouvrir la Corbeille",
+      icon: "trash",
+      group: "navigation",
+      keywords: ["corbeille", "supprimé", "restaurer", "récupérer", "trash"],
+      run: () => navigate("/corbeille"),
+    },
+    {
       id: "nav.settings",
       label: "Paramètres",
       icon: "settings",

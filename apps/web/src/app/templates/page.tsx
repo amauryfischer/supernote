@@ -142,7 +142,7 @@ function TemplatesPageContent() {
       const name = templates.find((t) => t.id === id)?.name ?? "ce modèle";
       const ok = await confirm({
         title: `Supprimer « ${name} » ?`,
-        body: "Le modèle disparaît de ce coffre et des appareils synchronisés.",
+        body: "Le modèle disparaît de ce coffre et des appareils synchronisés. Il reste 30 jours dans la corbeille.",
         confirmLabel: "Supprimer",
         variant: "danger",
       });

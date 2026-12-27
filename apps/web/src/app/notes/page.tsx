@@ -24,6 +24,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useConfirm, usePrompt } from "@/hooks/usePrompt";
 import { useToast } from "@supernote/ui";
+import { useOfferUndo } from "@/components/trash/useTrash";
 import { folderAccentVars, folderColorFromTree } from "@/lib/folderAccent";
 import {
   useMobileFab,
@@ -82,6 +83,7 @@ function NotesPageContent() {
   const prompt = usePrompt();
   const confirm = useConfirm();
   const { toast } = useToast();
+  const offerUndo = useOfferUndo();
   const { settings } = useSettings();
   // « Drive connecté » = clientId configuré ET un compte lié. C'est la condition
   // pour proposer la création de Doc/Sheet/Slides (sinon `createDriveFile`
@@ -279,7 +281,7 @@ function NotesPageContent() {
     const ok = await confirm({
       title: `Supprimer "${path}" ?`,
       description:
-        "Toutes les notes de ce dossier (et de ses sous-dossiers) seront supprimées. Cette action est irréversible.",
+        "Tout son contenu (notes, fichiers, sous-dossiers) part dans la corbeille, où vous pourrez le restaurer pendant 30 jours.",
       confirmLabel: "Supprimer",
       destructive: true,
     });
@@ -295,7 +297,7 @@ function NotesPageContent() {
       }
     } catch (err) {
       console.error("[handleDeleteFolder] failed", err);
-      toast({ title: "Impossible de supprimer le dossier", variant: "danger" });
+      toast({ title: "Impossible de supprimer le dossier", description: err instanceof Error ? err.message : undefined, variant: "danger" });
     }
   }, [confirm, deleteFolder, router, toast]);
 
@@ -312,18 +314,19 @@ function NotesPageContent() {
     const ok = await confirm({
       title: note ? `Supprimer "${note.title}" ?` : "Supprimer la note ?",
       description:
-        "La note sera déplacée dans la corbeille. Vous pourrez la restaurer depuis la corbeille.",
+        "La note part dans la corbeille, où vous pourrez la restaurer pendant 30 jours.",
       confirmLabel: "Supprimer",
       destructive: true,
     });
     if (!ok) return;
     try {
       await deleteNote(id);
+      offerUndo([id], "Note supprimée");
     } catch (err) {
       console.error("[handleDeleteNote] failed", err);
-      toast({ title: "Impossible de supprimer la note", variant: "danger" });
+      toast({ title: "Impossible de supprimer la note", description: err instanceof Error ? err.message : undefined, variant: "danger" });
     }
-  }, [notes, confirm, deleteNote, toast]);
+  }, [notes, confirm, deleteNote, offerUndo, toast]);
 
   const handleArchiveFolder = useCallback(async (path: string): Promise<{ archivedCount: number }> => {
     const ok = await confirm({

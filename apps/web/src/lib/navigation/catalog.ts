@@ -32,6 +32,7 @@ import {
   Robot,
   Tag,
   Timer,
+  Trash,
   Users,
   Wallet,
   type Icon as PhosphorIcon,
@@ -89,6 +90,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { href: "/variables", labelKey: "nav.variables", icon: Function, group: "tools" },
   { href: "/routines", labelKey: "nav.routines", icon: Lightning, group: "tools", gate: "routines" },
   { href: "/pomodoro", labelKey: "nav.pomodoro", icon: Timer, group: "tools" },
+  { href: "/corbeille", labelKey: "nav.trash", icon: Trash, group: "tools" },
 ];
 
 /**

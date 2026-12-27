@@ -410,6 +410,17 @@ CREATE TABLE IF NOT EXISTS "drive_sync_file" (
     "syncedAt" INTEGER NOT NULL,
     PRIMARY KEY ("linkId", "driveFileId")
 );
+-- Liste de la corbeille, locale à l'appareil (hors op-log). Le contenu est dans .supernote/trash/ (cf. trash.ts).
+CREATE TABLE IF NOT EXISTS "trash" (
+    "id" TEXT NOT NULL PRIMARY KEY,
+    "typeId" TEXT NOT NULL,
+    "typeName" TEXT NOT NULL,
+    "title" TEXT NOT NULL,
+    "filePath" TEXT NOT NULL,
+    "deletedAt" TEXT NOT NULL,
+    "expiresAt" TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS "drive_sync_file_entity_idx" ON "drive_sync_file" ("linkId", "entityId");
 
 CREATE INDEX IF NOT EXISTS "cal_event_account_start_idx" ON "cal_event" ("accountId", "startAt");

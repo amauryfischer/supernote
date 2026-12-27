@@ -224,7 +224,7 @@ export default function ContactsPage() {
   const handleBulkDelete = async () => {
     const ok = await confirm({
       title: `Supprimer ${selectedIds.length} contact(s) ?`,
-      description: "Cette action déplace les contacts sélectionnés dans la corbeille.",
+      description: "Ils partent dans la corbeille, où vous pourrez les restaurer pendant 30 jours.",
       destructive: true,
       confirmLabel: "Supprimer",
     });

@@ -18,6 +18,7 @@ import { mailRouter } from "./mail.router.js";
 import { calendarRouter } from "./calendar.router.js";
 import { pushRouter } from "./push.router.js";
 import { driveSyncRouter } from "./drive-sync.router.js";
+import { trashRouter } from "./trash.router.js";
 
 /**
  * Root tRPC router for the Supernote IPC bridge.
@@ -47,6 +48,7 @@ export const appRouter = router({
   calendar: calendarRouter,
   push: pushRouter,
   driveSync: driveSyncRouter,
+  trash: trashRouter,
 });
 
 export type AppRouter = typeof appRouter;

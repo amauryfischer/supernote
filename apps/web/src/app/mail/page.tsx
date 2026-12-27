@@ -1097,7 +1097,7 @@ export default function MailPage() {
       setUndoBanner(null);
       const undoOne = async ({ id, opId, todoId }: UndoTarget) => {
         // Le fil revient dans la boîte : la tâche qui le remplaçait ferait doublon.
-        if (todoId) await trpcVanillaClient.entities.delete.mutate({ id: todoId });
+        if (todoId) await trpcVanillaClient.entities.delete.mutate({ id: todoId, moveToTrash: false });
         if (opId && mirrorAvailable() && accountId) {
           await mirrorCancelOutbox([opId]);
           const reverse: MirrorMutation =
@@ -1273,7 +1273,7 @@ export default function MailPage() {
           }
         } catch (err) {
           // Sans ce ménage, un nouvel essai doublerait les tâches déjà créées.
-          await Promise.allSettled([...todoIds.values()].map((id) => trpcVanillaClient.entities.delete.mutate({ id })));
+          await Promise.allSettled([...todoIds.values()].map((id) => trpcVanillaClient.entities.delete.mutate({ id, moveToTrash: false })));
           setBulkBusy(false);
           toast({ title: "Création des tâches échouée", description: err instanceof Error ? err.message : String(err), variant: "danger" });
           return;

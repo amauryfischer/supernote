@@ -27,6 +27,7 @@ import { ipcEntityTypeToCore } from "@/components/schemas/adapters";
 import { useShellChrome } from "@/components/shell/shell-chrome-context";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useConfirm } from "@/lib/confirm";
+import { useOfferUndo } from "@/components/trash/useTrash";
 import { Cell } from "./Cell";
 import { useEntityMutations } from "./hooks";
 import { deriveCardTitle } from "./entity-summary";
@@ -51,6 +52,7 @@ export function EntityPeekPanel({ baseId, entityId }: EntityPeekPanelProps) {
   const confirm = useConfirm();
   const utils = trpc.useUtils();
   const mut = useEntityMutations(baseId);
+  const offerUndo = useOfferUndo();
 
   const { data: ipcBase } = trpc.schemas.get.useQuery({ id: baseId });
   const { data: entity, isLoading } = trpc.entities.get.useQuery({ id: entityId });
@@ -106,14 +108,19 @@ export function EntityPeekPanel({ baseId, entityId }: EntityPeekPanelProps) {
   const remove = useCallback(async () => {
     const ok = await confirm({
       title: "Supprimer cette entrée ?",
-      body: <>L&apos;entrée sera déplacée dans la corbeille.</>,
+      body: <>L&apos;entrée part dans la corbeille, où vous pourrez la restaurer pendant 30 jours.</>,
       confirmLabel: "Supprimer",
       variant: "danger",
     });
     if (!ok) return;
-    mut.delete.mutate({ id: entityId });
     closeEntityPeek();
-  }, [confirm, mut.delete, entityId, closeEntityPeek]);
+    try {
+      await mut.delete.mutateAsync({ id: entityId });
+    } catch {
+      return; // signalé par useEntityMutations
+    }
+    if (!mut.readOnly) offerUndo([entityId], "Entrée supprimée");
+  }, [confirm, mut.delete, mut.readOnly, entityId, closeEntityPeek, offerUndo]);
 
   const openNote = useCallback(() => {
     if (!entity) return;

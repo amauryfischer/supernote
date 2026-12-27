@@ -6,6 +6,7 @@
 import type { Database } from "./sqlite-adapter";
 import type { RouteHandler } from "./worker-router";
 import type { MailMirror } from "./mail-routes";
+import type { Trash } from "./trash";
 import { row, rows, runInTransaction, type SqlRow, type SqlValue } from "./sql";
 import {
   parseFrontmatter,
@@ -47,6 +48,7 @@ import {
   parseTypeFieldsBlob,
   safeParseFieldsBlob,
   applyEntityTags,
+  ensureEntityType,
 } from "./entity-helpers";
 
 export function buildSyncRoutes(
@@ -57,9 +59,10 @@ export function buildSyncRoutes(
   io: {
     runSerialized: <T>(key: string, fn: () => Promise<T>) => Promise<T>;
     fileExistsAt: (path: string) => Promise<boolean>;
+    trash: Trash;
   },
 ): Record<string, RouteHandler> {
-  const { runSerialized, fileExistsAt } = io;
+  const { runSerialized, fileExistsAt, trash } = io;
   const { MAIL_STATE_THREAD_ID, dropMirroredThread, adoptSharedMailState, upsertSharedMailThread } = mail;
 
   // ── sync.* (online realtime sync) ────────────────────────────────────────────
@@ -228,6 +231,7 @@ export function buildSyncRoutes(
         if (op.kind === "delete") {
           const deletedAt = new Date(op.ts).toISOString();
           if (existing) {
+            const recordTrash = await trash.capture(op.entityId, deletedAt);
             const filePath = (existing["filePath"] as string) ?? "";
             if (filePath) {
               try {
@@ -243,6 +247,7 @@ export function buildSyncRoutes(
               ftsRemove(db, op.entityId);
               mentionsRemove(db, op.entityId);
               tombstoneAdd(db, op.entityId, provenance, deletedAt);
+              recordTrash?.();
               if (existing["typeId"] === EMAIL_AI_CACHE_TYPE_ID) dropMirroredThread(existing["fields"]);
             });
             return "applied";
@@ -348,16 +353,7 @@ export function buildSyncRoutes(
         // des ops précédentes. Le .md est déjà écrit : l'I/O reste hors transaction.
         runInTransaction(db, () => {
           if (!typeRow) {
-            // Unknown entity type on this device — recreate it WITH the columns
-            // the producer transported, so a synced custom base keeps its schema
-            // instead of arriving with an empty `[]` (the old data-loss bug). Any
-            // mounted/freshly-synced entity then satisfies the FK with full defs.
-            const nowIso = now();
-            db.run(
-              `INSERT OR IGNORE INTO entity_type (id, vaultId, name, plural, fields, isSystem, createdAt, updatedAt)
-               VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
-              [payload.typeId, vaultId, typeName, typeName, JSON.stringify(opTypeFields), nowIso, nowIso],
-            );
+            ensureEntityType(db, vaultId, { id: payload.typeId, name: typeName, fields: opTypeFields });
           } else if (opTypeFields.length > 0) {
             // The type already exists locally but may have been created earlier
             // with an empty `[]` (a minimal stub from before columns travelled, or
@@ -486,6 +482,7 @@ export function buildSyncRoutes(
           else if (!attachment) await moveExcalidrawSibling(vaultHandle, oldPath, storedPath);
         }
 
+        if (provenance === null) await trash.forget(op.entityId);
         return "applied";
       } catch (err) {
         console.warn(`[sync.applyOps] op ${op.opId} failed (non-fatal)`, err);

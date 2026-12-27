@@ -113,7 +113,9 @@ export function buildDriveSyncRoutes(db: Database, vaultId: string, deps: DriveS
     "driveSync.deleteLocal": async (input) => {
       const { entityId, expectedHash } = input as { entityId: string; expectedHash?: string };
       await assertUnchanged(entityId, expectedHash);
-      if (entityPath(entityId)) await deps.remove({ id: entityId });
+      const path = entityPath(entityId);
+      // Un pointeur Google suit son document Drive : le retirer n'est pas une suppression de l'utilisateur.
+      if (path) await deps.remove({ id: entityId, moveToTrash: !isGooglePointer(path) });
       return { ok: true };
     },
 

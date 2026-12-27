@@ -42,7 +42,7 @@ export function DeleteNoteModal({
               Supprimer cette note ?
             </h2>
             <p className="mt-1 text-sm" style={{ color: "var(--text-muted)" }}>
-              La note sera déplacée dans la corbeille. Cette action est réversible.
+              La note part dans la corbeille, où vous pourrez la restaurer pendant 30 jours.
             </p>
           </div>
 

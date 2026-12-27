@@ -57,6 +57,7 @@ import { useShareEnabled } from "@/lib/share/shareApi";
 import { useCreateDraft } from "@/components/notes/useCreateDraft";
 import { useGmailConnected } from "@/hooks/useGmailConnected";
 import { Button, useToast } from "@supernote/ui";
+import { useOfferUndo } from "@/components/trash/useTrash";
 import { NoteViewSwitch, type NoteViewMode } from "@/components/notes/NoteViewSwitch";
 import type { Note } from "@/components/notes";
 import { entityHref } from "@/lib/unified-search";
@@ -141,6 +142,7 @@ function NoteRouteGate() {
 function NoteDetailContent() {
   const router = useRouter();
   const { toast } = useToast();
+  const offerUndo = useOfferUndo();
   const params = useParams<{ id: string }>();
   const searchParams = useSearchParams();
   const folderParam = searchParams.get("folder");
@@ -442,7 +444,7 @@ function NoteDetailContent() {
     const ok = await confirm({
       title: `Supprimer "${path}" ?`,
       description:
-        "Toutes les notes de ce dossier (et de ses sous-dossiers) seront supprimées. Cette action est irréversible.",
+        "Tout son contenu (notes, fichiers, sous-dossiers) part dans la corbeille, où vous pourrez le restaurer pendant 30 jours.",
       confirmLabel: "Supprimer",
       destructive: true,
     });
@@ -459,8 +461,9 @@ function NoteDetailContent() {
       }
     } catch (err) {
       console.error("[handleDeleteFolder] failed", err);
+      toast({ title: "Impossible de supprimer le dossier", description: err instanceof Error ? err.message : undefined, variant: "danger" });
     }
-  }, [confirm, deleteFolder, note, router, selectedFolder]);
+  }, [confirm, deleteFolder, note, router, selectedFolder, toast]);
 
   const handleSelectNote = useCallback((id: string) => {
     // Prefer the note's own folderPath when available (it might differ
@@ -478,7 +481,13 @@ function NoteDetailContent() {
 
   const handleDeleteConfirm = useCallback(async () => {
     if (!deleteTarget) return;
-    await deleteNote(deleteTarget);
+    try {
+      await deleteNote(deleteTarget);
+    } catch (err) {
+      toast({ title: "Impossible de supprimer la note", description: err instanceof Error ? err.message : undefined, variant: "danger" });
+      return;
+    }
+    offerUndo([deleteTarget], "Note supprimée");
     forgetRecentNote(deleteTarget);
     setDeleteTarget(null);
     // Deleting a note OTHER than the one being edited (via the list's

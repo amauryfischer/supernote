@@ -468,6 +468,17 @@ export function safeParseFieldsBlob(raw: string): Record<string, unknown> {
     return {};
   }
 }
+
+/** Recrée un type inconnu ici AVEC ses colonnes : la clé étrangère d'`entity` l'exige, et une base perso garde son schéma. */
+export function ensureEntityType(db: Database, vaultId: string, type: { id: string; name: string; fields: unknown[] }): void {
+  const ts = now();
+  db.run(
+    `INSERT OR IGNORE INTO entity_type (id, vaultId, name, plural, fields, isSystem, createdAt, updatedAt)
+     VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
+    [type.id, vaultId, type.name, type.name, JSON.stringify(type.fields), ts, ts],
+  );
+}
+
 // Synchrone à dessein : appelée dans runInTransaction, une levée doit annuler le COMMIT.
 export function applyEntityTags(
   db: Database,

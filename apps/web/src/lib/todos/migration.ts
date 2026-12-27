@@ -285,7 +285,7 @@ export async function migrateLegacyTodos(): Promise<MigrationOutcome> {
     // Now safe to delete every legacy entity for this note.
     for (const it of items) {
       try {
-        await trpcVanillaClient.entities.delete.mutate({ id: it.id });
+        await trpcVanillaClient.entities.delete.mutate({ id: it.id, moveToTrash: false });
         outcome.entitiesDeleted++;
       } catch {
         /* best-effort */

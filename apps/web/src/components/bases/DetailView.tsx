@@ -15,6 +15,7 @@ import { Button } from "@supernote/ui";
 import { CaretDown, CaretRight, Trash } from "@phosphor-icons/react";
 import type { EntityType, Field } from "@supernote/core";
 import type { View } from "@supernote/ipc";
+import { useOfferUndo } from "@/components/trash/useTrash";
 import { Cell } from "./Cell";
 import {
   useEntitiesForView,
@@ -41,6 +42,7 @@ export function DetailView({ base, view }: DetailViewProps) {
 
   const { data, isLoading } = useEntitiesForView(base.id, view.filters, view.sorts);
   const mut = useEntityMutations(base.id);
+  const offerUndo = useOfferUndo();
   const items = data?.items ?? [];
 
   // Ouvert/fermé par entityId. Par défaut tout est ouvert (≤ 50 lignes) sinon
@@ -112,7 +114,10 @@ export function DetailView({ base, view }: DetailViewProps) {
               <Button
                 size="icon"
                 variant="ghost"
-                onPress={() => mut.delete.mutate({ id: entity.id })}
+                onPress={() => {
+                  mut.delete.mutate({ id: entity.id });
+                  if (!mut.readOnly) offerUndo([entity.id], "Entrée supprimée");
+                }}
                 aria-label="Supprimer"
                 style={{ color: "var(--text-muted)" }}
               >

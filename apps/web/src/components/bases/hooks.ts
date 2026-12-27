@@ -284,7 +284,10 @@ export function useEntityMutations(typeId: string | undefined) {
       await utils.views.queryForView.cancel();
       return { snaps: patchRows((rows) => rows.filter((r) => r.id !== vars.id)) };
     },
-    onError: (_e, _v, ctx) => rollback(ctx),
+    onError: (e, _v, ctx) => {
+      rollback(ctx);
+      toast({ title: "Suppression impossible", description: e.message, variant: "danger" });
+    },
     onSettled: reconcile,
   });
 
