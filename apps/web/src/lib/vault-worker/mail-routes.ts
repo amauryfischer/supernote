@@ -759,6 +759,19 @@ export function buildMailRoutes(
     }
 
     for (const group of messages ?? []) {
+      const known = row(
+        db.exec(
+          `SELECT lastInternalDate AS last,
+                  (SELECT MAX(internalDate) FROM mail_message WHERE accountId = t.accountId AND threadId = t.id) AS stored
+             FROM mail_thread t WHERE accountId = ? AND id = ?`,
+          [accountId, group.threadId],
+        ),
+      );
+      // Fil sorti du miroir pendant la lecture : ses messages resteraient orphelins.
+      if (!known) continue;
+      const newest = Number(group.items.at(-1)?.["internalDate"] ?? 0);
+      // Lecture partie avant l'arrivée du dernier message : elle n'écrase pas un contenu plus récent.
+      if (newest < Number(known["last"]) && newest < Number(known["stored"] ?? 0)) continue;
       // Replace the thread's message set wholesale (Gmail returns the full thread).
       db.run(`DELETE FROM mail_message WHERE accountId = ? AND threadId = ?`, [
         accountId,
@@ -794,11 +807,12 @@ export function buildMailRoutes(
         );
         messagesUpserted++;
       }
-      // Mark the thread fully mirrored + refresh its union labels.
+      // Labels laissés tels quels : lus avant un geste fait entre-temps, ils ramèneraient le fil archivé.
       db.run(
-        `UPDATE mail_thread SET messagesLoaded = 1, labelIds = COALESCE(?, labelIds), updatedAt = ?
+        `UPDATE mail_thread SET messagesLoaded = (? >= lastInternalDate),
+                lastInternalDate = MAX(lastInternalDate, ?), updatedAt = ?
            WHERE accountId = ? AND id = ?`,
-        [group.labelIds ? JSON.stringify(group.labelIds) : null, ts, accountId, group.threadId],
+        [newest, newest, ts, accountId, group.threadId],
       );
     }
 

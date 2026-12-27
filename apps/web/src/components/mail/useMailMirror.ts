@@ -3,11 +3,9 @@
 /**
  * useMailMirror — write path du mail (mirror local + outbox).
  *
- * Trois primitives, extraites de la page pour qu'elle n'ait plus à connaître
+ * Primitives extraites de la page pour qu'elle n'ait plus à connaître
  * la mécanique mirror/outbox :
  *
- *  - `patchMirror`   : patch best-effort du mirror SANS enqueue (l'appelant a
- *                      déjà poussé Gmail lui-même) ;
  *  - `pushOutboxNow` : flush en tâche de fond (coalescé par compte) ;
  *  - `commitMutation`: chemin OUTBOX-AUTHORITATIVE — persiste + enqueue + push,
  *                      et renvoie l'opId (pour l'« Annuler »). En mode limité
@@ -31,7 +29,6 @@ export interface BatchCommit {
 }
 
 export interface MailMirrorApi {
-  patchMirror: (m: MirrorMutation) => void;
   pushOutboxNow: () => void;
   commitMutation: (m: MirrorMutation, direct: () => Promise<void>) => Promise<string | null>;
   /** Un fil par mutation. Ne lève pas : les échecs sont rendus fil par fil. */
@@ -39,16 +36,6 @@ export interface MailMirrorApi {
 }
 
 export function useMailMirror(clientId: string, accountId: string): MailMirrorApi {
-  const patchMirror = useCallback(
-    (m: MirrorMutation) => {
-      if (!mirrorAvailable() || !accountId) return;
-      void mirrorApplyMutation(accountId, { ...m, enqueue: false }).catch(() => {
-        /* best-effort : la reconciliation rattrapera toute dérive */
-      });
-    },
-    [accountId],
-  );
-
   const pushOutboxNow = useCallback(() => {
     if (!mirrorAvailable() || !accountId || !clientId) return;
     void flushOutbox(clientId, accountId).catch(() => {
@@ -125,5 +112,5 @@ export function useMailMirror(clientId: string, accountId: string): MailMirrorAp
     [accountId, clientId],
   );
 
-  return { patchMirror, pushOutboxNow, commitMutation, commitMutations };
+  return { pushOutboxNow, commitMutation, commitMutations };
 }

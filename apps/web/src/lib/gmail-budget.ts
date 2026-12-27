@@ -55,6 +55,11 @@ export function gmailUnitsSpent(): number {
   return total(readLedger(Date.now()));
 }
 
+/** Faux quand le quota est tendu : une lecture d'avance prendrait la part des gestes et de la synchro. */
+export function gmailHasRoom(units: number): boolean {
+  return !googleQuotaBlockedUntil("gmail") && gmailUnitsSpent() + units <= CAP.sync;
+}
+
 /** Coût d'un appel d'après son chemin relatif (`/threads/abc?format=metadata`). */
 export function gmailUnits(path: string, method = "GET"): number {
   const [route = "", query = ""] = path.split("?");

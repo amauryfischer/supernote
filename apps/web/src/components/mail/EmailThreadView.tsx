@@ -160,6 +160,8 @@ function moveMenuFocus(e: React.KeyboardEvent<HTMLElement>) {
 const REPLY_RESTORE_EVENT = "supernote:mail-reply-restore";
 /** Pièces jointes des réponses quittées avant leur envoi, par fil : rendues au retour. */
 const unsentFiles = new Map<string, PendingAttachment[]>();
+/** Affichage continu avant de dire un fil lu : un survol n'est pas une lecture. */
+const READ_AFTER_MS = 1_000;
 const MISSING_FROM_DRAFT = "En copie dans ce fil, absents de ton brouillon : ";
 /** Les pièces jointes ne passent pas par le brouillon enregistré (texte seul). */
 interface ReplyRestore {
@@ -260,6 +262,8 @@ interface EmailThreadViewProps {
   onTriage?: (action: TriageAction, until?: number) => void;
   /** Gestes permis sur ce fil là où il est ouvert ; absent → tous. */
   canTriage?: (action: TriageAction | "todo", labelIds: readonly string[]) => boolean;
+  /** Le fil non lu vient d'être marqué lu, après un vrai temps d'affichage. */
+  onRead?: (threadId: string) => void;
   /**
    * Chemin mirror + outbox de la page : fourni, les changements de labels
    * (lu, étoile, labels, todo) survivent au hors-ligne. Absent (bloc note),
@@ -325,6 +329,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
       onTriaged,
       onTriage,
       canTriage,
+      onRead,
       commitMutation,
       onLabelsChanged,
       onLabelCreated,
@@ -408,19 +413,33 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
       : direct();
   };
 
-  // À l'ouverture d'un thread non lu : le marquer lu (optimiste + best-effort).
+  // Thread non lu resté affiché : le marquer lu (optimiste + best-effort).
   // Une seule fois par thread.id ; si l'appel échoue, on resté en silence (le
   // thread reste « non lu » côté Gmail, resync au prochain chargement de liste).
+  const unread = thread.labelIds.includes("UNREAD");
   useEffect(() => {
-    if (!clientId) return;
-    if (readMarkedRef.current === thread.id) return;
-    if (!thread.labelIds.includes("UNREAD")) return;
-    readMarkedRef.current = thread.id;
-    setLabelIds((prev) => prev.filter((id) => id !== "UNREAD"));
-    pushLabels({ removeLabelIds: ["UNREAD"] }).catch(() => {
-      /* best-effort : pas de toast pour un marquage-lu silencieux */
-    });
-  }, [thread.id, thread.labelIds, clientId]);
+    if (!clientId || !unread) return undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const mark = () => {
+      if (readMarkedRef.current === thread.id) return;
+      readMarkedRef.current = thread.id;
+      setLabelIds((prev) => prev.filter((id) => id !== "UNREAD"));
+      onRead?.(thread.id);
+      pushLabels({ removeLabelIds: ["UNREAD"] }).catch(() => {
+        /* best-effort : pas de toast pour un marquage-lu silencieux */
+      });
+    };
+    const arm = () => {
+      clearTimeout(timer);
+      if (!document.hidden) timer = setTimeout(mark, READ_AFTER_MS);
+    };
+    arm();
+    document.addEventListener("visibilitychange", arm);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", arm);
+    };
+  }, [thread.id, unread, clientId]);
 
   useEffect(() => {
     if (!clientId) return undefined;
@@ -672,7 +691,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
     const files = unsentFiles.get(thread.id);
     unsentFiles.delete(thread.id);
     setReplyAttachments(files ?? []);
-    setReplyNotice(files ? { tone: "warning", text: "Cette réponse n'est pas partie : tu as quitté le fil avant la vérification des copies." } : null);
+    setReplyNotice(files ? { tone: "warning", text: `Cette réponse n'est pas partie.${files.length > 0 ? " Ses pièces jointes ne tiennent que tant que l'onglet reste ouvert." : ""}` } : null);
     setFollowed(new Set());
     gridUsedRef.current = false;
     setAfterCc(null);
@@ -719,21 +738,34 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   // Fil quitté pendant la vérification des copies : rien ne part, on le dit et on garde tout.
   const onLeaveRef = useRef<() => void>(() => undefined);
   onLeaveRef.current = () => {
-    if (!afterCc) return;
-    saveReplyDraft(
-      dedupeEmails([...replyTo, ...parseRecipientInput(replyToInput)]),
-      dedupeEmails([...replyCc, ...parseRecipientInput(replyCcInput)]),
-    );
+    // Rangé juste après la dernière touche : l'enregistrement différé n'aurait pas lieu.
+    if (replyBody.trim())
+      saveReplyDraft(
+        dedupeEmails([...replyTo, ...parseRecipientInput(replyToInput)]),
+        dedupeEmails([...replyCc, ...parseRecipientInput(replyCcInput)]),
+      );
+    if (replyAttachments.length > 0) unsentFiles.set(thread.id, replyAttachments);
+    if (afterCc) warnUnsent("Réponse non envoyée", "tu as quitté le fil avant la vérification des copies");
+  };
+  /** Le fil n'est plus à l'écran pour dire que sa réponse n'est pas partie. */
+  const warnUnsent = (title: string, reason: string) => {
     unsentFiles.set(thread.id, replyAttachments);
     toast({
-      title: "Réponse non envoyée",
-      description: `${replyParams.subject} : tu as quitté le fil avant la vérification des copies. Ton texte y est gardé.`,
+      title,
+      description: `${replyParams.subject} : ${reason}. Ton texte y est gardé.`,
       variant: "warning",
       duration: 20_000,
       action: { label: "Revenir au fil", onClick: () => navigate(`/mail?thread=${encodeURIComponent(thread.id)}`) },
     });
   };
-  useEffect(() => () => onLeaveRef.current(), []);
+  const leftRef = useRef(false);
+  useEffect(() => {
+    leftRef.current = false;
+    return () => {
+      leftRef.current = true;
+      onLeaveRef.current();
+    };
+  }, []);
 
   // Sauvegarde automatique de la réponse en cours (débattue).
   useEffect(() => {
@@ -1003,6 +1035,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
 
   const clearReply = () => {
     clearAutoDraft(threadDraftKey(thread.id));
+    unsentFiles.delete(thread.id);
     setReplyBody("");
     chosenRef.current = null;
     setReplyCc(replyAll.cc);
@@ -1018,7 +1051,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
 
   const submitReply = async (mode: "send" | "draft", sendAt?: number) => {
     const typed = replyBody.trim();
-    if (!typed || !clientId) return;
+    if (!typed || !clientId || replySendFb.isPending) return;
     // Inclut une adresse tapée mais non encore validée (pas de perte silencieuse).
     const to = dedupeEmails([...replyTo, ...parseRecipientInput(replyToInput)]);
     const cc = dedupeEmails([...replyCc, ...parseRecipientInput(replyCcInput)]);
@@ -1077,11 +1110,16 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
       return;
     }
     setReplyNotice(null);
-    const fail = (message: string) =>
+    const fail = (message: string) => {
+      if (leftRef.current) {
+        warnUnsent(mode === "send" ? "Réponse non envoyée" : "Brouillon non créé", mode === "send" ? "l'envoi a échoué" : "Gmail ne l'a pas enregistré");
+        return;
+      }
       setReplyNotice({
         tone: "danger",
         text: `${mode === "send" ? "Échec de l'envoi" : "Échec du brouillon"} : ${message}`,
       });
+    };
     if (mode === "send") {
       // Promesses suivies : tâche datée + engagement, retirés si l'envoi est annulé à temps.
       const toFollow = promises.filter((p) => followed.has(p.key));
@@ -2248,7 +2286,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
               }
               if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                 e.preventDefault();
-                void submitReply("send");
+                if (!e.repeat) void submitReply("send");
               }
             }}
             onKeyUp={snippets.refresh}
@@ -2685,7 +2723,7 @@ function ColorMenu({
 }
 
 // Alpha plutôt que luminosité fixe : la même teinte reste lisible en clair et en sombre.
-function senderTint(key: string): { bg: string; border: string; ink: string } {
+export function senderTint(key: string): { bg: string; border: string; ink: string } {
   const h = senderHue(key);
   return { bg: `hsl(${h} 70% 50% / 0.14)`, border: `hsl(${h} 70% 50% / 0.35)`, ink: `color-mix(in oklab, hsl(${h} 65% 48%) 70%, var(--text-primary))` };
 }

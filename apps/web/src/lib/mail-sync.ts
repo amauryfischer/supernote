@@ -275,6 +275,7 @@ const threadFetchInFlight = new Map<string, Promise<EmailThread>>();
  * complet (sauf `opts.refresh`). Sinon fetch Gmail (dédupliqué) et renvoie
  * immédiatement — la persistance mirror part en tâche de fond, l'affichage n'attend
  * pas l'écriture worker. En mode dégradé (pas de mirror), fetch Gmail direct.
+ * `onCached` reçoit ce que le miroir a déjà d'un fil incomplet, avant la lecture Gmail.
  *
  * `withCc` relit aussi un fil complet dont les copies manquent (`ccKnown`). À réserver
  * au fil qu'on lit : en tâche de fond, tout l'ancien miroir serait relu (quota).
@@ -283,13 +284,22 @@ export async function ensureThread(
   clientId: string,
   accountId: string,
   threadId: string,
-  opts: { refresh?: boolean; withCc?: boolean; priority?: GmailPriority } = {},
+  opts: { refresh?: boolean; withCc?: boolean; priority?: GmailPriority; onCached?: (t: EmailThread) => void } = {},
 ): Promise<EmailThread> {
   const canMirror = mirrorAvailable() && !!accountId;
   let cached: { thread: EmailThread; complete: boolean } | null = null;
   if (canMirror) {
     cached = await mirrorGetThread(accountId, threadId).catch(() => null);
-    if (cached?.complete && !opts.refresh && !(opts.withCc && !ccKnown(cached.thread))) return cached.thread;
+    const usable = (c: typeof cached) => c?.complete && (!opts.withCc || ccKnown(c.thread));
+    if (cached && usable(cached) && !opts.refresh) return cached.thread;
+    if (cached && cached.thread.messages.length > 0) opts.onCached?.(cached.thread);
+    // Lecture d'avance déjà partie : la doubler coûterait 120 unités. Bornée, elle peut attendre le quota.
+    const ahead = opts.refresh ? undefined : prefetching.get(`${accountId}:sync:${threadId}`);
+    if (ahead) {
+      await Promise.race([ahead.catch(() => undefined), new Promise((r) => setTimeout(r, AHEAD_WAIT_MS))]);
+      cached = await mirrorGetThread(accountId, threadId).catch(() => null);
+      if (cached && usable(cached)) return cached.thread;
+    }
   }
 
   // Priorité dans la clé : un clic ne doit pas hériter de l'attente d'une lecture de fond.
@@ -308,15 +318,12 @@ export async function ensureThread(
   // à mettre à jour côté worker → les messages écrits resteraient orphelins,
   // jamais relus ni purgés (mailGetThread renvoie null pour un fil sans résumé).
   if (canMirror && cached !== null) {
-    const labelIds = opts.withCc && cached.complete ? undefined : t.labelIds;
     trpcVanillaClient.mail.syncUpsert
       .mutate({
         accountId,
         messages: [
           {
             threadId,
-            // Compléter les copies ne doit pas ramener « non lu » d'une lecture partie avant l'ouverture.
-            ...(labelIds ? { labelIds } : {}),
             items: t.messages.map((m) => ({
               ...m,
               // EmailMessage carries no per-message labels; fill with the thread
@@ -343,7 +350,9 @@ export const PREFETCH_THREAD_COUNT = 20;
 
 /** Corps lus par tranche de préchargement : 600 unités, assez peu pour passer entre deux synchros. */
 const PREFETCH_SLICE = 5;
-const prefetching = new Set<string>();
+const AHEAD_WAIT_MS = 1_500;
+/** Lectures d'avance en cours, par `compte:priorité:fil`. */
+const prefetching = new Map<string, Promise<void>>();
 
 /**
  * Précharge en tâche de fond le corps complet des `threadIds` pas encore
@@ -351,43 +360,53 @@ const prefetching = new Set<string>();
  * miroir au lieu d'attendre Gmail. Best-effort — appelé fire-and-forget par
  * les déclencheurs (après `syncMailbox`, sur `MAIL_MIRROR_RECEIVED_EVENT`),
  * l'appelant journalise l'échec (`console.warn`) plutôt que de le propager.
- * Priorité `idle` : étalé sur quelques minutes quand Gmail est déjà sollicité.
+ * Priorité `idle` par défaut : étalé sur quelques minutes quand Gmail est déjà sollicité.
  */
 export async function prefetchThreadBodies(
   clientId: string,
   accountId: string,
   threadIds: readonly string[],
+  priority: GmailPriority = "idle",
 ): Promise<void> {
-  if (!clientId || !accountId || threadIds.length === 0) return;
+  if (!clientId || !accountId) return;
   const connection = (navigator as Navigator & { connection?: NetworkInformationLike }).connection;
   if (connection?.saveData) return;
+  // Chacun pour soi : un voisin lent ne retient ni l'écriture de l'autre, ni son ouverture.
+  if (priority !== "idle" && threadIds.length > 1) {
+    await Promise.all(threadIds.map((id) => prefetchThreadBodies(clientId, accountId, [id], priority)));
+    return;
+  }
   // Une passe peut attendre son tour : la suivante relirait les mêmes corps.
-  if (prefetching.has(accountId)) return;
-  prefetching.add(accountId);
-  try {
+  const keyOf = (id: string) => `${accountId}:${priority}:${id}`;
+  const mine = threadIds.filter((id) => !prefetching.has(keyOf(id)));
+  const pass = async () => {
     const toFetch: string[] = [];
-    for (const id of threadIds) {
+    for (const id of mine) {
       const cached = await mirrorGetThread(accountId, id).catch(() => null);
-      if (!cached || cached.complete !== true) toFetch.push(id);
+      // Fil hors miroir (résultat de recherche) : rien où garder son corps.
+      if (cached && !cached.complete) toFetch.push(id);
     }
     for (let i = 0; i < toFetch.length; i += PREFETCH_SLICE) {
-      const { items } = await getThreadsFull(clientId, toFetch.slice(i, i + PREFETCH_SLICE), "idle");
-      // Archivé pendant l'attente : sans ligne de fil, ses messages resteraient orphelins.
-      const kept: EmailThread[] = [];
-      for (const t of items) if (await mirrorGetThread(accountId, t.id).catch(() => null)) kept.push(t);
-      if (kept.length === 0) continue;
+      const slice = toFetch.slice(i, i + PREFETCH_SLICE);
+      // Un voisin n'attend pas la file des lots, un à la fois : il arriverait après son ouverture.
+      const items =
+        priority === "idle"
+          ? (await getThreadsFull(clientId, slice, priority)).items
+          : await Promise.all(slice.map((id) => getThread(clientId, id, priority)));
       await trpcVanillaClient.mail.syncUpsert.mutate({
         accountId,
-        messages: kept.map((t) => ({
+        messages: items.map((t) => ({
           threadId: t.id,
-          labelIds: t.labelIds,
           items: t.messages.map((m) => ({ ...m, labelIds: t.labelIds, internalDate: Date.parse(m.date) || 0 })),
         })),
       });
     }
-  } finally {
-    prefetching.delete(accountId);
-  }
+  };
+  const running = pass().finally(() => {
+    for (const id of mine) prefetching.delete(keyOf(id));
+  });
+  for (const id of mine) prefetching.set(keyOf(id), running);
+  await running;
 }
 
 // Per-account in-flight guard so concurrent pushes (e.g. a bulk action firing
@@ -575,7 +594,7 @@ export function syncMailbox(clientId: string, accountId: string): Promise<void> 
 
 export type MailSyncFailure = "quota" | "auth" | "offline" | "unknown";
 
-function syncFailureOf(err: unknown): MailSyncFailure {
+export function syncFailureOf(err: unknown): MailSyncFailure {
   if (err instanceof GoogleAuthError) return "auth";
   if (!navigator.onLine) return "offline";
   if (!(err instanceof GoogleApiError)) return "unknown";
