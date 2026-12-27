@@ -79,6 +79,7 @@ export interface ComposeRestore {
   attachments: PendingAttachment[];
   thread?: ForwardThread;
   forwarded?: ForwardedOriginal;
+  originalInBody?: boolean;
   /** Brouillon enregistré d'où venait le message : l'édition y reprend. */
   draftKey: string;
 }
@@ -182,7 +183,7 @@ export function ComposeModal({
     if (!isOpen) return;
     const draft = restore ? null : loadAutoDraft(draftKey);
     setFrom((restore ?? draft)?.from ?? "");
-    setOriginalInBody(draft?.originalInBody ?? false);
+    setOriginalInBody((restore ?? draft)?.originalInBody ?? false);
     if (restore) {
       setRecipients(restore.to);
       setCcList(restore.cc);
@@ -439,7 +440,7 @@ export function ComposeModal({
             onCancel: () => {
               // Texte aussi sur disque : si /mail a été quitté, rouvrir ce message le retrouve.
               saveAutoDraft({ key: draftKey, subject, body, to: allTo, cc, bcc, from, ...(originalInBody ? { originalInBody } : {}) });
-              onSendCancelled?.({ from, to: allTo, cc, bcc, subject, body, attachments, draftKey, ...(thread ? { thread } : {}), ...(original ? { forwarded: original } : {}) });
+              onSendCancelled?.({ from, to: allTo, cc, bcc, subject, body, attachments, draftKey, ...(thread ? { thread } : {}), ...(forwarded ? { forwarded, originalInBody } : {}) });
             },
           },
         ),
