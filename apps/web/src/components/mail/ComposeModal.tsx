@@ -137,7 +137,9 @@ export function ComposeModal({
   const { templates, upsert, remove } = useMailTemplates();
 
   const fromChoices = dedupeEmails([settings.gmail.connectedEmail, ...settings.gmail.aliases]);
-  const [from, setFrom] = useState("");
+  const [wantedFrom, setFrom] = useState("");
+  // Alias retiré des réglages depuis : retour au compte connecté, comme affiché.
+  const from = fromChoices.includes(wantedFrom) ? wantedFrom : "";
   const [recipients, setRecipients] = useState<string[]>(() => parseRecipientInput(initialTo));
   const [toInput, setToInput] = useState("");
   const [ccList, setCcList] = useState<string[]>([]);
@@ -156,6 +158,7 @@ export function ComposeModal({
   // « success » bloque aussi : la coche reste visible avant la fermeture, sans double envoi.
   const busy = draftFb.state === "pending" || draftFb.state === "success" || sendFb.state === "pending" || sendFb.state === "success";
   const [notice, setNotice] = useState<{ tone: "danger" | "warning"; text: string } | null>(null);
+  const noticeRef = useRef<HTMLDivElement>(null);
   const [managerOpen, setManagerOpen] = useState(false);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   // Original recopié dans le corps pour être retouché : il ne part plus en HTML.
@@ -256,6 +259,11 @@ export function ComposeModal({
     setPresendArmed(false);
     setNotice((n) => (n && n.text === presendNotice.current ? null : n));
   }, [isOpen, recipients, toInput, ccList, ccInput, bccList, bccInput, subject, body, attachments]);
+
+  // Sous un long transfert, l'avertissement s'ouvrait hors écran et le 2e appui confirmait un texte jamais lu.
+  useEffect(() => {
+    if (notice || confirmArmed) noticeRef.current?.scrollIntoView({ block: "center" });
+  }, [notice, confirmArmed]);
 
   // Inclut une adresse tapée mais non encore validée (pas de perte silencieuse).
   const pendingRecipients = () => ({
@@ -551,6 +559,7 @@ export function ComposeModal({
                     </div>
                   )}
 
+                  <div ref={noticeRef}>
                   {notice && (
                     <div
                       role="alert"
@@ -585,6 +594,7 @@ export function ComposeModal({
                       Envoi immédiat, sans annulation possible : appuie de nouveau sur Envoyer.
                     </div>
                   )}
+                  </div>
 
                   {fromChoices.length > 1 && (
                     <div className={`${fieldRow} items-center`}>

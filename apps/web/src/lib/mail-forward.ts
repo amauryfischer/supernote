@@ -116,10 +116,16 @@ function forwardHeader(message: EmailMessage): string[] {
   return [
     "---------- Message transféré ----------",
     `De: ${formatSender(message)}`,
-    `Date: ${message.date ?? ""}`,
+    `Date: ${formatSentAt(message.date)}`,
     `Objet: ${message.subject ?? ""}`,
     `À: ${formatRecipients(message)}`,
+    ...(message.cc?.length ? [`Cc: ${formatRecipients({ ...message, to: message.cc })}`] : []),
   ];
+}
+
+function formatSentAt(date: string): string {
+  const d = new Date(date);
+  return Number.isNaN(d.getTime()) ? date : d.toLocaleString("fr-FR", { dateStyle: "full", timeStyle: "short" });
 }
 
 export interface ForwardMark {
