@@ -15,6 +15,11 @@ import {
   Keyboard,
   Confetti,
   ArrowClockwise,
+  ArrowCounterClockwise,
+  ArrowLineUp,
+  Check,
+  Hourglass,
+  ListChecks,
   Sparkle,
   ChatCircleDots,
   Funnel,
@@ -25,6 +30,7 @@ import {
   Fire,
   CaretDown,
   AddressBook,
+  Rows,
   Tray,
   PaperPlaneTilt,
   NotePencil,
@@ -37,12 +43,12 @@ import { createPortal } from "react-dom";
 import { TOPBAR_SEARCH_SLOT } from "@/components/shell/TopBar";
 import { useSettings } from "@/components/settings/SettingsContext";
 import { MAIL_SYNC_REQUEST_EVENT, useMailSyncAge } from "@/components/mail/MailSyncAge";
-import { AppShell, MobileSheet, useMobileTitle, useMobileFab, useMobileHeaderActions, useMobileBack, useMobileBottomBar } from "@/components/shell";
+import { AppShell, MobileSheet, useMobileTitle, useMobileFab, useMobileHeaderActions, useMobileBack, useMobileBottomBar, useMobileTopBar, usePagePanel } from "@/components/shell";
 import { TodayPanel } from "@/components/agenda/TodayPanel";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useGmailConnected } from "@/hooks/useGmailConnected";
 import { useConfirm } from "@/hooks/usePrompt";
-import { EmailThreadView, type EmailThreadHandle } from "@/components/mail/EmailThreadView";
+import { EmailThreadView, type EmailThreadHandle, type ThreadParts } from "@/components/mail/EmailThreadView";
 import { MailConsoleBar } from "@/components/mail/MailConsoleBar";
 import { useSelfNotes } from "@/components/mail/useSelfNotes";
 import { awaitsMyReply } from "@/lib/mail-awaiting";
@@ -50,7 +56,7 @@ import { SUBJECT_PREFIX, rememberSubjectTally, strayReplies as strayRepliesOf, s
 import { TourDeTable } from "@/components/mail/TourDeTable";
 import { useSubjectThreads } from "@/components/mail/useSubjectThreads";
 import { useTourTallies } from "@/components/mail/useTourTallies";
-import { AGENDA_HORIZON_MS, meetingAgendas, meetingWhen, topicsWithPeople, type PersonTopics } from "@/lib/mail-agenda";
+import { AGENDA_HORIZON_MS, meetingAgendas, meetingWhen, topicsWithPeople, type MeetingAgenda, type PersonTopics } from "@/lib/mail-agenda";
 import { MeetingAgendaStrip } from "@/components/mail/MeetingAgendaStrip";
 import { PersonTopicsBanner } from "@/components/mail/PersonTopicsBanner";
 import { AttachmentGallery, type GalleryScope } from "@/components/mail/AttachmentGallery";
@@ -128,6 +134,18 @@ import {
   type TriageAction,
 } from "@/lib/mail-triage";
 import { buildMailOverlay, type OverlayRow } from "@/lib/mail-overlay";
+import { isLegacyMail, setLegacyMail } from "@/lib/mail-layout";
+import { useNumerisk } from "@/lib/numerisk/session";
+import { ConversationList } from "@/components/mail/dossier/ConversationList";
+import { DossierColumn, DossierGist, DossierRail, type DossierProps } from "@/components/mail/dossier/DossierColumn";
+import { DossierLayout, FilterEmpty } from "@/components/mail/dossier/DossierLayout";
+import { FilterBar } from "@/components/mail/dossier/FilterBar";
+import { isSelfNote, itemOfThread } from "@/components/mail/dossier/MailWait";
+import { ThreadFrame, ThreadFramePreview } from "@/components/mail/dossier/ThreadFrame";
+import { ThreadToolbar } from "@/components/mail/dossier/ThreadToolbar";
+import { ViewMenu, ViewSheet } from "@/components/mail/dossier/ViewMenu";
+import { useMailColumns } from "@/components/mail/dossier/useMailColumns";
+import { plainRows, useMailFilters, type MailFilter } from "@/components/mail/dossier/useMailFilters";
 import {
   mirrorAvailable,
   mirrorApplyMutation,
@@ -200,7 +218,7 @@ import {
 import { confidenceThreshold } from "@/lib/mail-autolabel";
 import { prefersReducedMotion } from "@/lib/motion";
 import { useActionFeedback, FeedbackIcon } from "@/lib/action-feedback";
-import { useToast, Tooltip, DropdownMenu } from "@supernote/ui";
+import { useToast, Tooltip, DropdownMenu, type DropdownMenuItem } from "@supernote/ui";
 import { useNewInboxNote } from "@/components/notes/hooks";
 
 type GroupRow = Extract<OverlayRow, { kind: "group" }>;
@@ -308,6 +326,9 @@ export default function MailPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const isMobile = useIsMobile();
   const isTunnel = useLocation().pathname === "/tunnel";
+  const numerisk = useNumerisk().enabled;
+  const [legacy, setLegacy] = useState(isLegacyMail);
+  const dossier = !legacy && !isTunnel;
   const coldCount = useColdCount();
   const coldLabel = coldCount > 0 ? `Feu de camp · ${coldCount} froid${coldCount > 1 ? "s" : ""}` : "Feu de camp";
   const tunnelMode = searchParams.get("mode") === "campfire" ? "campfire" : "active";
@@ -320,6 +341,7 @@ export default function MailPage() {
     }
   });
   const [todaySheet, setTodaySheet] = useState(false);
+  const [viewSheet, setViewSheet] = useState<"views" | "options" | null>(null);
   const toggleToday = () =>
     setTodayOpen((open) => {
       try {
@@ -416,7 +438,12 @@ export default function MailPage() {
     window.addEventListener(MAIL_GROUPS_EVENT, refresh);
     return () => window.removeEventListener(MAIL_GROUPS_EVENT, refresh);
   }, []);
+  // Nouvel affichage : « inbox » est la liste à plat, l'ancienne vue en sections y devient l'onglet « grouped ».
+  const flat = dossier && mailTab === "inbox";
+  const sectioned = mailTab === (dossier ? "grouped" : "inbox");
   // Refs lues par les reconstructions d'overlay (callbacks stables).
+  const flatRef = useRef(flat);
+  flatRef.current = flat;
   const mailTabRef = useRef(mailTab);
   const groupsRef = useRef(groups);
   useEffect(() => {
@@ -603,9 +630,16 @@ export default function MailPage() {
             label: "Aujourd'hui",
             onPress: () => setTodaySheet(true),
           },
-          { id: "mail-tunnel", icon: Spiral, label: "Tunnel", onPress: () => navigate("/tunnel") },
-          { id: "mail-campfire", icon: Fire, label: coldLabel, onPress: () => navigate("/feu-de-camp") },
-          ...(settings.gmail.listSummary && aiConfigured
+          ...(dossier
+            ? [
+                { id: "mail-views", icon: Tray, label: "Boîtes et vues", onPress: () => setViewSheet("views") },
+                { id: "mail-options", icon: Faders, label: "Options du mail", onPress: () => setViewSheet("options") },
+              ]
+            : [
+                { id: "mail-tunnel", icon: Spiral, label: "Tunnel", onPress: () => navigate("/tunnel") },
+                { id: "mail-campfire", icon: Fire, label: coldLabel, onPress: () => navigate("/feu-de-camp") },
+              ]),
+          ...(!dossier && settings.gmail.listSummary && aiConfigured
             ? [
                 {
                   id: "mail-summaries",
@@ -618,8 +652,6 @@ export default function MailPage() {
         ]
       : [],
   );
-
-  const flatLabelIds = useCallback(() => flatLabelIdsForTab(mailTabRef.current, groupsRef.current), []);
 
   // Items visibles pour l'onglet ACTIF (lit des refs → callback stable).
   const computeVisible = useCallback((items: ThreadListItem[]): ThreadListItem[] => {
@@ -635,6 +667,15 @@ export default function MailPage() {
     return filterInboxItems(items, groupsRef.current);
   }, []);
 
+  const buildRows = useCallback(
+    (items: ThreadListItem[], names: Map<string, string>, all = false): OverlayRow[] => {
+      if (flatRef.current) return plainRows(items);
+      if (all) return buildMailOverlay(items, names, selfAddresses);
+      return buildMailOverlay(computeVisible(items), names, selfAddresses, flatLabelIdsForTab(mailTabRef.current, groupsRef.current));
+    },
+    [computeVisible, selfAddresses],
+  );
+
   const resetSelection = useCallback(() => {
     setSelectedGroup(null);
     setSelectedThreadId(null);
@@ -644,9 +685,7 @@ export default function MailPage() {
   const list = useMailList({
     clientId,
     accountId,
-    selfAddresses,
-    computeVisible,
-    flatLabelIds,
+    buildRows,
     onResetSelection: resetSelection,
   });
   const {
@@ -670,6 +709,7 @@ export default function MailPage() {
     removeLabel,
   } = list;
   const correspondents = useMemo(() => cumItems.map((it) => it.from), [cumItems]);
+  const selfNotes = useSelfNotes(clientId, selfAddresses[0] ?? "", cumItems.length > 0);
 
   // ── Sections de liste ──────────────────────────────────────────────────────
   // La liste n'est plus un ruban : elle est découpée en « Todo », « Étoilés »
@@ -703,7 +743,7 @@ export default function MailPage() {
   const mailSections = useMemo(
     () =>
       buildMailSections(
-        rows,
+        flat ? NO_ROWS : rows,
         Date.now(),
         todoLabelIdSet(todoLabelIds),
         (it) => awaitsMyReply(it, selfAddresses),
@@ -712,13 +752,24 @@ export default function MailPage() {
         cendresLabelId,
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rows, todoLabelIds, selfAddresses, today, cendresLabelId],
+    [rows, flat, todoLabelIds, selfAddresses, today, cendresLabelId],
   );
-  const { rows: displayRows, markers: sectionMarkers } = useMemo(
+  const { rows: sectionRows, markers: sectionMarkers } = useMemo(
     // Une boîte se lit à plat : ses fils étoilés ou en Todo seraient cachés dans une section repliée.
     () => (folder ? { rows, markers: [] } : flattenSections(mailSections, collapsedSections)),
     [folder, rows, mailSections, collapsedSections],
   );
+  const filtering = flat && searchMode === "none";
+  const filters = useMailFilters({
+    rows: flat ? rows : NO_ROWS,
+    inbox: searchMode === "remote" ? null : cumItems,
+    openId: selectedThreadId,
+    selfEmails: selfAddresses,
+    selfNoteIds: selfNotes?.ids,
+    labelNames,
+    ashedLabelId: cendresLabelId,
+  });
+  const displayRows = !flat ? sectionRows : filtering ? filters.shown : rows;
   // Le Tunnel prend les fils dans l'ordre de priorité de la boîte : Todo, Étoilés, À toi.
   const [listSeen, setListSeen] = useState(false);
   useEffect(() => {
@@ -813,17 +864,13 @@ export default function MailPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connected, workerReady]);
 
-  const selfNotes = useSelfNotes(clientId, selfAddresses[0] ?? "", cumItems.length > 0);
-
   // Bascule d'onglet inbox ↔ groupe : re-dérive les rows depuis les items déjà
   // chargés (mirror INBOX), sans refetch réseau → instantané.
   useEffect(() => {
     if (mailTab === "todo" || searchMode === "local") return;
-    setRows(
-      buildMailOverlay(computeVisible(cumItems), labelNames, selfAddresses, flatLabelIds()),
-    );
+    setRows(buildRows(cumItems, labelNames));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mailTab, groups, cumItems, labelNames, selfAddresses, computeVisible, flatLabelIds, searchMode]);
+  }, [mailTab, flat, groups, cumItems, labelNames, buildRows, searchMode]);
 
   // Resynchro pendant la session : la liste suit Gmail sans rechargement. Jamais
   // sous une recherche, une sélection multiple ou un chargement, et jamais sans
@@ -988,6 +1035,7 @@ export default function MailPage() {
               : null,
   );
   const bulkSlot = useMobileBottomBar(selecting && !selectedThreadId);
+  const toolbarSlot = useMobileTopBar(isMobile && dossier && selectedThreadId !== null);
 
   // Deep-link `/mail?thread=<id>` : ouvre le fil. Avec `&action=archive|read`
   // (venu d'une action de notification sans jeton Gmail côté SW), le fil n'est
@@ -1039,9 +1087,10 @@ export default function MailPage() {
     threadScrollRef.current?.focus({ preventScroll: true });
   }, [thread?.id]);
 
-  // À l'ouverture d'un fil : on se place EN BAS (dernier message).
+  // À l'ouverture d'un fil : on se place EN BAS (dernier message). Le nouvel affichage replie les
+  // messages lus et part du haut.
   useEffect(() => {
-    if (!thread) return undefined;
+    if (!thread || dossier) return undefined;
     const el = threadScrollRef.current;
     if (!el) return undefined;
     const toBottom = () => {
@@ -1053,7 +1102,13 @@ export default function MailPage() {
       cancelAnimationFrame(raf);
       clearTimeout(t);
     };
-  }, [thread]);
+  }, [thread, dossier]);
+
+  const openAsItem = useMemo(() => (thread ? itemOfThread(thread, selfAddresses) : openItem), [thread, openItem, selfAddresses]);
+  const openNote = Boolean(openAsItem && isSelfNote(openAsItem, selfAddresses, selfNotes?.ids));
+  const columns = useMailColumns(selectedThreadId, openNote);
+  usePagePanel(dossier && !isMobile ? columns.dossierOpen : null, columns.toggleDossier);
+  const [moreSlot, setMoreSlot] = useState<HTMLElement | null>(null);
 
   // La ligne de liste reçoit un label posé à l'instant avant que le fil ouvert ne soit relu.
   const openThreadLabelIds = useMemo(
@@ -1214,7 +1269,7 @@ export default function MailPage() {
       };
       setRows((rs) => {
         const items = rs.flatMap((r) => (r.kind === "single" ? [r.item] : r.items)).map(apply);
-        return buildMailOverlay(computeVisible(items), labelNames, selfAddresses, flatLabelIds());
+        return buildRows(items, labelNames);
       });
       setCumItems((items) => items.map(apply));
       setSelectedGroup((g) =>
@@ -1225,7 +1280,7 @@ export default function MailPage() {
         return labelIds ? { ...t, labelIds, messages: t.messages.map((m) => ({ ...m })) } : t;
       });
     },
-    [labelNames, selfAddresses, computeVisible, flatLabelIds, setRows, setCumItems],
+    [labelNames, selfAddresses, buildRows, setRows, setCumItems],
   );
   const syncThreadLabels = useCallback(
     (id: string, labelIds: string[]) => patchThreadLabels(new Map([[id, labelIds]])),
@@ -1282,12 +1337,7 @@ export default function MailPage() {
       };
       setCumItems((items) => restore(items, (it) => before.listed.has(it.id)));
       setRows((rs) =>
-        buildMailOverlay(
-          computeVisible(restore(rs.flatMap((r) => (r.kind === "single" ? [r.item] : r.items)), () => true)),
-          labelNames,
-          selfAddresses,
-          flatLabelIds(),
-        ),
+        buildRows(restore(rs.flatMap((r) => (r.kind === "single" ? [r.item] : r.items)), () => true), labelNames),
       );
       setSelectedGroup((g) => (g ? { ...g, items: g.items.map((it) => back.get(it.id) ?? it) } : g));
       setThread((t) => {
@@ -1298,7 +1348,7 @@ export default function MailPage() {
       if (!shown && searchModeRef.current === "none") void (mirrorAvailable() ? rereadMirror() : loadList(query));
       return shown;
     },
-    [computeVisible, labelNames, selfAddresses, flatLabelIds, setRows, setCumItems, rereadMirror, loadList, query],
+    [buildRows, labelNames, setRows, setCumItems, rereadMirror, loadList, query],
   );
 
   // Enregistre un geste sur plusieurs fils. Ceux qui échouent, tout de suite ou au refus
@@ -1674,7 +1724,7 @@ export default function MailPage() {
       if (tagged) recordAction(tagged.from.email, "label", labelId);
       const rebuild = (items: ThreadListItem[]) =>
         setRows(
-          buildMailOverlay(computeVisible(items), labelNames, selfAddresses, flatLabelIds()),
+          buildRows(items, labelNames),
         );
       let prev: ThreadListItem[] | null = null;
       setCumItems((items) => {
@@ -1716,8 +1766,7 @@ export default function MailPage() {
       labelNames,
       selfAddresses,
       commitMutation,
-      computeVisible,
-      flatLabelIds,
+      buildRows,
       setRows,
       setCumItems,
     ],
@@ -2401,7 +2450,8 @@ export default function MailPage() {
         if (row && !(row.kind === "single" && row.item.id === selectedThreadId)) onPick(row);
       },
       close: () => {
-        if (selectedThreadId) closeThread();
+        if (dossier && columns.floating && columns.dossierOpen) columns.closeDossier();
+        else if (selectedThreadId) closeThread();
         else if (selectedGroup) setSelectedGroup(null);
       },
       paneGroup: () => {
@@ -2416,6 +2466,7 @@ export default function MailPage() {
         if (i >= 0) setSelectedRowIndex(i);
       },
       goInbox: () => {
+        filters.setFilter("all");
         setMailTab("inbox");
         resetSelection();
         if (folder) clearSearch();
@@ -2508,6 +2559,8 @@ export default function MailPage() {
       assistant: () => {
         if (aiConfigured && accountId) navigate("/ai");
       },
+      foldList: dossier ? columns.toggleList : undefined,
+      foldDossier: dossier ? columns.toggleDossier : undefined,
       help: () => setHelpOpen(true),
       rowMenu: () => setRowMenuRequest((n) => n + 1),
     };
@@ -2552,6 +2605,9 @@ export default function MailPage() {
     triageAllowed,
     labelsOf,
     inDrafts,
+    dossier,
+    columns,
+    filters.setFilter,
   ]);
 
   // Clavier actif sur desktop uniquement, et jamais par-dessus une modale.
@@ -2656,6 +2712,130 @@ export default function MailPage() {
       };
     }),
   ];
+  const boxItems: DropdownMenuItem[] = [
+    { key: "inbox", label: "Boîte de réception", startContent: <Tray size={14} />, shortcut: isMobile ? undefined : shortcutKey("goInbox") },
+    ...MAIL_FOLDERS.map((f) => {
+      const Icon = FOLDER_ICONS[f.id];
+      return { key: f.query, label: f.label, startContent: <Icon size={14} />, separator: f.id === "sent" };
+    }),
+  ];
+  const onBoxAction = (key: string) => {
+    if (key !== "inbox") return openFolder(key);
+    setMailTab("inbox");
+    resetSelection();
+    if (searchMode !== "none") clearSearch();
+  };
+  const aiItems: DropdownMenuItem[] = [
+    ...(settings.gmail.autoLabel
+      ? [
+          {
+            key: "classify",
+            label: autoLabel.busy
+              ? "Classement en cours…"
+              : autoLabel.remaining > 0
+                ? `Classer · ${autoLabel.remaining} à classer`
+                : "Classer · tout est classé",
+            startContent: <Sparkle size={14} />,
+            isDisabled: autoLabel.busy,
+          },
+        ]
+      : []),
+    ...(settings.gmail.listSummary
+      ? [
+          {
+            key: "summarize",
+            label: listSummaries.busy
+              ? "Résumés en cours…"
+              : listSummaries.error
+                ? `Résumer · ${listSummaries.error}`
+                : listSummaries.remaining > 0
+                  ? `Résumer · ${listSummaries.remaining} sans résumé`
+                  : "Résumer · tout est résumé",
+            startContent: <TextAlignLeft size={14} />,
+            isDisabled: listSummaries.busy,
+          },
+        ]
+      : []),
+    ...(accountId
+      ? [{ key: "assistant", label: "Assistant de boîte", startContent: <ChatCircleDots size={14} />, shortcut: "i" }]
+      : []),
+  ];
+  const openMeeting = (a: MeetingAgenda) =>
+    onPick({
+      kind: "group",
+      groupType: "label",
+      key: `label:${a.labelId}`,
+      title: `${a.event.summary} · ${meetingWhen(a.event.startAt, agendaNow)}`,
+      count: a.items.length,
+      items: a.items,
+      date: a.items.at(-1)?.date ?? "",
+    });
+  const onAiAction = (key: string) => {
+    if (key === "classify") void autoLabel.runNow();
+    else if (key === "summarize") void listSummaries.runNow();
+    else if (key === "assistant") navigate("/ai");
+  };
+  const settingsItems: DropdownMenuItem[] = [
+    { key: "groups", label: "Groupes mail (onglets)", startContent: <Faders size={14} /> },
+    {
+      key: "rules",
+      label:
+        suggestionCount > 0
+          ? `Règles · ${suggestionCount} proposée${suggestionCount > 1 ? "s" : ""}`
+          : "Règles de la boîte",
+      startContent: <Funnel size={14} />,
+    },
+    ...(isMobile ? [] : [{ key: "labels", label: "Labels", startContent: <Tag size={14} /> }]),
+  ];
+  const onSettingsAction = (key: string) => {
+    if (key === "groups") setGroupsManagerOpen(true);
+    else if (key === "rules") setRulesOpen(true);
+    else if (key === "labels") setLabelsManagerOpen(true);
+  };
+  const switchLayout = (old: boolean) => {
+    setLegacyMail(old);
+    setLegacy(old);
+    setMailTab("inbox");
+    resetSelection();
+  };
+  const badges = (
+    <>
+      {/* Rappels de relance en attente. */}
+      <MailFollowupBadge onOpenThread={(id) => void openThread(id)} />
+      <MailSnoozedBadge clientId={clientId} onOpenThread={(id) => void openThread(id)} />
+      {/* Envois programmés / en échec (file d'envoi différé). */}
+      <MailOutgoingBadge />
+      {accountId ? <MailOutboxBadge accountId={accountId} clientId={clientId} /> : null}
+    </>
+  );
+  const managers = (
+    <>
+      <MailLabelsManager
+        isOpen={labelsManagerOpen}
+        onClose={() => {
+          setLabelsManagerOpen(false);
+          setLabelsError(null);
+        }}
+        labelNames={labelNames}
+        labelColors={labelColors}
+        error={labelsError}
+        onCreate={createUserLabel}
+        onRename={(id, name) => void patchLabel(id, { name })}
+        onDelete={(id) => void deleteUserLabel(id)}
+        onPick={(id, color) => void patchLabel(id, { color })}
+      />
+      <MailRulesManager
+        isOpen={rulesOpen}
+        onClose={() => setRulesOpen(false)}
+        labelNames={labelNames}
+      />
+      <MailGroupsManager
+        isOpen={groupsManagerOpen}
+        onClose={() => setGroupsManagerOpen(false)}
+        labelNames={labelNames}
+      />
+    </>
+  );
   const tabStrip = (
     <div
       className="flex items-center gap-2 overflow-x-auto border-b px-3 py-2"
@@ -2672,19 +2852,8 @@ export default function MailPage() {
             <Tray size={16} weight={folder ? "fill" : "regular"} />
           </Button>
         }
-        items={[
-          { key: "inbox", label: "Boîte de réception", startContent: <Tray size={14} />, shortcut: isMobile ? undefined : shortcutKey("goInbox") },
-          ...MAIL_FOLDERS.map((f) => {
-            const Icon = FOLDER_ICONS[f.id];
-            return { key: f.query, label: f.label, startContent: <Icon size={14} />, separator: f.id === "sent" };
-          }),
-        ]}
-        onAction={(key) => {
-          if (key !== "inbox") return openFolder(key);
-          setMailTab("inbox");
-          resetSelection();
-          if (searchMode !== "none") clearSearch();
-        }}
+        items={boxItems}
+        onAction={onBoxAction}
       />
       <TabsRoot
         selectedKey={folder ? "folder" : mailTab}
@@ -2796,46 +2965,8 @@ export default function MailPage() {
               )}
             </Button>
           }
-          items={[
-            ...(settings.gmail.autoLabel
-              ? [
-                  {
-                    key: "classify",
-                    label: autoLabel.busy
-                      ? "Classement en cours…"
-                      : autoLabel.remaining > 0
-                        ? `Classer · ${autoLabel.remaining} à classer`
-                        : "Classer · tout est classé",
-                    startContent: <Sparkle size={14} />,
-                    isDisabled: autoLabel.busy,
-                  },
-                ]
-              : []),
-            ...(settings.gmail.listSummary
-              ? [
-                  {
-                    key: "summarize",
-                    label: listSummaries.busy
-                      ? "Résumés en cours…"
-                      : listSummaries.error
-                        ? `Résumer · ${listSummaries.error}`
-                        : listSummaries.remaining > 0
-                          ? `Résumer · ${listSummaries.remaining} sans résumé`
-                          : "Résumer · tout est résumé",
-                    startContent: <TextAlignLeft size={14} />,
-                    isDisabled: listSummaries.busy,
-                  },
-                ]
-              : []),
-            ...(accountId
-              ? [{ key: "assistant", label: "Assistant de boîte", startContent: <ChatCircleDots size={14} />, shortcut: "i" }]
-              : []),
-          ]}
-          onAction={(key) => {
-            if (key === "classify") void autoLabel.runNow();
-            else if (key === "summarize") void listSummaries.runNow();
-            else if (key === "assistant") navigate("/ai");
-          }}
+          items={aiItems}
+          onAction={onAiAction}
         />
       )}
       {/* Réglages rares regroupés : la rangée ne garde que l'usage quotidien. */}
@@ -2853,29 +2984,8 @@ export default function MailPage() {
             )}
           </Button>
         }
-        sections={[
-          {
-            key: "boite",
-            title: "Réglages de la boîte",
-            items: [
-              { key: "groups", label: "Groupes mail (onglets)", startContent: <Faders size={14} /> },
-              {
-                key: "rules",
-                label:
-                  suggestionCount > 0
-                    ? `Règles · ${suggestionCount} proposée${suggestionCount > 1 ? "s" : ""}`
-                    : "Règles de la boîte",
-                startContent: <Funnel size={14} />,
-              },
-              ...(isMobile ? [] : [{ key: "labels", label: "Labels", startContent: <Tag size={14} /> }]),
-            ],
-          },
-        ]}
-        onAction={(key) => {
-          if (key === "groups") setGroupsManagerOpen(true);
-          else if (key === "rules") setRulesOpen(true);
-          else if (key === "labels") setLabelsManagerOpen(true);
-        }}
+        items={[...settingsItems, { key: "layout", label: "Nouvel affichage", startContent: <Rows size={14} />, separator: true }]}
+        onAction={(key) => (key === "layout" ? switchLayout(false) : onSettingsAction(key))}
       />
       {!isMobile && (
         <Tooltip content="Raccourcis clavier (?)">
@@ -2893,37 +3003,9 @@ export default function MailPage() {
       <div className="ml-auto flex shrink-0 items-center gap-1">
         {/* Desktop : compteurs dans la rangée des onglets, la liste commence tout de suite. */}
         {!isMobile && consoleBar}
-        {/* Rappels de relance en attente. */}
-        <MailFollowupBadge onOpenThread={(id) => void openThread(id)} />
-        <MailSnoozedBadge clientId={clientId} onOpenThread={(id) => void openThread(id)} />
-        {/* Envois programmés / en échec (file d'envoi différé). */}
-        <MailOutgoingBadge />
-        {accountId ? <MailOutboxBadge accountId={accountId} clientId={clientId} /> : null}
+        {badges}
       </div>
-      <MailLabelsManager
-        isOpen={labelsManagerOpen}
-        onClose={() => {
-          setLabelsManagerOpen(false);
-          setLabelsError(null);
-        }}
-        labelNames={labelNames}
-        labelColors={labelColors}
-        error={labelsError}
-        onCreate={createUserLabel}
-        onRename={(id, name) => void patchLabel(id, { name })}
-        onDelete={(id) => void deleteUserLabel(id)}
-        onPick={(id, color) => void patchLabel(id, { color })}
-      />
-      <MailRulesManager
-        isOpen={rulesOpen}
-        onClose={() => setRulesOpen(false)}
-        labelNames={labelNames}
-      />
-      <MailGroupsManager
-        isOpen={groupsManagerOpen}
-        onClose={() => setGroupsManagerOpen(false)}
-        labelNames={labelNames}
-      />
+      {managers}
     </div>
   );
 
@@ -2946,13 +3028,127 @@ export default function MailPage() {
     </div>
   );
 
+  // ── Nouvel affichage ───────────────────────────────────────────────────────
+  const view =
+    folder?.label ??
+    (searchMode !== "none"
+      ? "Recherche"
+      : (selectedGroup?.title ?? (sectioned ? "Groupé par label" : flat ? null : (tabs.find((t) => t.id === mailTab)?.label ?? null))));
+  const leaveView = () => {
+    setMailTab("inbox");
+    setSelectedGroup(null);
+    if (searchMode !== "none") clearSearch();
+  };
+  const pickFilter = (filter: MailFilter) => {
+    if (view !== null) leaveView();
+    filters.setFilter(filter);
+    setSelectedRowIndex(-1);
+    listScrollRef.current?.scrollTo({ top: 0 });
+  };
+  const openTab = (id: string) => {
+    if (searchMode !== "none") clearSearch();
+    setSelectedGroup(null);
+    setMailTab(id);
+    clearSelection();
+  };
+  const viewItems: DropdownMenuItem[] = [
+    ...boxItems.map((it) => ({ ...it, onPress: () => onBoxAction(it.key) })),
+    { key: "grouped", label: "Groupé par label", startContent: <Rows size={14} />, separator: true, onPress: () => openTab("grouped") },
+    ...tabs
+      .filter((t) => t.id !== "inbox" && t.id !== "folder")
+      .map((t) => ({
+        key: t.id,
+        label: `${t.id === "waiting" ? "Sans réponse depuis 3 jours" : t.label}${t.count ? ` · ${t.count}` : ""}`,
+        startContent: t.id === "todo" ? <ListChecks size={14} /> : t.id === "waiting" ? <Hourglass size={14} /> : <Tag size={14} />,
+        onPress: () => openTab(t.id),
+      })),
+    ...agendas.map((a, i) => ({
+      key: `meeting:${a.event.id}:${a.labelId}`,
+      label: `${a.event.summary} · ${meetingWhen(a.event.startAt, agendaNow)}`,
+      startContent: <CalendarBlank size={14} />,
+      separator: i === 0,
+      onPress: () => openMeeting(a),
+    })),
+    { key: "tunnel", label: "Tunnel", startContent: <Spiral size={14} />, separator: true, onPress: () => navigate("/tunnel") },
+    { key: "campfire", label: coldLabel, startContent: <Fire size={14} />, onPress: () => navigate("/feu-de-camp") },
+  ];
+  const optionItems: DropdownMenuItem[] = [
+    {
+      key: "waiting-first",
+      label: "« À toi » en tête",
+      startContent: <ArrowLineUp size={14} />,
+      endContent: filters.waitingFirst ? <Check size={14} aria-label="activé" /> : null,
+      onPress: filters.toggleWaitingFirst,
+    },
+    ...(aiConfigured ? aiItems.map((it, i) => ({ ...it, separator: i === 0, onPress: () => onAiAction(it.key) })) : []),
+    ...settingsItems.map((it, i) => ({ ...it, separator: i === 0, onPress: () => onSettingsAction(it.key) })),
+    ...(isMobile ? [] : [{ key: "help", label: "Raccourcis clavier", startContent: <Keyboard size={14} />, shortcut: "?", onPress: () => setHelpOpen(true) }]),
+    { key: "layout", label: "Ancien affichage", startContent: <ArrowCounterClockwise size={14} />, separator: true, onPress: () => switchLayout(true) },
+  ];
+  const filterBar = (
+    <FilterBar
+      filters={filters}
+      active={view === null}
+      view={view}
+      onPick={pickFilter}
+      onLeaveView={leaveView}
+      labelColors={labelColors}
+      isMobile={isMobile}
+    >
+      {badges}
+      {!isMobile && (
+        <ViewMenu
+          views={viewItems}
+          options={optionItems}
+          alert={suggestionCount > 0 || (aiConfigured && Boolean(settings.gmail.autoLabel) && autoLabel.remaining > 0)}
+        />
+      )}
+    </FilterBar>
+  );
+
+  const listProps = {
+    rows: displayRows,
+    activeKey,
+    onPick: (row: OverlayRow) => {
+      if (selecting) return toggleRowSelected(row);
+      // Le clic déplace aussi le curseur clavier : Entrée vise ensuite la ligne vue.
+      setSelectedRowIndex(displayRows.indexOf(row));
+      onPick(row);
+    },
+    onToggleStar: toggleRowStar,
+    labelColors,
+    selectedIndex: isMobile || activeGroup ? undefined : selectedRowIndex,
+    selectedThreadIds: isMobile && !selecting ? undefined : selectedThreadIds,
+    onToggleRowSelection: toggleRowSelected,
+    onRestoreRow: (row: OverlayRow) => row.kind === "single" && restoreThread(row.item),
+    onConvertRowToTodo: handleConvertRow,
+    onTriageRow: handleTriageRow,
+    canTriage: triageAllowed,
+    onSnoozeRow: (row: OverlayRow) => row.kind === "single" && setSnoozeTarget({ ids: [row.item.id], subject: row.item.subject }),
+    onTaskRow: (row: OverlayRow) => row.kind === "single" && void runBulkAction("todo", [row.item.id]),
+    onRemindRow: (row: OverlayRow) => row.kind === "single" && remindSilent(row.item.id),
+    onMarkRowRead: handleMarkRowRead,
+    onApplyLabel: isMobile ? undefined : handleApplyLabel,
+    userLabels: labelNames,
+    scrollElementRef: listScrollRef,
+    onSwipeRow: isMobile && !selecting ? handleSwipeRow : undefined,
+    onLongPressRow: isMobile ? handleLongPressRow : undefined,
+    summaries: listSummaries.summaries,
+    annotations,
+    selfEmails: selfAddresses,
+    selfNoteIds: selfNotes?.ids,
+    coolStages,
+    ashedLabelId: cendresLabelId,
+    menuRequest: rowMenuRequest,
+  };
+  const pane1Head = isMobile && !dossier ? tabStrip : null;
   const pane1 =
     mailTab === "todo" ? (
       <div
         className="flex h-full flex-col overflow-hidden"
         style={{ borderRight: "1px solid var(--border-subtle)" }}
       >
-        {isMobile && tabStrip}
+        {pane1Head}
         <div className="flex-1 overflow-y-auto pb-4">
           <MailEisenhowerBoard
             cards={todoCards}
@@ -2966,7 +3162,7 @@ export default function MailPage() {
         className="flex h-full flex-col overflow-hidden"
         style={{ borderRight: "1px solid var(--border-subtle)" }}
       >
-        {isMobile && tabStrip}
+        {pane1Head}
         <div className="flex-1 overflow-y-auto px-2 pb-4 pt-3">
           {awaitingOthers.length === 0 ? (
             <p className="px-3 py-6 text-sm" style={{ color: "var(--text-muted)" }}>
@@ -2989,35 +3185,25 @@ export default function MailPage() {
         className="flex h-full flex-col overflow-hidden"
         style={{ borderRight: "1px solid var(--border-subtle)" }}
       >
-        {isMobile && tabStrip}
+        {pane1Head}
         <PushPromptBanner onOpenSync={() => navigate("/parametres")} />
         {/* Mobile : la recherche est repliée derrière l'action d'en-tête (la
             liste garde toute la hauteur) ; desktop : toujours visible. */}
         {isMobile ? mobileSearchOpen && searchBox : !searchSlot && searchBox}
         {!activeGroup && bulkBar}
-        {mailTab === "inbox" && query === DEFAULT_MAIL_QUERY && (
+        {sectioned && query === DEFAULT_MAIL_QUERY && (
           <MeetingAgendaStrip
             agendas={agendas}
             now={agendaNow}
             annotations={annotations}
             onSetLabel={clientId ? setThreadsLabel : undefined}
-            onOpen={(a) =>
-              onPick({
-                kind: "group",
-                groupType: "label",
-                key: `label:${a.labelId}`,
-                title: `${a.event.summary} · ${meetingWhen(a.event.startAt, agendaNow)}`,
-                count: a.items.length,
-                items: a.items,
-                date: a.items.at(-1)?.date ?? "",
-              })
-            }
+            onOpen={openMeeting}
           />
         )}
         {/* `relative` = bloc englobant : sans ça, un descendant `position:absolute`
             (ex. span interne de la Checkbox HeroUI) prend `html` comme référent,
             échappe au clip de l'overflow et fait scroller TOUT le document. */}
-        <div ref={listScrollRef} className="relative flex-1 overflow-y-auto px-2 pb-4">
+        <div ref={listScrollRef} className={`relative flex-1 overflow-y-auto ${flat ? "" : "px-2 pb-4"}`}>
           {/* « Tirer pour rafraîchir » : l'indicateur suit le doigt puis tourne
               pendant la resynchronisation. */}
           {(pull > 0 || refreshing) && (
@@ -3075,46 +3261,19 @@ export default function MailPage() {
           )}
           {!listLoading && !listError && rows.length > 0 && (
             <>
-              {isMobile && consoleBar}
-              <MailOverlayList
-                rows={displayRows}
-                activeKey={activeKey}
-                onPick={(row) => {
-                  if (selecting) return toggleRowSelected(row);
-                  // Le clic déplace aussi le curseur clavier : Entrée vise ensuite la ligne vue.
-                  setSelectedRowIndex(displayRows.indexOf(row));
-                  onPick(row);
-                }}
-                onToggleStar={toggleRowStar}
-                labelColors={labelColors}
-                selectedIndex={isMobile || activeGroup ? undefined : selectedRowIndex}
-                selectedThreadIds={isMobile && !selecting ? undefined : selectedThreadIds}
-                onToggleRowSelection={toggleRowSelected}
-                onSelectThreads={selectThreads}
-                onRestoreRow={(row) => row.kind === "single" && restoreThread(row.item)}
-                onConvertRowToTodo={handleConvertRow}
-                onTriageRow={handleTriageRow}
-                canTriage={triageAllowed}
-                onSnoozeRow={(row) => row.kind === "single" && setSnoozeTarget({ ids: [row.item.id], subject: row.item.subject })}
-                onTaskRow={(row) => row.kind === "single" && void runBulkAction("todo", [row.item.id])}
-                onRemindRow={(row) => row.kind === "single" && remindSilent(row.item.id)}
-                onMarkRowRead={handleMarkRowRead}
-                onApplyLabel={isMobile ? undefined : handleApplyLabel}
-                userLabels={labelNames}
-                scrollElementRef={listScrollRef}
-                onSwipeRow={isMobile && !selecting ? handleSwipeRow : undefined}
-                onLongPressRow={isMobile ? handleLongPressRow : undefined}
-                summaries={listSummaries.summaries}
-                annotations={annotations}
-                selfEmails={selfAddresses}
-                selfNoteIds={selfNotes?.ids}
-                sections={sectionMarkers}
-                coolStages={coolStages}
-                ashedLabelId={cendresLabelId}
-                onToggleSection={toggleSection}
-                onMarkSectionRead={markThreadsRead}
-                menuRequest={rowMenuRequest}
-              />
+              {pane1Head && consoleBar}
+              {flat ? (
+                <ConversationList {...listProps} selfEmails={selfAddresses} lead={filtering ? filters.lead : null} onToggleLead={filters.toggleLead} />
+              ) : (
+                <MailOverlayList
+                  {...listProps}
+                  onSelectThreads={selectThreads}
+                  sections={sectionMarkers}
+                  onToggleSection={toggleSection}
+                  onMarkSectionRead={markThreadsRead}
+                />
+              )}
+              {flat && displayRows.length === 0 && <FilterEmpty filter={filters.filter} onLeave={() => pickFilter("all")} />}
               {/* Sentinelle de scroll infini (chemin live seulement : le mirror
                   charge toute la boîte d'un coup). */}
               {nextPageToken && (
@@ -3132,7 +3291,7 @@ export default function MailPage() {
               )}
               {/* Le mirror ne copie qu'une partie d'une grosse boîte : le dire
                   plutôt que laisser croire que la liste est complète. */}
-              {mailTab === "inbox" &&
+              {(flat || sectioned) &&
                 query === DEFAULT_MAIL_QUERY &&
                 localCount === null &&
                 truncatedTotal !== null && (
@@ -3329,6 +3488,39 @@ export default function MailPage() {
       onOpenLabel={openTopics}
     />
   );
+  const openLabels = (thread ?? openItem)?.labelIds ?? NO_IDS;
+  const dossierProps: DossierProps = {
+    thread,
+    accountId,
+    note: openNote,
+    contact: threadContact,
+    agendas,
+    events: agendaEvents,
+    now: agendaNow,
+    onOpenThread: (id) => void openThread(id),
+    onTicket: numerisk && selectedThreadId ? () => keyboardHandlers.ticket?.() : null,
+    onTask: thread && !inDrafts && triageAllowed("todo", openLabels) ? () => keyboardHandlers.toTask?.() : null,
+    onArchive: triageAllowed("archive", openLabels) ? () => keyboardHandlers.archive?.() : undefined,
+  };
+  const renderFrame = (parts: ThreadParts) =>
+    thread && openAsItem ? (
+      <ThreadFrame
+        parts={parts}
+        item={openAsItem}
+        messages={thread.messages}
+        selfEmails={selfAddresses}
+        selfNoteIds={selfNotes?.ids}
+        scrollRef={threadScrollRef}
+        moreSlot={moreSlot}
+        gist={
+          isMobile || columns.floating ? (
+            <DossierGist thread={thread} accountId={accountId} note={openNote} onOpen={() => (isMobile ? setDossierSheet(true) : columns.toggleDossier())} />
+          ) : null
+        }
+        onTicket={dossierProps.onTicket}
+        onTask={dossierProps.onTask}
+      />
+    ) : null;
   const threadView = thread ? (
     <EmailThreadView
       ref={threadRef}
@@ -3337,6 +3529,7 @@ export default function MailPage() {
       onClose={isMobile || isTunnel ? undefined : closeThread}
       tunnel={isTunnel}
       cold={coolStages.get(thread.id)?.stage === "cold"}
+      frame={dossier ? renderFrame : undefined}
       selfEmail={settings.gmail.connectedEmail}
       subjectTour={subjectLabelId && openThreadLabelIds.includes(subjectLabelId) ? subjectTour : null}
       onRemindElsewhere={remindFromSubject}
@@ -3387,6 +3580,18 @@ export default function MailPage() {
       onToTask={() => thread && void runBulkAction("todo", [thread.id])}
       onCaptureBase={() => setCaptureOpen(true)}
     />
+  ) : dossier ? (
+    <ThreadFramePreview
+      item={openItem}
+      title={openSubject ?? ""}
+      selfEmails={selfAddresses}
+      selfNoteIds={selfNotes?.ids}
+      scrollRef={threadScrollRef}
+      error={threadError}
+      onRetry={() => selectedThreadId && void openThread(selectedThreadId)}
+    >
+      {topicsBanner}
+    </ThreadFramePreview>
   ) : (
     <ThreadPreview
       item={openItem}
@@ -3449,6 +3654,31 @@ export default function MailPage() {
     </div>
   );
 
+  const reader = selectedThreadId ? (
+    // L'aperçu et le fil partagent ce cadre : le contenu arrive sans rejouer l'entrée ni changer de place.
+    <div key={selectedThreadId} className="sn-overlay-in h-full overflow-hidden">
+      <SwipeableRow
+        onSwipe={handleSwipeThread}
+        disabled={!isMobile || !triageAllowed("archive", openLabels)}
+        allowDelete={false}
+        className="relative h-full overflow-hidden"
+        innerClassName="h-full"
+      >
+        {threadView}
+      </SwipeableRow>
+    </div>
+  ) : null;
+  const toolbar = (
+    <ThreadToolbar
+      handlers={keyboardHandlers}
+      can={(action) => triageAllowed(action, openLabels)}
+      position={threadPosition}
+      columns={columns}
+      isMobile={isMobile}
+      moreRef={setMoreSlot}
+    />
+  );
+
   const renderTunnelThread = () => threadView;
   const onTunnelCurrent = (e: TunnelEntry | null) => {
     tunnelSubjectRef.current = e?.kind === "mail" ? e.subject : "";
@@ -3474,12 +3704,24 @@ export default function MailPage() {
           onOpenThread={(id) => void openThread(id)}
         />
       )}
+      {isMobile && viewSheet && (
+        <ViewSheet
+          title={viewSheet === "views" ? "Boîtes et vues" : "Options du mail"}
+          items={viewSheet === "views" ? viewItems : optionItems}
+          onClose={() => setViewSheet(null)}
+        />
+      )}
       {isMobile && todaySheet && (
         <MobileSheet isOpen onClose={() => setTodaySheet(false)} title="Aujourd'hui" size="lg">
           <TodayPanel />
         </MobileSheet>
       )}
-      {isMobile && dossierSheet && threadContact && (
+      {isMobile && dossier && dossierSheet && (
+        <MobileSheet isOpen onClose={() => setDossierSheet(false)} title="Dossier" size="lg">
+          <DossierColumn {...dossierProps} />
+        </MobileSheet>
+      )}
+      {isMobile && !dossier && dossierSheet && threadContact && (
         <MobileSheet isOpen onClose={() => setDossierSheet(false)} title="Dossier du contact" size="lg">
           <ThreadDossier contact={threadContact} />
         </MobileSheet>
@@ -3660,6 +3902,54 @@ export default function MailPage() {
             onExit={exitTunnel}
           />
         )}
+        {overlays}
+      </AppShell>
+    );
+  }
+
+  if (dossier && !isMobile) {
+    return (
+      <AppShell>
+        {searchSlot && createPortal(searchBox, searchSlot)}
+        <div className="flex h-full flex-col overflow-hidden">
+          <GmailReconnectBanner clientId={clientId} />
+          <div className="min-h-0 flex-1">
+            <DossierLayout
+              columns={columns}
+              filterBar={filterBar}
+              list={pane1}
+              side={pane2}
+              wide={!selectedThreadId && !flat}
+              toolbar={toolbar}
+              reader={reader}
+              dossier={<DossierColumn {...dossierProps} />}
+              rail={<DossierRail {...dossierProps} onOpen={columns.toggleDossier} />}
+              drafts={draftsOpen ? draftsPanel : null}
+              today={<TodayPanel />}
+            />
+          </div>
+        </div>
+        {managers}
+        {overlays}
+      </AppShell>
+    );
+  }
+
+  if (dossier && (selectedThreadId || !selectedGroup)) {
+    return (
+      <AppShell>
+        <div className="relative flex h-full flex-col overflow-hidden">
+          <GmailReconnectBanner clientId={clientId} />
+          {!selectedThreadId && filterBar}
+          <div className="min-h-0 flex-1">{reader ?? pane1}</div>
+          {draftsOpen && (
+            <div className="sn-overlay-in absolute inset-0 z-40 flex flex-col" style={{ background: "var(--surface-1)" }}>
+              {draftsPanel}
+            </div>
+          )}
+        </div>
+        {toolbarSlot && createPortal(toolbar, toolbarSlot)}
+        {managers}
         {overlays}
       </AppShell>
     );

@@ -61,6 +61,8 @@ export type MailActionId =
   | "send"
   // Vue
   | "search"
+  | "foldList"
+  | "foldDossier"
   | "assistant"
   | "help";
 
@@ -396,6 +398,22 @@ export const MAIL_SHORTCUTS: MailBinding[] = [
     keys: [["i"]],
     display: "i",
     label: "Assistant (IA)",
+    group: "Vue",
+    contexts: ALL,
+  },
+  {
+    id: "foldList",
+    keys: [[","]],
+    display: ",",
+    label: "Replier la liste",
+    group: "Vue",
+    contexts: ALL,
+  },
+  {
+    id: "foldDossier",
+    keys: [[";"]],
+    display: ";",
+    label: "Replier le dossier",
     group: "Vue",
     contexts: ALL,
   },
