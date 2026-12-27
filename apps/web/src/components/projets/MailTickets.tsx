@@ -8,7 +8,7 @@ import type { EmailThread } from "@/lib/gmail";
 import { linkTicket, useLinksOf } from "@/lib/numerisk/links";
 import { useNumerisk } from "@/lib/numerisk/session";
 import { shortcutKey } from "@/lib/mail-shortcuts";
-import { ConnectNotice, TicketKey } from "./bits";
+import { ConnectNotice, DoneNotice, TicketKey } from "./bits";
 import { LinkedTicket } from "./LinkedTicket";
 import { useCitedTickets } from "./useCitedTickets";
 
@@ -50,6 +50,7 @@ export function MailTickets({
       {links.map((l) => (
         <LinkedTicket key={l.key} link={l} />
       ))}
+      {links.length > 0 && !allDone && status === "connected" && <DoneNotice />}
       {links.length > 0 && status === "expired" && <ConnectNotice compact />}
       {cited.map((t) => (
         <div key={t.key} className="flex min-w-0 items-center gap-2 py-0.5 pl-2 pr-1 text-[13px]">

@@ -11,13 +11,13 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 import { useDebounce } from "@/hooks/useDebounce";
 import { parseEmailBody } from "@/lib/email-quote";
 import { ensureThread } from "@/lib/mail-sync";
-import { linkTicket, useLinksOf } from "@/lib/numerisk/links";
-import { loadDraft } from "@/lib/numerisk/draft";
+import { linkTicket, useThreadLinks } from "@/lib/numerisk/links";
+import { pendingSend } from "@/lib/numerisk/once";
 import type { TicketPanelTarget } from "@/lib/numerisk/panel";
 import { useMyTickets, useTicketSearch } from "@/lib/numerisk/queries";
 import { useNumerisk } from "@/lib/numerisk/session";
 import { matches, ticketKeys, withoutMentions } from "@/lib/numerisk/text";
-import { ConnectNotice, StateIcon, TicketKey, errorText } from "./bits";
+import { ConnectNotice, DoneNotice, StateIcon, TicketKey, errorText } from "./bits";
 import { LinkedTicket } from "./LinkedTicket";
 import { TicketForm } from "./TicketForm";
 import { useCitedTickets } from "./useCitedTickets";
@@ -52,15 +52,19 @@ function Body({ target, onClose }: { target: TicketPanelTarget; onClose: () => v
   const isMobile = useIsMobile();
   const { status } = useNumerisk();
   const thread = target.thread;
-  const linked = useLinksOf(thread?.accountId ?? "", thread?.threadId ?? "");
+  const threads = useMemo(() => (thread ? [thread, ...(target.others ?? [])] : []), [thread, target.others]);
+  const linksOf = useThreadLinks(thread?.accountId ?? "");
+  const linked = useMemo(() => {
+    const all = threads.flatMap((t) => linksOf.get(t.threadId) ?? []);
+    return all.filter((l, i) => all.findIndex((x) => x.key === l.key) === i);
+  }, [threads, linksOf]);
   const text = useThreadText(target);
   const selection = target.selection?.trim() ?? "";
-  const pendingDraft = useMemo(() => (thread ? loadDraft(thread.threadId) : null), [thread]);
   const [creating, setCreating] = useState(
-    !thread || target.mode === "create" || Boolean(pendingDraft?.sent || pendingDraft?.createdKey),
+    () => !thread || target.mode === "create" || pendingSend(`ticket.${thread.threadId}`) !== null,
   );
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState(0);
+  const [active, setActive] = useState(target.mode === "done" ? -1 : 0);
   const [error, setError] = useState<string | null>(null);
   const [linking, setLinking] = useState<string | null>(null);
   const settled = useDebounce(query.trim(), 180);
@@ -71,10 +75,16 @@ function Body({ target, onClose }: { target: TicketPanelTarget; onClose: () => v
   const search = useTicketSearch(typedKey ?? settled);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const focusDone = target.mode === "done" && linked.some((l) => l.category !== "TERMINE");
+  const toFinish = linked.find((l) => l.category !== "TERMINE");
+  const focusDone = target.mode === "done" && toFinish !== undefined;
 
-  const linkedKeys = useMemo(() => new Set(linked.map((l) => l.key)), [linked]);
+  const linkedKeys = useMemo(
+    () => new Set(linked.filter((l) => threads.every((t) => linksOf.get(t.threadId)?.some((x) => x.key === l.key))).map((l) => l.key)),
+    [linked, threads, linksOf],
+  );
   const q = query.trim();
+  // `y` vient terminer : rien n'est choisi d'avance, Entrée ne doit ni lier ni créer.
+  const start = target.mode === "done" && !q ? -1 : 0;
   const rows = useMemo<Row[]>(() => {
     const own = (mine.data ?? []).map((t) => ({ key: t.key, title: t.title, category: t.category, hint: t.epicTitle }));
     const known = new Map(own.map((t) => [t.key, t]));
@@ -96,7 +106,7 @@ function Body({ target, onClose }: { target: TicketPanelTarget; onClose: () => v
   const count = rows.length + 1;
   const searching = q.length >= 2 && (settled !== q || search.isFetching);
 
-  useEffect(() => setActive(0), [q]);
+  useEffect(() => setActive(start), [q, start]);
   useEffect(() => {
     listRef.current?.querySelector("[data-active]")?.scrollIntoView({ block: "nearest" });
   }, [active]);
@@ -115,7 +125,7 @@ function Body({ target, onClose }: { target: TicketPanelTarget; onClose: () => v
         )}
         <div className="px-4 pt-2 empty:hidden"><ConnectNotice compact /></div>
         <TicketForm
-          thread={thread}
+          threads={threads}
           title={q || (short ? selection : (thread?.subject ?? ""))}
           typed={Boolean(q || short)}
           epic={target.epic}
@@ -136,7 +146,7 @@ function Body({ target, onClose }: { target: TicketPanelTarget; onClose: () => v
     setLinking(row.key);
     setError(null);
     try {
-      await linkTicket(thread, { key: row.key, title: row.title, category: row.category });
+      for (const t of threads) await linkTicket(t, { key: row.key, title: row.title, category: row.category });
       if (!stay) return onClose();
       setQuery("");
       inputRef.current?.focus();
@@ -166,7 +176,7 @@ function Body({ target, onClose }: { target: TicketPanelTarget; onClose: () => v
     >
       <Plus size={14} aria-hidden style={{ width: 14, height: 14, flexShrink: 0, color: "var(--text-muted)" }} />
       <span className="min-w-0 flex-1 truncate" style={{ color: "var(--text-primary)" }}>
-        {q ? `Créer « ${q} »` : "Créer un ticket depuis ce mail"}
+        {q ? `Créer « ${q} »` : threads.length > 1 ? `Créer un ticket depuis ces ${threads.length} mails` : "Créer un ticket depuis ce mail"}
       </span>
     </Button>
   );
@@ -208,9 +218,10 @@ function Body({ target, onClose }: { target: TicketPanelTarget; onClose: () => v
           onKeyDown={(e) => {
             if (e.key === "ArrowDown" || e.key === "ArrowUp") {
               e.preventDefault();
-              setActive((a) => (a + (e.key === "ArrowDown" ? 1 : count - 1)) % count);
+              setActive((a) => (e.key === "ArrowDown" ? (a + 1) % count : a <= 0 ? count - 1 : a - 1));
             } else if (e.key === "Enter") {
               e.preventDefault();
+              if (e.repeat) return;
               // Tant que la recherche court, « Créer » est seul dans la liste : Entrée partirait sur un doublon.
               if (searching && active === createAt) return;
               run(active, e.ctrlKey || e.metaKey);
@@ -223,9 +234,15 @@ function Body({ target, onClose }: { target: TicketPanelTarget; onClose: () => v
         {linked.length > 0 && (
           <section aria-label="Tickets liés à ce mail" className="mb-2 border-b pb-2" style={{ borderColor: "var(--border-subtle)" }}>
             {linked.map((l) => (
-              <LinkedTicket key={l.key} link={l} onLeave={onClose} autoFocusDone={focusDone && l === linked.find((x) => x.category !== "TERMINE")} />
+              <LinkedTicket key={l.key} link={l} onLeave={onClose} autoFocusDone={focusDone && l === toFinish} />
             ))}
+            {toFinish && <DoneNotice />}
           </section>
+        )}
+        {target.mode === "done" && !toFinish && !q && (
+          <p role="status" className="px-2.5 pb-1.5 text-[13px]" style={{ color: "var(--text-muted)" }}>
+            {linked.length ? "Tout ce qui est lié ici est terminé." : "Aucun ticket lié à terminer."}
+          </p>
         )}
         {items.slice(0, createAt)}
         {createRow}
@@ -257,10 +274,11 @@ export function TicketPanel({ target, onClose }: { target: TicketPanelTarget; on
     return () => window.removeEventListener("keydown", onKey, true);
   }, [onClose]);
   const title = target.thread ? "Ticket Numérisk" : "Nouveau ticket Numérisk";
+  const others = target.others?.length ?? 0;
   if (isMobile) {
     return (
       <MobileSheet isOpen onClose={onClose} title={title} size="lg">
-        <div className="-m-4 flex h-[calc(100%+2rem)] flex-col">
+        <div data-ticket-panel className="-m-4 flex h-[calc(100%+2rem)] flex-col">
           <Body target={target} onClose={onClose} />
         </div>
       </MobileSheet>
@@ -268,11 +286,11 @@ export function TicketPanel({ target, onClose }: { target: TicketPanelTarget; on
   }
   return (
     <Modal isOpen onOpenChange={(open) => !open && onClose()} size="lg" className="max-w-xl overflow-hidden p-0">
-      <div className="-mx-6 -my-4 flex max-h-[min(80vh,680px)] flex-col">
+      <div data-ticket-panel className="-mx-6 -my-4 flex max-h-[min(80vh,680px)] flex-col">
         <div className="flex min-w-0 items-center gap-2 px-4 pt-3">
           <LinkSimple size={15} aria-hidden className="shrink-0" style={{ color: "var(--text-muted)" }} />
           <h2 className="shrink-0 text-sm font-semibold" style={{ color: "var(--text-primary)" }}>{title}</h2>
-          <span className="min-w-0 flex-1 truncate text-[12.5px]" style={{ color: "var(--text-muted)" }}>{target.thread?.subject}</span>
+          <span className="min-w-0 flex-1 truncate text-[12.5px]" style={{ color: "var(--text-muted)" }}>{others ? `${others + 1} mails · ` : ""}{target.thread?.subject}</span>
           <Button variant="ghost" size="icon" aria-label="Fermer" className="-mr-1.5 shrink-0" onPress={onClose}>
             <X size={14} aria-hidden />
           </Button>

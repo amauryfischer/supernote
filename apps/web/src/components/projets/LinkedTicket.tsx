@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useRef } from "react";
 import { ArrowCounterClockwise, Check, LinkBreak } from "@phosphor-icons/react";
 import { useNavigate } from "react-router-dom";
 import { Button, Tooltip } from "@supernote/ui";
@@ -11,7 +12,16 @@ import { NumeriskError, useNumerisk } from "@/lib/numerisk/session";
 import { StateIcon, TicketKey } from "./bits";
 
 /** Ticket lié à un mail : son état, le terminer (ou annuler), l'ouvrir, le délier. */
-export function LinkedTicket({ link, onLeave, autoFocusDone = false }: { link: TicketLink; onLeave?: () => void; autoFocusDone?: boolean }) {
+export function LinkedTicket({
+  link,
+  onLeave,
+  autoFocusDone = false,
+}: {
+  link: TicketLink;
+  /** Dans le panneau : ferme avant d'ouvrir le ticket. */
+  onLeave?: () => void;
+  autoFocusDone?: boolean;
+}) {
   const navigate = useNavigate();
   const { status } = useNumerisk();
   const query = useTicket(link.key);
@@ -21,21 +31,27 @@ export function LinkedTicket({ link, onLeave, autoFocusDone = false }: { link: T
   const lost = query.error instanceof NumeriskError && query.error.kind === "missing";
   const done = ticket.category === "TERMINE";
   const failure = move.error ?? unlink.error;
+  const sentRef = useRef<HTMLParagraphElement>(null);
+  // Le bouton terminé s'en va : le focus passe sur la phrase, pas sur « Annuler » qu'un second Entrée déclencherait.
+  useEffect(() => {
+    if (move.finished && onLeave) sentRef.current?.focus();
+  }, [move.finished, onLeave]);
   return (
     <div className="flex min-w-0 flex-col">
       <div className="flex min-w-0 items-center gap-1">
         <Button
           variant="ghost"
           aria-label={`Ouvrir le ticket ${link.key} : ${ticket.title}`}
-          className="h-9 min-h-9 min-w-0 flex-1 justify-start gap-2 rounded-md px-2 text-left text-[13px] font-normal md:h-8 md:min-h-8"
+          className="h-auto min-h-9 min-w-0 flex-1 justify-start gap-2 whitespace-normal rounded-md px-2 py-1 text-left text-[13px] font-normal md:min-h-8"
           onPress={() => {
             onLeave?.();
             navigate(`/projets?ticket=${link.key}`, { state: { from: `/mail?thread=${link.threadId}` } });
           }}
         >
           <StateIcon category={ticket.category} />
-          <TicketKey>{link.key}</TicketKey>
-          <span className="min-w-0 truncate" style={{ color: done ? "var(--text-muted)" : "var(--text-primary)" }}>
+          <span className="max-md:hidden"><TicketKey>{link.key}</TicketKey></span>
+          <span className="min-w-0 leading-snug md:truncate" style={{ color: done ? "var(--text-muted)" : "var(--text-primary)" }}>
+            <span className="md:hidden"><TicketKey>{link.key}</TicketKey> </span>
             {ticket.title}
           </span>
           <span className="hidden shrink-0 text-[11.5px] md:inline" style={{ color: "var(--text-muted)" }}>
@@ -43,12 +59,11 @@ export function LinkedTicket({ link, onLeave, autoFocusDone = false }: { link: T
           </span>
         </Button>
         {/* Jamais désactivé pendant l'envoi (`act` l'ignore) : un bouton désactivé perd le focus, et Échap avec. */}
-        {move.undoTo ? (
-          <Tooltip content={`Remettre dans « ${move.undoTo} »`}>
+        {move.finished ? (
+          <Tooltip key="undo" content={`Remettre dans « ${move.undoTo} »`}>
             <Button
               size="sm"
               variant="secondary"
-              autoFocus={autoFocusDone}
               onPress={move.undo}
               className="shrink-0 px-2.5"
             >
@@ -60,7 +75,7 @@ export function LinkedTicket({ link, onLeave, autoFocusDone = false }: { link: T
           (!done || move.state !== "idle") &&
           !lost &&
           status === "connected" && (
-            <Tooltip content="Passer en terminé dans Numérisk (les porteurs du projet sont prévenus)">
+            <Tooltip key="finish" content="Passer en terminé dans Numérisk">
               <Button
                 size="sm"
                 variant="secondary"
@@ -86,6 +101,11 @@ export function LinkedTicket({ link, onLeave, autoFocusDone = false }: { link: T
           </Button>
         </Tooltip>
       </div>
+      {move.finished && (
+        <p ref={sentRef} role="status" tabIndex={-1} className="px-2 pb-1 text-xs outline-none" style={{ color: "var(--text-muted)" }}>
+          Terminé, le mail est parti : Annuler ne le rattrape pas.
+        </p>
+      )}
       {(failure || lost) && (
         <p role="alert" className="px-2 pb-1 text-xs" style={{ color: "var(--color-danger)" }}>
           {failure ?? "Introuvable dans Numérisk : supprimé, déplacé vers un autre projet, ou masqué pour toi."}

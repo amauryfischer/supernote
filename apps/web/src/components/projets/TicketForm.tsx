@@ -6,29 +6,34 @@ import { BookmarkSimple, CheckCircle, PaperPlaneTilt, WarningCircle } from "@pho
 import { Button, Checkbox, Input, Kbd, Textarea } from "@supernote/ui";
 import { MOD_KEY } from "@/components/shell";
 import { FeedbackIcon } from "@/lib/action-feedback";
-import { findCreated, sendDescription } from "@/lib/numerisk/actions";
+import { sendDescription, ticketsTitled } from "@/lib/numerisk/actions";
 import { PRIORITIES, createTicket, fetchTicket } from "@/lib/numerisk/api";
 import { blankDraft, loadDraft, rememberChoices, saveDraft, type TicketDraft } from "@/lib/numerisk/draft";
 import { linkTicket, refreshLinks } from "@/lib/numerisk/links";
+import { TwinError, finishSend, pendingSend, sendLock, sendOnce } from "@/lib/numerisk/once";
+import type { PanelThread } from "@/lib/numerisk/panel";
 import { refreshAfterWrite, useEpic, useEpics, usePeople } from "@/lib/numerisk/queries";
-import { NumeriskError, useNumerisk } from "@/lib/numerisk/session";
+import { useNumerisk } from "@/lib/numerisk/session";
 import { readTitle } from "@/lib/numerisk/text";
 import { dayIn, errorText, nextFriday } from "./bits";
 import { PickField } from "./PickField";
 
 const FREE = "libre";
 const CLOSED = new Set(["TERMINE", "ABANDONNE"]);
+/** Un Ctrl+Entrée frappé deux fois dans la liste ne doit pas envoyer un formulaire que personne n'a relu. */
+const READ_MS = 500;
 
 /** Nouveau ticket : tout ce qui part chez Numérisk est à l'écran, rien d'autre. */
 export function TicketForm({
-  thread,
+  threads,
   title,
   typed,
   text,
   epic: startEpic,
   onDone,
 }: {
-  thread?: { accountId: string; threadId: string; subject: string } | undefined;
+  /** Mails à lier au ticket ; vide = ticket sans mail. */
+  threads: readonly PanelThread[];
   /** Titre proposé (objet, sélection ou mots tapés). */
   title: string;
   /** Titre tapé ou sélectionné à l'instant : il passe devant celui d'un brouillon. */
@@ -40,7 +45,20 @@ export function TicketForm({
 }) {
   const client = useQueryClient();
   const { status } = useNumerisk();
+  const thread = threads[0];
   const draftId = thread?.threadId ?? FREE;
+  const slot = `ticket.${draftId}`;
+  const openedAt = useRef(Date.now());
+  /** Envoi sans réponse, ou ticket créé dont il reste une étape : le formulaire se fige sur ce qui est parti. */
+  const [pending, setPending] = useState(() => {
+    const send = pendingSend(slot);
+    const saved = send && loadDraft(draftId);
+    return saved && saved.title.trim() === send.text && saved.epicKey === send.scope ? send : null;
+  });
+  /** Ticket du même titre déjà dans l'epic. */
+  const [twin, setTwin] = useState<string | null>(null);
+  const [done, setDone] = useState("");
+  const formRef = useRef<HTMLFormElement>(null);
   const epics = useEpics();
   const people = usePeople();
   const titleRef = useRef<HTMLTextAreaElement>(null);
@@ -48,7 +66,7 @@ export function TicketForm({
   const [draft, setDraft] = useState<TicketDraft>(() => {
     const saved = loadDraft(draftId);
     restored.current = saved !== null;
-    if (saved?.sent || saved?.createdKey) return saved;
+    if (saved && pending) return saved;
     const chosen = startEpic ? { epicId: startEpic.id, epicKey: startEpic.key, parentId: "" } : {};
     return { ...(saved ?? blankDraft()), ...(!saved || typed ? { title } : {}), ...chosen };
   });
@@ -62,6 +80,7 @@ export function TicketForm({
     setDraft(latest.current);
     saveDraft(draftId, latest.current);
     setError(null);
+    setTwin(null);
   };
 
   // « Léa > script… » : la personne ne se lit qu'une fois la liste arrivée, et jamais par-dessus une saisie.
@@ -77,8 +96,9 @@ export function TicketForm({
 
   // Aussi après un refus : le champ désactivé pendant l'envoi a perdu le focus, et Ctrl+Entrée avec.
   useEffect(() => {
-    if (phase === "idle") titleRef.current?.focus();
-  }, [phase]);
+    if (phase !== "idle") return;
+    (pending || twin ? formRef.current?.querySelector<HTMLElement>("[data-send]") : titleRef.current)?.focus();
+  }, [phase, pending, twin]);
 
   const epic = useEpic(draft.epicKey || null);
   const stories = useMemo(() => (epic.data?.tickets ?? []).filter((t) => t.story), [epic.data]);
@@ -94,86 +114,90 @@ export function TicketForm({
 
   const missing = !draft.title.trim() ? "Il manque un titre." : !epicOptions.some((e) => e.id === draft.epicId) ? "Choisis un epic." : draft.parentId && !epic.data && epic.isFetching ? "Les user stories se chargent encore." : "";
 
-  const create = async (): Promise<string> => {
-    const d = latest.current;
-    if (d.sent) {
-      // Un envoi précédent est resté sans réponse : on regarde avant de renvoyer.
-      const found = await findCreated(d.sent.epicKey, d.sent.title, d.sent.at);
-      if (found) return found;
-    }
-    const sent = { at: Date.now(), title: d.title.trim(), epicKey: d.epicKey };
-    change({ sent });
-    try {
-      return await createTicket({
-        title: sent.title,
-        priority: d.priority,
-        epicId: d.epicId,
-        parentId: story,
-        assigneeId: d.assigneeId,
-        dueDate: d.dueDate,
-      });
-    } catch (err) {
-      if (!(err instanceof NumeriskError) || !err.uncertain) {
-        change({ sent: undefined });
-        throw err;
-      }
-      const found = await findCreated(sent.epicKey, sent.title, sent.at).catch(() => null);
-      if (found) return found;
-      throw new Error(`${err.message} Le ticket est peut-être créé : « Vérifier » regarde d'abord, et ne le renvoie que s'il n'y est pas.`);
-    }
+  /** Le ticket existe : le lier aux mails, puis fermer. */
+  const conclude = async (key: string) => {
+    for (const t of threads) await linkTicket(t, { key, title: latest.current.title.trim() });
+  };
+  const succeed = (key: string, made: boolean) => {
+    saveDraft(draftId, null);
+    setDone(`${key} ${made ? "créé" : "lié"}`);
+    setPhase("success");
+    refreshAfterWrite(client, key);
+    // Colonne et responsable arrivent sur le lien par une relecture ; son échec ne change rien au ticket créé.
+    void fetchTicket(key).then((t) => refreshLinks([t])).catch(() => undefined);
+    onDone(key);
   };
 
-  const submit = async () => {
+  const submit = async (choice?: "twin" | "new") => {
     if (busy.current) return;
-    if (!draft.createdKey && missing) {
+    if (!pending && choice !== "twin" && missing) {
       setError(missing);
       return;
     }
     busy.current = true;
     setPhase("pending");
     setError(null);
+    const d = latest.current;
+    const title = d.title.trim();
+    // Gardé avant l'envoi : c'est lui que « Vérifier » reprendra après un rechargement.
+    saveDraft(draftId, d);
     try {
-      let key = latest.current.createdKey;
-      if (!key) {
-        key = await create();
-        change({ createdKey: key, sent: undefined });
-        rememberChoices(latest.current);
+      if (choice === "twin" && twin) {
+        await conclude(twin);
+        succeed(twin, false);
+        return;
       }
-      const d = latest.current;
-      if (thread) await linkTicket(thread, { key, title: d.title.trim() });
-      if (d.withDescription && d.description.trim()) await sendDescription(key, d.description.trim());
-      saveDraft(draftId, null);
-      setPhase("success");
-      refreshAfterWrite(client, key);
-      // Colonne et responsable arrivent sur le lien par une relecture ; son échec ne change rien au ticket créé.
-      void fetchTicket(key).then((t) => refreshLinks([t])).catch(() => undefined);
-      onDone(key);
+      const key = await sendLock(slot, async () => {
+        const made = await sendOnce({
+          slot,
+          text: title,
+          scope: d.epicKey,
+          since: openedAt.current,
+          refuseTwin: choice !== "new",
+          list: () => ticketsTitled(d.epicKey, title),
+          send: () => createTicket({ title, priority: d.priority, epicId: d.epicId, parentId: story, assigneeId: d.assigneeId, dueDate: d.dueDate }),
+        });
+        await conclude(made);
+        if (d.withDescription && d.description.trim()) await sendDescription(made, d.description.trim());
+        finishSend(slot);
+        return made;
+      });
+      rememberChoices(d);
+      succeed(key, true);
     } catch (err) {
-      setPhase("idle");
-      const { createdKey } = latest.current;
-      setError(createdKey ? `${createdKey} est créé, mais il reste une étape : ${errorText(err)}` : errorText(err));
-    } finally {
       busy.current = false;
+      const left = pendingSend(slot);
+      setPending(left);
+      setTwin(err instanceof TwinError ? err.key : null);
+      setPhase("idle");
+      setError(
+        left?.key
+          ? `${left.key} est créé, mais il reste une étape : ${errorText(err)}`
+          : left
+            ? `${errorText(err)} Le ticket est peut-être créé : « Vérifier » regarde d'abord, et ne le renvoie que s'il n'y est pas.`
+            : errorText(err),
+      );
     }
   };
 
-  const doubt = Boolean(draft.sent) && !draft.createdKey && phase === "idle";
-  const locked = phase !== "idle" || Boolean(draft.createdKey);
-  const action = draft.createdKey ? "Terminer l'envoi" : doubt ? "Vérifier" : thread ? "Créer et lier" : "Créer";
+  const locked = phase !== "idle" || pending !== null;
+  const main = twin ? "twin" : undefined;
+  const action = twin
+    ? thread ? `Lier ${twin}` : `Ouvrir ${twin}`
+    : pending?.key ? "Terminer l'envoi" : pending ? "Vérifier" : thread ? "Créer et lier" : "Créer";
 
   return (
     <form
+      ref={formRef}
       className="flex min-h-0 flex-1 flex-col"
-      onSubmit={(e) => {
-        e.preventDefault();
-        void submit();
-      }}
+      // Entrée dans un champ (la date) ne vaut pas envoi.
+      onSubmit={(e) => e.preventDefault()}
       // En capture : la case à cocher garde ses touches pour elle.
       onKeyDownCapture={(e) => {
         if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
           e.preventDefault();
           e.stopPropagation();
-          void submit();
+          if (!e.repeat && Date.now() - openedAt.current > READ_MS) void submit(main);
         }
       }}
     >
@@ -223,7 +247,7 @@ export function TicketForm({
           />
         )}
 
-        <div className="grid gap-3 md:grid-cols-2">
+        <div className="grid gap-3 md:grid-cols-[minmax(0,0.86fr)_minmax(0,1.14fr)]">
           <div className="flex flex-col gap-1" role="group" aria-label="Priorité">
             <span className="text-xs font-medium" style={{ color: "var(--text-muted)" }}>Priorité</span>
             <div className="flex gap-0.5 rounded-[var(--radius-md)] p-0.5" style={{ background: "var(--surface-2)" }}>
@@ -247,13 +271,13 @@ export function TicketForm({
           </div>
           <div className="flex min-w-0 flex-col gap-1" role="group" aria-label="Échéance">
             <span className="text-xs font-medium" style={{ color: "var(--text-muted)" }}>Échéance</span>
-            <div className="flex min-w-0 items-center gap-1">
+            <div className="flex min-w-0 flex-wrap items-center gap-1">
               <Input
                 type="date"
                 aria-label="Échéance"
                 value={draft.dueDate}
-                wrapperClassName="min-w-0 flex-1"
-                className="max-md:min-h-11"
+                wrapperClassName="min-w-[9.75rem] flex-1"
+                className="px-2.5 max-md:min-h-11 [[data-theme=dark]_&]:[color-scheme:dark]"
                 onChange={(e) => change({ dueDate: e.target.value })}
               />
               {([["Demain", dayIn(1)], ["Vendredi", nextFriday()]] as const).map(([label, date]) => (
@@ -298,29 +322,50 @@ export function TicketForm({
       </fieldset>
 
       <div className="flex shrink-0 flex-col gap-2 border-t px-4 py-3" style={{ borderColor: "var(--border-subtle)" }}>
-        {(error || doubt) && phase === "idle" && (
-          <p role="alert" className="flex items-start gap-1.5 text-[13px]" style={{ color: "var(--color-danger)" }}>
-            <WarningCircle size={15} aria-hidden className="mt-0.5 shrink-0" />
-            <span>{error ?? "Un envoi est resté sans réponse. « Vérifier » regarde chez Numérisk, et ne renvoie que si le ticket n'y est pas."}</span>
+        {phase === "pending" && pending && !pending.key && (
+          <p role="status" className="text-[13px]" style={{ color: "var(--text-muted)" }}>
+            Recherche du ticket chez Numérisk, 30 s au plus…
           </p>
         )}
-        <div className="flex items-center justify-between gap-3">
-          <span className="flex min-w-0 items-center gap-1 text-xs max-md:hidden" style={{ color: "var(--text-muted)" }}>
+        {(error || pending) && phase === "idle" && (
+          <p role="alert" className="flex items-start gap-1.5 text-[13px]" style={{ color: "var(--color-danger)" }}>
+            <WarningCircle size={15} aria-hidden className="mt-0.5 shrink-0" />
+            <span>
+              {error ??
+                (pending?.key
+                  ? `${pending.key} est créé, mais il reste une étape.`
+                  : "Un envoi est resté sans réponse. « Vérifier » regarde chez Numérisk, et ne renvoie que si le ticket n'y est pas.")}
+            </span>
+          </p>
+        )}
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <span className="mr-auto flex min-w-0 items-center gap-1 text-xs max-md:hidden" style={{ color: "var(--text-muted)" }}>
             <Kbd>{MOD_KEY}</Kbd>
-            <Kbd>↵</Kbd> pour envoyer
+            <Kbd>↵</Kbd> {!twin ? "pour envoyer" : thread ? "pour lier" : "pour ouvrir"}
           </span>
+          {twin && (
+            <Button
+              variant="secondary"
+              isDisabled={status !== "connected" || phase !== "idle"}
+              className="max-md:h-11 max-md:w-full"
+              onPress={() => void submit("new")}
+            >
+              Créer quand même
+            </Button>
+          )}
           <Button
-            type="submit"
+            data-send
             variant="primary"
             isDisabled={status !== "connected" || phase !== "idle"}
             className="max-md:h-11 max-md:w-full"
+            onPress={() => void submit(main)}
           >
             {phase === "success" ? (
               <CheckCircle size={15} weight="fill" aria-hidden className="sn-pop-in" />
             ) : (
               <FeedbackIcon state={phase === "pending" ? "pending" : "idle"} size={15} idle={<PaperPlaneTilt size={15} aria-hidden />} />
             )}
-            {phase === "success" ? `${draft.createdKey} créé` : action}
+            {phase === "success" ? done : action}
           </Button>
         </div>
       </div>

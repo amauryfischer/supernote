@@ -49,6 +49,9 @@ export function ownsKeyboard(target: EventTarget | null): boolean {
   return typing || !!el.closest?.('[role="dialog"], [role="alertdialog"], [role="menu"]');
 }
 
+/** Fenêtre ouverte dont le focus est retombé sur la page (champ désactivé pendant un envoi…). */
+const dialogOpen = () => document.querySelector('[role="dialog"], [role="alertdialog"]') !== null;
+
 /**
  * Renvoie le préfixe d'accord en attente (`"g"` ou null) — utile pour afficher
  * un indicateur discret « g… » dans l'UI.
@@ -85,7 +88,7 @@ export function useMailKeyboard({
     const onKey = (e: KeyboardEvent) => {
       // AltGr (AZERTY : `#` = AltGr+3) remonte ctrl+alt sous Windows : ce n'est pas un modificateur.
       if (e.metaKey || ((e.ctrlKey || e.altKey) && !e.getModifierState("AltGraph"))) return;
-      if (ownsKeyboard(e.target)) return;
+      if (ownsKeyboard(e.target) || dialogOpen()) return;
       // Fil ouvert : Entrée sur un bouton du fil (Répondre…) reste au bouton.
       if (
         e.key === "Enter" &&

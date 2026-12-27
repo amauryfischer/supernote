@@ -1,4 +1,5 @@
 import type { Priority } from "./api";
+import { sessionStatus } from "./session";
 
 /** Saisie d'un nouveau ticket, gardée sur l'appareil jusqu'à ce que Numérisk confirme. */
 export interface TicketDraft {
@@ -11,10 +12,6 @@ export interface TicketDraft {
   dueDate: string;
   withDescription: boolean;
   description: string;
-  /** Envoi parti sans réponse : à vérifier chez Numérisk avant tout nouvel envoi. */
-  sent?: { at: number; title: string; epicKey: string };
-  /** Ticket créé ; il reste à le lier ou à envoyer sa description. */
-  createdKey?: string;
 }
 
 const PREFIX = "supernote.numerisk.draft.";
@@ -29,7 +26,8 @@ function read<T>(key: string): Partial<T> | null {
   }
 }
 
-type Last = Pick<TicketDraft, "epicId" | "epicKey" | "parentId" | "assigneeId" | "priority">;
+/** Jamais le responsable : repris sur un mail sans rapport, il donnerait le ticket à la mauvaise personne. */
+type Last = Pick<TicketDraft, "epicId" | "epicKey" | "parentId" | "priority">;
 
 export function blankDraft(): TicketDraft {
   const last = read<Last>(LAST_KEY);
@@ -38,7 +36,7 @@ export function blankDraft(): TicketDraft {
     epicId: last?.epicId ?? "",
     epicKey: last?.epicKey ?? "",
     parentId: last?.parentId ?? "",
-    assigneeId: last?.assigneeId ?? "",
+    assigneeId: "",
     priority: last?.priority ?? "NORMALE",
     dueDate: "",
     withDescription: false,
@@ -47,7 +45,8 @@ export function blankDraft(): TicketDraft {
 }
 
 export function rememberChoices(d: TicketDraft) {
-  const last: Last = { epicId: d.epicId, epicKey: d.epicKey, parentId: d.parentId, assigneeId: d.assigneeId, priority: d.priority };
+  if (sessionStatus() !== "connected") return;
+  const last: Last = { epicId: d.epicId, epicKey: d.epicKey, parentId: d.parentId, priority: d.priority };
   localStorage.setItem(LAST_KEY, JSON.stringify(last));
 }
 

@@ -2378,8 +2378,14 @@ export default function MailPage() {
       if (id) triageThread(id, action);
     };
     const openTicket = (mode: "link" | "done") => {
-      const threadId = targetThreadId();
-      if (threadId && accountId) openTicketPanel({ thread: { accountId, threadId, subject: targetSubject() }, mode });
+      if (!accountId) return;
+      const row = selectedThreadId || activeGroup ? undefined : shownRows[selectedRowIndex];
+      const many = selectedThreadIds.size > 0 && !selectedThreadId ? itemsOf([...selectedThreadIds]) : row?.kind === "group" ? row.items : [];
+      const id = targetThreadId();
+      const [thread, ...others] = many.length
+        ? many.map((it) => ({ accountId, threadId: it.id, subject: it.subject }))
+        : id ? [{ accountId, threadId: id, subject: targetSubject() }] : [];
+      if (thread) openTicketPanel({ thread, others, mode });
     };
     return {
       next: () => moveCursor(1),
@@ -2519,6 +2525,7 @@ export default function MailPage() {
     submitSearch,
     targetThreadId,
     selectedThreadIds,
+    itemsOf,
     runBulkAction,
     triageGroup,
     targetSubject,

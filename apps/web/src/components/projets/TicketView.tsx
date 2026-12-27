@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { ArrowCounterClockwise, ArrowSquareOut, EnvelopeSimple, PaperPlaneTilt } from "@phosphor-icons/react";
@@ -80,8 +80,10 @@ function Columns({ ticket }: { ticket: TicketDetail }) {
         )}
       </div>
       {move.error && <p role="alert" className="text-xs" style={{ color: "var(--color-danger)" }}>{move.error}</p>}
-      {move.undoTo && ticket.category === "TERMINE" && !move.isPending && (
-        <p className="text-xs" style={{ color: "var(--text-muted)" }}>Numérisk prévient par mail les porteurs et abonnés ; Annuler ne rattrape pas ce mail.</p>
+      {ticket.category !== "TERMINE" ? (
+        <p className="text-xs" style={{ color: "var(--text-muted)" }}>« Terminé » envoie un mail aux porteurs du projet et aux abonnés du ticket.</p>
+      ) : (
+        move.finished && <p role="status" className="text-xs" style={{ color: "var(--text-muted)" }}>Le mail est parti : Annuler ne le rattrape pas.</p>
       )}
     </div>
   );
@@ -92,6 +94,7 @@ function Comments({ ticket }: { ticket: TicketDetail }) {
   const { status } = useNumerisk();
   const [text, setText] = useState(() => loadText(ticket.key));
   const send = useActionFeedback();
+  const since = useRef(Date.now());
   const [error, setError] = useState<string | null>(null);
   const change = (value: string) => {
     setText(value);
@@ -102,7 +105,8 @@ function Comments({ ticket }: { ticket: TicketDetail }) {
     if (!text.trim() || send.isPending) return;
     void send.run(async () => {
       setError(null);
-      await sendComment(ticket, text.trim());
+      await sendComment(ticket, text.trim(), since.current);
+      since.current = Date.now();
       change("");
       refreshAfterWrite(client, ticket.key);
     }, setError);
@@ -183,15 +187,15 @@ export function TicketView({ ticketKey, onOpenTicket, onOpenEpic }: { ticketKey:
   return (
     <article className="flex flex-col gap-5">
       <header className="flex flex-col gap-2">
-        <div className="flex min-w-0 items-center gap-x-1 text-[12.5px]" style={{ color: "var(--text-muted)" }}>
-          <Button variant="ghost" className="-ml-2 h-8 min-h-8 min-w-0 max-w-full px-2 text-[12.5px] font-normal" onPress={() => onOpenEpic(ticket.epicKey)}>
-            <span className="truncate">{ticket.epicTitle}</span>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-1 text-[12.5px]" style={{ color: "var(--text-muted)" }}>
+          <Button variant="ghost" className="-ml-2 h-auto min-h-8 min-w-0 max-w-full whitespace-normal px-2 py-1 text-left text-[12.5px] font-normal" onPress={() => onOpenEpic(ticket.epicKey)}>
+            <span className="min-w-0">{ticket.epicTitle}</span>
           </Button>
           {parent && (
             <>
               <span aria-hidden>/</span>
-              <Button variant="ghost" className="h-8 min-h-8 min-w-0 max-w-full px-2 text-[12.5px] font-normal" onPress={() => onOpenTicket(parent.key)}>
-                <span className="truncate">{parent.title}</span>
+              <Button variant="ghost" className="h-auto min-h-8 min-w-0 max-w-full whitespace-normal px-2 py-1 text-left text-[12.5px] font-normal" onPress={() => onOpenTicket(parent.key)}>
+                <span className="min-w-0">{parent.title}</span>
               </Button>
             </>
           )}

@@ -1,6 +1,14 @@
+export interface PanelThread {
+  accountId: string;
+  threadId: string;
+  subject: string;
+}
+
 export interface TicketPanelTarget {
   /** Mail à lier ; absent = nouveau ticket sans mail. */
-  thread?: { accountId: string; threadId: string; subject: string };
+  thread?: PanelThread;
+  /** Autres mails du même geste (sélection, ligne de groupe) : liés au même ticket. */
+  others?: readonly PanelThread[];
   /** Passage sélectionné : devient le titre (s'il est court) ou la description proposée. */
   selection?: string;
   /** Epic choisi d'avance (page Projets). */

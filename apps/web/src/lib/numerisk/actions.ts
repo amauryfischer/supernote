@@ -10,39 +10,17 @@ import {
   type Column,
   type TicketDetail,
 } from "./api";
+import { finishSend, sendLock, sendOnce } from "./once";
 import { refreshAfterWrite } from "./queries";
 import { NumeriskError } from "./session";
 
-/** L'horloge de l'appareil peut avancer sur celle de Numérisk. */
-const CLOCK_SKEW_MS = 2 * 60_000;
-
-/**
- * Écriture dont la réponse peut se perdre : en cas de doute on relit au lieu de renvoyer.
- * `check` rend le résultat si l'écriture a bien eu lieu, `null` sinon.
- */
-async function writeOnce<T>(write: () => Promise<T>, check: () => Promise<T | null>): Promise<T> {
-  try {
-    return await write();
-  } catch (err) {
-    if (!(err instanceof NumeriskError) || !err.uncertain) throw err;
-    const done = await check().catch(() => null);
-    if (done === null) throw err;
-    return done;
-  }
-}
-
 // ── Création ───────────────────────────────────────────────────────────────
 
-/** Le ticket parti à `sentAt` s'il existe chez Numérisk ; lève si on ne peut pas le savoir. */
-export async function findCreated(epicKey: string, title: string, sentAt: number): Promise<string | null> {
-  const epic = await fetchEpic(epicKey);
-  const same = epic.tickets.filter((t) => t.title.trim() === title.trim()).slice(-5);
-  for (const t of same.reverse()) {
-    const ticket = await fetchTicket(t.key);
-    if (Date.parse(ticket.createdAt) >= sentAt - CLOCK_SKEW_MS) return ticket.key;
-  }
-  return null;
-}
+const squash = (s: string) => s.replace(/\s+/g, " ").trim();
+
+/** Clés des tickets d'un epic qui portent ce titre. */
+export const ticketsTitled = async (epicKey: string, title: string): Promise<string[]> =>
+  (await fetchEpic(epicKey)).tickets.filter((t) => squash(t.title) === squash(title)).map((t) => t.key);
 
 export async function sendDescription(key: string, description: string): Promise<void> {
   const ticket = await fetchTicket(key);
@@ -57,6 +35,8 @@ interface Undo {
   column: string;
   rank: number;
   from: string;
+  /** Le déplacement a terminé le ticket. */
+  finished: boolean;
 }
 
 let undos: ReadonlyMap<string, Undo> = new Map();
@@ -89,10 +69,13 @@ const bottomOf = (ticket: TicketDetail, columnId: string) =>
   Math.ceil(Math.max(0, ...ticket.siblings.filter((s) => s.columnId === columnId && s.id !== ticket.id).map((s) => s.rank))) + 1000;
 
 async function moveChecked(ticket: TicketDetail, columnId: string, rank: number): Promise<void> {
-  await writeOnce<unknown>(
-    () => moveTicket(ticket.id, columnId, rank),
-    async () => ((await fetchTicket(ticket.key)).columnId === columnId ? true : null),
-  );
+  try {
+    await moveTicket(ticket.id, columnId, rank);
+  } catch (err) {
+    // Réponse perdue : on relit au lieu de renvoyer.
+    if (!(err instanceof NumeriskError) || !err.uncertain) throw err;
+    if ((await fetchTicket(ticket.key).catch(() => null))?.columnId !== columnId) throw err;
+  }
 }
 
 async function moveTo(key: string, pick: (t: TicketDetail) => Column | undefined): Promise<void> {
@@ -101,7 +84,7 @@ async function moveTo(key: string, pick: (t: TicketDetail) => Column | undefined
   if (!target) throw new NumeriskError("refused", "Ce projet n'a pas de colonne pour les tickets terminés.");
   if (target.id === ticket.columnId) return;
   await moveChecked(ticket, target.id, bottomOf(ticket, target.id));
-  setUndo(key, { columnId: ticket.columnId, column: ticket.column, rank: ticket.rank, from: target.id });
+  setUndo(key, { columnId: ticket.columnId, column: ticket.column, rank: ticket.rank, from: target.id, finished: target.category === "TERMINE" });
 }
 
 async function undoMove(key: string): Promise<void> {
@@ -143,6 +126,8 @@ export function useTicketMove(key: string) {
     isPending: feedback.isPending,
     /** Colonne d'origine tant qu'on peut encore annuler. */
     undoTo: undo?.column ?? null,
+    /** Ce qui s'annule est un « Terminer ». */
+    finished: undo?.finished ?? false,
     finish: () => act(() => moveTo(key, (t) => t.columns.find((c) => (t.category === "TERMINE" ? c.id === t.columnId : c.category === "TERMINE")))),
     move: (columnId: string) => act(() => moveTo(key, (t) => t.columns.find((c) => c.id === columnId))),
     undo: () => act(() => undoMove(key)),
@@ -151,10 +136,20 @@ export function useTicketMove(key: string) {
 
 // ── Commentaire ────────────────────────────────────────────────────────────
 
-export async function sendComment(ticket: TicketDetail, text: string): Promise<void> {
-  const known = new Set(ticket.comments.map((c) => c.id));
-  await writeOnce<unknown>(
-    () => commentTicket(ticket.id, text),
-    async () => ((await fetchTicket(ticket.key)).comments.some((c) => !known.has(c.id) && c.text.trim() === text.trim()) ? true : null),
-  );
+/** Un commentaire, une seule fois ; `since` = dernier envoi réussi, ou ouverture de la fiche. */
+export function sendComment(ticket: TicketDetail, text: string, since: number): Promise<void> {
+  const slot = `comment.${ticket.key}`;
+  return sendLock(slot, async () => {
+    await sendOnce({
+      slot,
+      text,
+      since,
+      list: async () => (await fetchTicket(ticket.key)).comments.filter((c) => squash(c.text) === squash(text)).map((c) => c.id),
+      send: async () => {
+        await commentTicket(ticket.id, text);
+        return "envoyé";
+      },
+    });
+    finishSend(slot);
+  });
 }
