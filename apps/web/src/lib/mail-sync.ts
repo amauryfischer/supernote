@@ -24,6 +24,7 @@ import {
   getThreadSummaries,
   searchThreadsPage,
   listLabels,
+  ccKnown,
   getThread,
   getThreadsFull,
   modifyThreadLabels,
@@ -45,7 +46,6 @@ import {
   MAIL_SYNC_STATE_EVENT,
 } from "@/lib/mail-mirror";
 import { onlineSyncCaughtUp } from "@/lib/online-sync/OnlineSyncProvider";
-import { ccKnown } from "@/lib/mail-reply";
 import { swKvSet } from "@/lib/sw-kv";
 import { GoogleApiError, GoogleAuthError, googleQuotaBlockedUntil } from "@/lib/google-api";
 

@@ -25,6 +25,7 @@ export const EmailAttachmentSchema = z.object({
   attachmentId: z.string(),
   messageId: z.string(),
   inline: z.boolean().optional(),
+  contentId: z.string().optional(),
 });
 
 // ── Row shapes (mirror → client) ────────────────────────────────────────────

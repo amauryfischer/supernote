@@ -22,6 +22,7 @@ import {
   createDraft,
   buildGmailDraftUrl,
   buildGmailThreadUrl,
+  ccKnown,
   classifyBubble,
   formatBytes,
   type EmailThread,
@@ -56,16 +57,16 @@ import {
   MAX_ATTACHMENTS_BYTES,
   type PendingAttachment,
 } from "@/lib/mail-attachments";
-import { buildReplyParams, ccKnown, pickReplyAll, buildQuotedBody, replyHeaders } from "@/lib/mail-reply";
+import { buildReplyParams, pickReplyAll, buildQuotedBody, replyHeaders } from "@/lib/mail-reply";
 import { ensureThread } from "@/lib/mail-sync";
 import { rememberSubjectTally, tourDeTable, type TourDeTable as TourDeTableData } from "@/lib/mail-tour";
 import { TourDeTable } from "./TourDeTable";
 import {
   buildForwardSubject,
-  buildForwardedBody,
+  forwardContent,
   forwardLabel,
   forwardMarks,
-  type ForwardThread,
+  type ForwardPrefill,
 } from "@/lib/mail-forward";
 import { ComposerToolbar } from "./ComposerToolbar";
 import { useDeferredSend } from "./useDeferredSend";
@@ -83,6 +84,7 @@ import { withSignature } from "@/lib/mail-signature";
 import { loadAutoDraft, saveAutoDraft, clearAutoDraft, threadDraftKey } from "@/lib/mail-draft-store";
 import { dedupeEmails, parseRecipientInput } from "@/lib/mail-recipients";
 import { FromSelect } from "./FromSelect";
+import { MailHtmlFrame } from "./MailHtmlFrame";
 import { RecipientField, useRecipientSuggestions } from "./ComposeModal";
 import { TriageBar } from "./TriageBar";
 import { EnrichContactFromEmail } from "./EnrichContactFromEmail";
@@ -267,16 +269,8 @@ interface EmailThreadViewProps {
   /**
    * Appelé quand l'utilisateur clique « Transférer » — l'appelant ouvre le
    * ComposeModal pré-rempli (objet « Fwd: … » + corps cité), destinataire vide.
-   * `thread` fait partir le transfert dans ce fil, pour le marquer sur l'original.
    */
-  onForward?: (prefill: {
-    to?: string;
-    subject: string;
-    body: string;
-    thread?: ForwardThread;
-    /** Fichiers du message transféré, à rejoindre tels quels. */
-    attachments?: EmailAttachment[];
-  }) => void;
+  onForward?: (prefill: ForwardPrefill) => void;
   /** Fil rangé dans un label todo, Gmail déjà poussé : `change` sert au miroir,
    *  `todoLabels` porte les labels tout juste créés. */
   onConvertedToTodo?: (
@@ -1094,15 +1088,19 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   // Transférer : pré-remplit le compose à partir du dernier message du fil
   // (objet « Fwd: … » + bloc « Message transféré » cité). Délégué à l'appelant
   // qui possède le ComposeModal. Destinataire laissé vide.
-  const onForwardClick = () => {
-    if (!onForward) return;
-    const last = thread.messages[thread.messages.length - 1];
-    if (!last) return;
+  const forwardingRef = useRef(false);
+  const onForwardClick = async () => {
+    const shown = thread.messages[thread.messages.length - 1];
+    if (!onForward || !shown || forwardingRef.current) return;
+    forwardingRef.current = true;
+    // Un ancien miroir ignore aussi quelles images sont affichées dans le corps.
+    const source = await completeCc();
+    forwardingRef.current = false;
+    const last = source?.messages.find((m) => m.id === shown.id) ?? shown;
     onForward({
       subject: buildForwardSubject(last.subject || thread.messages[0]?.subject || ""),
-      body: buildForwardedBody(last),
+      ...forwardContent(last),
       thread: { threadId: thread.id, ...replyHeaders(thread) },
-      attachments: last.attachments.filter((a) => !a.inline),
     });
   };
 
@@ -1294,7 +1292,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
       openLabelPicker: openPicker,
       toggleStar: () => void onToggleStar(),
       markUnread: () => void onMarkUnread(),
-      forward: onForwardClick,
+      forward: () => void onForwardClick(),
       fileTodo: (quadrant) => void convertToTodo(quadrant),
     }),
     // `openPicker` / `onForwardClick` / `onToggleStar` / `onMarkUnread` sont
@@ -1653,7 +1651,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
                           variant="ghost"
                           onPress={() => {
                             setMoreOpen(false);
-                            onForwardClick();
+                            void onForwardClick();
                           }}
                           className={MENU_ROW}
                           aria-label="Transférer le message"
@@ -2041,7 +2039,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
                 </ComposeAction>
               )}
               {onForward && (
-                <ComposeAction label="Transférer" shortcut={shortcutKey("forward")} onPress={onForwardClick}>
+                <ComposeAction label="Transférer" shortcut={shortcutKey("forward")} onPress={() => void onForwardClick()}>
                   <ArrowBendUpRight size={14} aria-hidden />
                 </ComposeAction>
               )}
@@ -2792,148 +2790,6 @@ function ColorMenu({
 function senderTint(key: string): { bg: string; border: string; ink: string } {
   const h = senderHue(key);
   return { bg: `hsl(${h} 70% 50% / 0.14)`, border: `hsl(${h} 70% 50% / 0.35)`, ink: `color-mix(in oklab, hsl(${h} 65% 48%) 70%, var(--text-primary))` };
-}
-
-const MAIL_FRAME_CSS = `
-html, body { margin: 0; padding: 0; overflow: hidden; }
-body { font-size: 14px; line-height: 1.5; overflow-wrap: break-word; }
-#sn-root { transform-origin: 0 0; }
-img { max-width: 100%; height: auto; }
-pre { white-space: pre-wrap; word-break: break-word; }
-blockquote { margin: 0.5em 0; padding-left: 0.75em; border-left: 2px solid rgb(128 128 128 / 0.4); }
-::highlight(${MAIL_MARK}) { background-color: rgb(250 204 21 / 0.45); color: inherit; }
-`;
-
-/**
- * Corps HTML d'un mail, déjà sanitizé, dans une iframe sandboxée : son CSS reste
- * confiné, ses media queries voient la largeur réelle. Pas de `allow-scripts`, donc
- * `allow-same-origin` sert juste au parent à mesurer le document. Un gabarit plus
- * large que la place disponible est réduit à l'échelle (comme Gmail mobile) plutôt
- * que tronqué ; la hauteur suit le contenu, images comprises.
- */
-function MailHtmlFrame({
-  html,
-  styles,
-  templated,
-  className,
-  style,
-  marks,
-  onSelectText,
-}: {
-  html: string;
-  styles: string;
-  templated: boolean;
-  className?: string;
-  style?: React.CSSProperties;
-  /** Passages surlignés, joints par \u0000 : une chaîne garde l'effet stable d'un rendu à l'autre. */
-  marks?: string;
-  onSelectText?: (text: string) => void;
-}) {
-  const ref = useRef<HTMLIFrameElement>(null);
-  const [height, setHeight] = useState(0);
-  const [docVersion, setDocVersion] = useState(0);
-  const onSelectRef = useRef(onSelectText);
-  onSelectRef.current = onSelectText;
-  const srcDoc = useMemo(
-    () =>
-      `<!doctype html><html><head><meta charset="utf-8"><base target="_blank"><style>${MAIL_FRAME_CSS}</style>${styles}</head><body><div id="sn-root" style="padding:0 12px">${html}</div></body></html>`,
-    [html, styles],
-  );
-
-  useEffect(() => {
-    const iframe = ref.current;
-    if (!iframe) return;
-    let cleanup = () => {};
-    const setup = () => {
-      cleanup();
-      const doc = iframe.contentDocument;
-      const root = doc?.getElementById("sn-root");
-      if (!doc || !root) return;
-      const cs = getComputedStyle(iframe);
-      if (templated) {
-        doc.documentElement.style.colorScheme = "light";
-        doc.body.style.background = "#fff";
-        doc.body.style.color = "#000";
-      } else {
-        // Mail simple : prend la typo et les couleurs de l'app. Même color-scheme que
-        // la page, sinon Chrome peint l'iframe en blanc opaque.
-        doc.documentElement.style.colorScheme = cs.colorScheme;
-        doc.body.style.color = cs.color;
-        doc.body.style.fontFamily = cs.fontFamily;
-        const accent = cs.getPropertyValue("--accent").trim();
-        if (accent) doc.head.insertAdjacentHTML("beforeend", `<style>a{color:${accent}}</style>`);
-      }
-      doc.body.style.fontFamily ||= cs.fontFamily;
-      const fit = () => {
-        root.style.width = "";
-        root.style.transform = "";
-        const avail = iframe.clientWidth;
-        const natural = Math.max(root.scrollWidth, root.offsetWidth);
-        const scale = natural > avail && avail > 0 ? avail / natural : 1;
-        if (scale < 1) {
-          root.style.width = `${natural}px`;
-          root.style.transform = `scale(${scale})`;
-        }
-        setHeight(Math.ceil(root.offsetHeight * scale));
-      };
-      fit();
-      const View = doc.defaultView?.ResizeObserver ?? ResizeObserver;
-      const inner = new View(fit);
-      inner.observe(root);
-      const outer = new ResizeObserver(fit);
-      outer.observe(iframe);
-      doc.querySelectorAll("img").forEach((img) => img.addEventListener("load", fit));
-      // Un clic dans le corps donne le focus à l'iframe : sans ce relais, ses frappes n'atteignent jamais les raccourcis de la page.
-      const relayKey = (e: KeyboardEvent) => {
-        const relayed = new KeyboardEvent("keydown", {
-          key: e.key,
-          code: e.code,
-          shiftKey: e.shiftKey,
-          ctrlKey: e.ctrlKey,
-          altKey: e.altKey,
-          metaKey: e.metaKey,
-          repeat: e.repeat,
-          bubbles: true,
-          cancelable: true,
-        });
-        if (!iframe.dispatchEvent(relayed)) e.preventDefault();
-      };
-      doc.addEventListener("keydown", relayKey);
-      const relaySelection = () => onSelectRef.current?.(selectionWithin(root, doc.getSelection()));
-      doc.addEventListener("selectionchange", relaySelection);
-      setDocVersion((v) => v + 1);
-      cleanup = () => {
-        inner.disconnect();
-        outer.disconnect();
-        doc.removeEventListener("keydown", relayKey);
-        doc.removeEventListener("selectionchange", relaySelection);
-      };
-    };
-    iframe.addEventListener("load", setup);
-    if (iframe.contentDocument?.readyState === "complete") setup();
-    return () => {
-      iframe.removeEventListener("load", setup);
-      cleanup();
-    };
-  }, [srcDoc, templated]);
-
-  useEffect(() => {
-    const doc = ref.current?.contentDocument;
-    const root = doc?.getElementById("sn-root");
-    if (!marks || !root) return undefined;
-    return paintHighlights(doc?.defaultView, findTextRanges(root, marks.split("\u0000")));
-  }, [marks, docVersion]);
-
-  return (
-    <iframe
-      ref={ref}
-      title="Contenu du message"
-      sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
-      srcDoc={srcDoc}
-      className={`block w-full border-0 ${className ?? ""}`}
-      style={{ height, ...style }}
-    />
-  );
 }
 
 /** Adresse de l'en-tête : clic = copie, clic droit = menu (copier, fiche contact). */

@@ -25,6 +25,8 @@ export interface AutoDraft {
   bcc?: string[];
   /** Alias d'envoi choisi ; absent = compte connecté. */
   from?: string;
+  /** Transfert : original recopié dans `body` pour être retouché, à ne pas joindre en plus. */
+  originalInBody?: boolean;
   /** Horodatage de la dernière frappe (epoch ms). */
   savedAt: number;
 }

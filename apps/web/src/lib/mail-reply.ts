@@ -6,6 +6,7 @@
 
 import type { EmailThread, EmailMessage, EmailAddress } from "./gmail";
 import { classifyBubble } from "./gmail";
+import { messageText } from "./mail-html";
 import { dedupeEmails } from "./mail-recipients";
 
 /** Préfixe « Re: » si absent (insensible à la casse, tolère les espaces). */
@@ -60,14 +61,6 @@ export function pickReplyTo(thread: EmailThread, selfEmail?: string): string {
 }
 
 /**
- * Les copies de tous les messages sont-elles connues ? Sinon la liste « à tous »
- * est incomplète : le fil vient d'un miroir écrit avant que `cc` y soit gardé.
- */
-export function ccKnown(thread: EmailThread): boolean {
-  return thread.messages.every((m) => m.cc !== undefined);
-}
-
-/**
  * « Répondre à tous » : agrège TOUS les participants (From + To + Cc) de TOUT le
  * fil, sauf soi-même (alias compris), dédupliqués (insensible à la casse). Le destinataire principal
  * (`to`) est celui de la réponse simple (`pickReplyTo`) ; tous les autres
@@ -100,7 +93,7 @@ export function pickReplyAll(
 /**
  * Corps cité d'un message pour une réponse : ligne d'attribution
  * « Le <date locale>, <nom ou email> a écrit : » puis chaque ligne du corps
- * préfixée « > ». Le corps est `bodyText` (sinon `snippet`). Date formatée en
+ * préfixée « > ». Le corps est le texte entier du message (cf. `messageText`). Date formatée en
  * locale via `toLocaleString` ; absente/illisible → omise. Pur, testable.
  */
 export function buildQuotedBody(message: EmailMessage): string {
@@ -108,8 +101,7 @@ export function buildQuotedBody(message: EmailMessage): string {
   const ts = message.date ? Date.parse(message.date) : NaN;
   const when = Number.isNaN(ts) ? "" : new Date(ts).toLocaleString("fr-FR");
   const attribution = when ? `Le ${when}, ${who} a écrit :` : `${who} a écrit :`;
-  const source = message.bodyText || message.snippet || "";
-  const quoted = source
+  const quoted = messageText(message)
     .split("\n")
     .map((line) => (line ? `> ${line}` : ">"))
     .join("\n");

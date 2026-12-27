@@ -327,6 +327,36 @@ function hoistHead(dirty: string): string {
   return styles + body;
 }
 
+/**
+ * Version texte d'un corps HTML : paragraphes, lignes et adresses des liens gardés.
+ * Document inerte (DOMParser) : ni script exécuté, ni image chargée.
+ */
+function htmlToText(html: string): string {
+  if (!html || typeof DOMParser === "undefined") return "";
+  const root = new DOMParser().parseFromString(html.replace(/\s+/g, " "), "text/html").body;
+  root.querySelectorAll("style, script").forEach((el) => el.remove());
+  root.querySelectorAll("a[href^='http']").forEach((a) => {
+    const href = a.getAttribute("href") ?? "";
+    const label = (a.textContent ?? "").trim();
+    if (label && !label.includes(href) && !href.includes(label)) a.append(` <${href}>`);
+  });
+  root.querySelectorAll("br").forEach((el) => el.replaceWith("\n"));
+  root.querySelectorAll("td, th").forEach((el) => el.append(" "));
+  root.querySelectorAll("p, div, li, tr, h1, h2, h3, h4, h5, h6, blockquote").forEach((el) => el.append("\n"));
+  root.querySelectorAll("p, h1, h2, h3, h4, h5, h6").forEach((el) => el.append("\n"));
+  return (root.textContent ?? "")
+    .split("\n")
+    .map((l) => l.replace(/[\s\u200b-\u200d\ufeff]+/g, " ").trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/** Texte entier d'un message. L'extrait Gmail (~200 caractères) ne sert que s'il n'y a rien d'autre. */
+export function messageText(message: { bodyText: string; bodyHtml?: string; snippet: string }): string {
+  return message.bodyText.trim() ? message.bodyText : htmlToText(message.bodyHtml ?? "") || message.snippet;
+}
+
 const STYLE_RE = /<style\b[^>]*>[\s\S]*?<\/style>/gi;
 
 /** Sort les `<style>` d'un HTML sanitizé : ils vont dans le <head> de l'iframe de rendu. */

@@ -1,11 +1,12 @@
 /**
- * mail-forward — helpers PURS pour transférer (forward) un message Gmail : sujet
- * « Fwd: » et corps avec en-tête « Message transféré » + métadonnées du message
- * d'origine. Aucune I/O : le pré-remplissage du compose vit dans la VUE
+ * mail-forward — helpers pour transférer (forward) un message Gmail : sujet
+ * « Fwd: », en-tête « Message transféré » et message d'origine entier. Aucune I/O : le pré-remplissage du compose vit dans la VUE
  * (`EmailThreadView` → `app/mail/page.tsx`), l'envoi réel dans `gmail.ts`.
  */
 
-import { classifyBubble, type EmailAddress, type EmailMessage } from "./gmail";
+import { classifyBubble, type EmailAddress, type EmailAttachment, type EmailMessage } from "./gmail";
+import { extractStyles, messageText, sanitizeEmailHtml } from "./mail-html";
+import { escapeHtml } from "./mail-markdown";
 import type { ReplyParams } from "./mail-reply";
 
 /** Fil d'origine d'un transfert : il y part, comme depuis Gmail web. */
@@ -42,24 +43,83 @@ function formatSender(message: EmailMessage): string {
   return name || email;
 }
 
+/** Message d'origine d'un transfert, joint tel quel sous ce qu'on écrit. */
+export interface ForwardedOriginal {
+  /** En-tête « Message transféré » + corps, assaini. */
+  html: string;
+  styles: string;
+  /** Le même en texte : lecteurs sans HTML, et retouche à la main. */
+  text: string;
+  from: string;
+}
+
+export interface ForwardPrefill {
+  to?: string;
+  subject: string;
+  body: string;
+  /** Fait partir le message dans ce fil, pour marquer le transfert sur l'original. */
+  thread?: ForwardThread;
+  /** Fichiers du message transféré ; `contentId` seulement s'ils sont affichés dans le corps. */
+  attachments?: EmailAttachment[];
+  forwarded?: ForwardedOriginal;
+}
+
+/** Remplace chaque `cid:…` d'un HTML ; l'identifiant arrive décodé (certains clients l'encodent en URL). */
+export function replaceCids(html: string, by: (contentId: string, ref: string) => string): string {
+  return html.replace(/cid:([^"'\s<>)]+)/gi, (ref, raw: string) => {
+    let id = raw.replace(/&amp;/g, "&");
+    try {
+      id = decodeURIComponent(id);
+    } catch {
+      /* « % » littéral : identifiant tel quel */
+    }
+    return by(id, ref);
+  });
+}
+
 /**
- * Corps d'un transfert : bloc « ---------- Message transféré ---------- » suivi
- * des en-têtes (De / Date / Objet / À), une ligne vide, puis le corps texte du
- * message d'origine (`bodyText`, sinon `snippet`). Les en-têtes vides sont quand
- * même listés (clé « De: » etc.) pour rester lisible et stable côté test. Pur.
+ * Contenu d'un transfert. Un mail HTML part avec son HTML assaini et ses images à
+ * leur place ; une pièce qui porte un identifiant sans être affichée (photo de
+ * téléphone) part en pièce jointe. Un mail texte reste modifiable dans le corps.
+ */
+export function forwardContent(message: EmailMessage): Pick<ForwardPrefill, "body" | "attachments" | "forwarded"> {
+  const { html, styles } = extractStyles(sanitizeEmailHtml(message.bodyHtml ?? "", { allowRemoteImages: true }).html);
+  const shown = new Set<string>();
+  replaceCids(html, (id, ref) => {
+    shown.add(id);
+    return ref;
+  });
+  const attachments = message.attachments.map(({ contentId, ...a }) =>
+    contentId && shown.has(contentId) ? { ...a, contentId } : a,
+  );
+  const text = buildForwardedBody(message);
+  if (!html.trim()) return { body: text, attachments };
+  const head = `<div style="font-family:sans-serif;font-size:14px">${forwardHeader(message).map(escapeHtml).join("<br>")}</div><br>`;
+  return { body: "", attachments, forwarded: { html: head + html, styles, text, from: message.from.email } };
+}
+
+/** Document HTML complet d'un transfert : ce qu'on a écrit, puis l'original. */
+export function forwardDocument(typedHtml: string, original: ForwardedOriginal): string {
+  return `<!doctype html><html><head><meta charset="utf-8">${original.styles}</head><body>${typedHtml}<br>${original.html}</body></html>`;
+}
+
+/**
+ * Corps d'un transfert en texte : bloc « ---------- Message transféré ---------- »
+ * suivi des en-têtes (De / Date / Objet / À), une ligne vide, puis le texte entier
+ * du message d'origine. Les en-têtes vides sont quand même listés. Pur.
  */
 export function buildForwardedBody(message: EmailMessage): string {
-  const header = "---------- Message transféré ----------";
-  const lines = [
-    header,
+  return [...forwardHeader(message), "", messageText(message)].join("\n");
+}
+
+function forwardHeader(message: EmailMessage): string[] {
+  return [
+    "---------- Message transféré ----------",
     `De: ${formatSender(message)}`,
     `Date: ${message.date ?? ""}`,
     `Objet: ${message.subject ?? ""}`,
     `À: ${formatRecipients(message)}`,
-    "",
-    message.bodyText || message.snippet || "",
   ];
-  return lines.join("\n");
 }
 
 export interface ForwardMark {
