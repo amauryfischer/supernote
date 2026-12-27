@@ -14,7 +14,11 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Check, ListChecks, PencilSimple, X } from "@phosphor-icons/react";
 import { Button, Tooltip } from "@supernote/ui";
+import { heldText } from "@/components/command/HeldKeys";
 import { answerOf, isDateQuestion, laterAnswer, slotAnswer, slotLabel } from "@/lib/mail-parapheur";
+
+/** Silence qui sépare la fin d'un mot du choix suivant. */
+const BURST_MS = 350;
 
 export interface ReplyGridHandle {
   /** Focalise la première question sans réponse (ou la première). */
@@ -57,9 +61,24 @@ export const ReplyGrid = forwardRef<
     if (active >= questions.length) setActive(0);
   }, [active, questions.length]);
 
+  // Chaque lettre est un choix : la fin d'un mot tapé d'un trait (« non ») répondrait aux questions suivantes.
+  const burst = useRef<{ timer: number; then?: () => void }>({ timer: 0 });
+  useEffect(() => () => window.clearTimeout(burst.current.timer), []);
+  const swallowBurst = (then = burst.current.then) => {
+    window.clearTimeout(burst.current.timer);
+    const timer = window.setTimeout(() => {
+      burst.current = { timer: 0 };
+      then?.();
+    }, BURST_MS);
+    burst.current = { timer, then };
+  };
+
   const focusRow = (i: number) => {
     setActive(i);
-    requestAnimationFrame(() => rowsRef.current[i]?.focus());
+    requestAnimationFrame(() => {
+      if (heldText()) swallowBurst();
+      rowsRef.current[i]?.focus();
+    });
   };
 
   useImperativeHandle(ref, () => ({ focus: () => focusRow(firstOpen()) }));
@@ -74,18 +93,18 @@ export const ReplyGrid = forwardRef<
   ];
 
   /** Après une réponse : la question suivante encore ouverte, sinon le texte libre. */
-  const advance = (from: number) => {
+  const advance = (from: number, leave: () => void) => {
     const open = (i: number) => i !== from && !answers[i];
     const next = questions.findIndex((_, i) => i > from && open(i));
     const wrap = next >= 0 ? next : questions.findIndex((_, i) => open(i));
     if (wrap >= 0) focusRow(wrap);
     // Sur téléphone, le clavier ne s'ouvre pas tout seul : on envoie souvent sans rien ajouter.
-    else if (!isMobile) onDone();
+    else if (!isMobile) leave();
   };
 
-  const pick = (i: number, c: Choice) => {
+  const pick = (i: number, c: Choice, leave = onDone) => {
     onAnswer(i, c.answer, { edit: false });
-    advance(i);
+    advance(i, leave);
   };
   const write = (i: number) => onAnswer(i, "", { edit: true });
 
@@ -101,8 +120,15 @@ export const ReplyGrid = forwardRef<
     const key = e.key.toLowerCase();
     const choice = choicesFor(questions[i]!).find((c) => c.key === key);
     let handled = true;
-    if (choice) pick(i, choice);
-    else if (key === "e" || key === "enter") write(i);
+    if (key.length > 1) {
+      window.clearTimeout(burst.current.timer);
+      burst.current = { timer: 0 };
+    }
+    if (burst.current.timer) swallowBurst();
+    else if (choice) {
+      swallowBurst();
+      pick(i, choice, () => swallowBurst(onDone));
+    } else if (key === "e" || key === "enter") write(i);
     else if (key === "arrowdown" || key === "j" || (key === "tab" && !e.shiftKey)) {
       if (i + 1 < questions.length) focusRow(i + 1);
       else if (key === "tab") onDone();
