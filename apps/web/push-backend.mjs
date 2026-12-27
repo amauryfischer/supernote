@@ -596,10 +596,11 @@ export async function createPushBackend({ vaultAuthed, vaultProtected, latestOp,
           wait.at = now + RETURN_RECHECK_MS;
           continue;
         }
-        const ts = Math.max(Date.now(), op.ts + 1);
-        await publishOps(op.vault, [{ opId: `${ts.toString(36)}-${randomUUID()}`, clientId: CLIENT_ID, entityId: op.entityId, ts, kind: "delete" }]);
+        const ts = Math.max(Date.now(), op.ts + 1, (Date.parse(op.payload.updatedAt) || 0) + 1);
+        // opId tiré de l'échéance : de deux serveurs qui se chevauchent pendant un déploiement, un seul la retire et notifie.
+        const mine = await publishOps(op.vault, [{ opId: `fait-${op.opId}`, clientId: CLIENT_ID, entityId: op.entityId, ts, kind: "delete" }]);
         returnWaits.delete(key);
-        if (outcome !== "back") continue;
+        if (outcome !== "back" || !mine) continue;
         touched.add(r.email);
         await announce({
           vault: op.vault,

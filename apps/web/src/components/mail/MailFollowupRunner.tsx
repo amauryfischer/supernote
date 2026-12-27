@@ -17,7 +17,7 @@
 import { useEffect, useRef } from "react";
 import { useToast } from "@supernote/ui";
 import { useSettings } from "@/components/settings/SettingsContext";
-import { GMAIL_AUTH_EVENT, gmailReconnectRequired, modifyThreadLabels } from "@/lib/gmail";
+import { GMAIL_AUTH_EVENT, gmailReconnectRequired, isThreadDiscarded, modifyThreadLabels } from "@/lib/gmail";
 import { INBOX_LABEL, listDue, localSnoozed, removeSnooze, saveSnoozed, MAIL_SNOOZE_EVENT } from "@/lib/mail-triage";
 import { syncMailReturns, type MailReturn } from "@/lib/mail-returns";
 import { onlineSyncCaughtUp } from "@/lib/online-sync/OnlineSyncProvider";
@@ -134,8 +134,12 @@ export function MailFollowupRunner() {
         const key = `snooze:${entry.threadId}`;
         if (inFlightRef.current.has(key)) continue;
         inFlightRef.current.add(key);
-        void modifyThreadLabels(clientId, entry.threadId, { addLabelIds: [INBOX_LABEL] })
-          .then(() => removeSnooze(entry.threadId))
+        void isThreadDiscarded(clientId, entry.threadId)
+          .then(async (discarded) => {
+            // Supprimé ou mis en spam pendant son report : comme sur le serveur, il ne revient pas.
+            if (!discarded) await modifyThreadLabels(clientId, entry.threadId, { addLabelIds: [INBOX_LABEL] });
+            removeSnooze(entry.threadId);
+          })
           .catch(() => {
             /* réveil best-effort : retenté au tour suivant */
           })

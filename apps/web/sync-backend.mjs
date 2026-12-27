@@ -532,6 +532,7 @@ export async function createSyncBackend() {
   async function publishOps(vault, ops) {
     const { stored } = await store.insertMany(vault, ops);
     if (stored.length > 0) await broadcast(vault, stored);
+    return stored.length;
   }
 
   return { enabled: true, handle, vaultAuthed, vaultProtected, latestOp: store.latestOp, mailReturns: store.mailReturns, publishOps };

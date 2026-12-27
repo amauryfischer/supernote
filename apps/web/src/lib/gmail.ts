@@ -531,6 +531,16 @@ export async function getThread(
   };
 }
 
+/** Fil entier à la corbeille ou en spam : un seul message encore en place suffit à dire non. */
+export async function isThreadDiscarded(clientId: string, threadId: string): Promise<boolean> {
+  const { messages = [] } = await gmailFetch<{ messages?: GmailRawMessage[] }>(
+    clientId,
+    `/threads/${encodeURIComponent(threadId)}?format=minimal`,
+    "sync",
+  );
+  return messages.length > 0 && messages.every((m) => m.labelIds?.some((l) => l === "TRASH" || l === "SPAM"));
+}
+
 /**
  * Version batch de `getThread` (format=full, par lots) : utilisée pour le
  * préchargement du corps de plusieurs fils (`prefetchThreadBodies`) sans un

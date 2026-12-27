@@ -1,18 +1,9 @@
 import { randomBytes } from "node:crypto";
-import { resolveSqlitePath } from "./sync-store.mjs";
+import { OWNER_TABLES, resolveSqlitePath } from "./sync-store.mjs";
 
 // Minuscules (Postgres les replie) et BIGINT (affinité INTEGER en SQLite) : un seul SQL pour les deux moteurs.
 const SCHEMA = `
-  CREATE TABLE IF NOT EXISTS push_subscription (
-    endpoint  TEXT PRIMARY KEY,
-    vault     TEXT NOT NULL,
-    deviceid  TEXT NOT NULL,
-    p256dh    TEXT NOT NULL,
-    auth      TEXT NOT NULL,
-    createdat BIGINT NOT NULL,
-    lastokat  BIGINT
-  );
-  CREATE INDEX IF NOT EXISTS push_subscription_vault ON push_subscription (vault);
+  ${OWNER_TABLES}
   CREATE TABLE IF NOT EXISTS push_schedule (
     id       TEXT PRIMARY KEY,
     vault    TEXT NOT NULL,
@@ -28,12 +19,6 @@ const SCHEMA = `
   );
   CREATE UNIQUE INDEX IF NOT EXISTS push_schedule_once ON push_schedule (vault, key, fireat);
   CREATE INDEX IF NOT EXISTS push_schedule_due ON push_schedule (sentat, fireat);
-  CREATE TABLE IF NOT EXISTS push_mail_watch (
-    email     TEXT NOT NULL,
-    vault     TEXT NOT NULL,
-    updatedat BIGINT NOT NULL,
-    PRIMARY KEY (email, vault)
-  );
   CREATE TABLE IF NOT EXISTS push_mail_grant (
     email         TEXT PRIMARY KEY,
     clientid      TEXT NOT NULL,

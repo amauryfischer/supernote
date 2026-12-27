@@ -36,6 +36,7 @@ import {
   ftsRemove,
   tombstoneAdd,
   tombstoneClear,
+  tombstoneTs,
   mentionsRemove,
   mentionsRebuild,
   indexMentions,
@@ -193,7 +194,13 @@ export function buildSyncRoutes(
           return "skipped";
         }
 
+        // Une échéance déjà traitée, repoussée par un appareil resté hors ligne, ramènerait le fil une seconde fois.
+        const isReturn = op.entityId.startsWith("mrt_");
+        if (isReturn && op.kind === "upsert" && opTs < tombstoneTs(db, op.entityId, provenance)) return "skipped";
+
         if (op.kind === "delete") {
+          // Date absente ou hors calendrier : la suppression compte quand même.
+          const deletedAt = op.ts > 0 && op.ts < 8.64e15 ? new Date(op.ts).toISOString() : now();
           if (existing) {
             const filePath = (existing["filePath"] as string) ?? "";
             if (filePath) {
@@ -209,11 +216,12 @@ export function buildSyncRoutes(
               db.run(`DELETE FROM entity WHERE id = ?`, [op.entityId]);
               ftsRemove(db, op.entityId);
               mentionsRemove(db, op.entityId);
-              tombstoneAdd(db, op.entityId); // block reindex resurrection
+              tombstoneAdd(db, op.entityId, provenance, deletedAt);
               if (existing["typeId"] === EMAIL_AI_CACHE_TYPE_ID) dropMirroredThread(existing["fields"]);
             });
             return "applied";
           }
+          if (isReturn) tombstoneAdd(db, op.entityId, provenance, deletedAt);
           return "skipped";
         }
 
@@ -365,7 +373,7 @@ export function buildSyncRoutes(
           }
 
           // A synced (re)upsert of this id supersedes any earlier deletion.
-          tombstoneClear(db, op.entityId);
+          tombstoneClear(db, op.entityId, provenance);
           db.run(`DELETE FROM entity_tag WHERE entityId = ?`, [op.entityId]);
           applyEntityTags(db, vaultId, op.entityId, payload.tags ?? [], payload.updatedAt);
           // Le cache mail n'est pas une note : l'indexer ferait remonter objets et

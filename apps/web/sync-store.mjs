@@ -16,12 +16,12 @@
  *   opsSince(vault, since, limit)  → StoredOp[]
  *   headSeq(vault)                 → number
  *   latestOp(vault, entityId)      → StoredOp | null (la plus récente, celle que gardent les appareils)
- *   mailReturns()                  → (StoredOp & { vault })[] (dernière op de chaque report ou relance, tous salons)
+ *   mailReturns()                  → (StoredOp & { vault })[] (dernière op de chaque report ou relance, salons à compte prouvé)
  *   compact(cutoffMs)              → number of purged rows
  *   listVaults()                   → VaultSummary[] (back-office)
  *   getVaultPassword(vault)        → "sel:hash" | null
- *   claimVaultPassword(vault, rec) → boolean (false si déjà protégé)
- *   setVaultPassword(vault, rec)   → void (rec null = salon rendu libre)
+ *   claimVaultPassword(vault, rec) → boolean (false si déjà protégé) ; les droits du propriétaire d'avant tombent
+ *   setVaultPassword(vault, rec)   → void (rec null = salon rendu libre, droits du propriétaire effacés)
  *   listProtectedVaults()          → string[]
  *   putBlob(vault, path, bytes)    → void (pièce jointe d'une note)
  *   getBlob(vault, path)           → Buffer | null
@@ -32,6 +32,29 @@ import { fileURLToPath } from "node:url";
 
 // Mot de passe d'un salon, rangé dans la table de méta : pas de migration de schéma.
 const PW_PREFIX = "pw:";
+
+/**
+ * Droits qu'un salon tient de son propriétaire : appareils notifiés, comptes Gmail prouvés. Créées ici et non dans
+ * `push-store.mjs`, car ils tombent avec le mot de passe, dans la même écriture.
+ */
+export const OWNER_TABLES = `
+  CREATE TABLE IF NOT EXISTS push_subscription (
+    endpoint  TEXT PRIMARY KEY,
+    vault     TEXT NOT NULL,
+    deviceid  TEXT NOT NULL,
+    p256dh    TEXT NOT NULL,
+    auth      TEXT NOT NULL,
+    createdat BIGINT NOT NULL,
+    lastokat  BIGINT
+  );
+  CREATE INDEX IF NOT EXISTS push_subscription_vault ON push_subscription (vault);
+  CREATE TABLE IF NOT EXISTS push_mail_watch (
+    email     TEXT NOT NULL,
+    vault     TEXT NOT NULL,
+    updatedat BIGINT NOT NULL,
+    PRIMARY KEY (email, vault)
+  );
+`;
 
 function mintEpoch() {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -77,13 +100,58 @@ const latestOpSql = (table, p1, p2) =>
   `SELECT seq, opid, clientid, kind, entityid, ts, payload FROM ${table}
     WHERE seq = (SELECT seq FROM ${table} WHERE vault = ${p1} AND entityid = ${p2} ORDER BY ts DESC, seq DESC LIMIT 1)`;
 
+/**
+ * Purge des versions dépassées. Même gagnant que `syncApplyOps` (lib/vault-worker/sync-routes.ts) : date la plus haute
+ * (`updatedAt` du payload, sinon `ts`), puis dernière arrivée. Par `seq` seul, une vieille version repoussée par un
+ * appareil qui se ré-amorce effacerait une suppression.
+ * Dates comparées en texte ISO : une date illisible ne fait pas échouer la passe, elle laisse l'entité intacte.
+ * La dernière op du salon reste, sinon `headSeq` recule sous les appareils qui l'attendent.
+ * Tout se passe en SQL : le volume vient aussi de salons libres, il ne doit pas entrer en mémoire ici.
+ */
+const compactSql = (table, { updatedAt, isIso, tsIso, collate = "" }, cutoff) =>
+  `DELETE FROM ${table} WHERE seq IN (
+     SELECT seq FROM (
+       SELECT seq, createdat,
+              ROW_NUMBER() OVER (PARTITION BY vault, entityid ORDER BY date ${collate} DESC, seq DESC) AS place,
+              COUNT(*) OVER (PARTITION BY vault, entityid) - COUNT(date) OVER (PARTITION BY vault, entityid) AS unreadable,
+              head
+         FROM (SELECT seq, vault, entityid, createdat, head,
+                      CASE WHEN COALESCE(updatedat, '') = '' THEN CASE WHEN ts BETWEEN 0 AND 253402300799999 THEN ${tsIso} END
+                           WHEN ${isIso} THEN updatedat END AS date
+                 FROM (SELECT seq, vault, entityid, createdat, ts, ${updatedAt} AS updatedat,
+                              (SELECT MAX(h.seq) FROM ${table} h WHERE h.vault = o.vault) AS head
+                         FROM ${table} o
+                        WHERE (kind = 'delete' OR payload IS NOT NULL)
+                          AND (vault, entityid) IN (SELECT vault, entityid FROM ${table} GROUP BY vault, entityid
+                                                     HAVING COUNT(*) > 1 AND MIN(createdat) < ${cutoff})) AS ops) AS dated) AS ranked
+      WHERE place > 1 AND unreadable = 0 AND seq <> head AND createdat < ${cutoff})`;
+const SQLITE_DATES = {
+  updatedAt: `json_extract(payload, '$.updatedAt')`,
+  isIso: `updatedat GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z'`,
+  tsIso: `strftime('%Y-%m-%dT%H:%M:%fZ', ts / 1000.0, 'unixepoch')`,
+};
+const PG_DATES = {
+  // Postgres refuse de lire un JSON qui porte \u0000 ou un demi-emoji : `\u` neutralisé, `\\u` reste un échappement valide.
+  updatedAt: `replace(payload, '\\u', '/')::json ->> 'updatedAt'`,
+  isIso: `updatedat ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$'`,
+  tsIso: `to_char(to_timestamp(ts / 1000.0) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
+  collate: `COLLATE "C"`,
+};
+
 // Lu toutes les 30 s par le planificateur : même prédicat que l'index partiel, sans quoi il ne sert pas.
 const IS_MAIL_RETURN = `substr(entityid, 1, 4) = 'mrt_'`;
+// ⚠️ Sans ces bornes, un inconnu remplit la mémoire du serveur : seuls comptent les salons qui ont prouvé un compte Gmail.
+const MAX_RETURNS = 1000; // par salon et par sens (à venir, retirées), les plus récentes ; au-delà, l'app ouverte s'en charge
+const MAX_RETURN_CHARS = 20_000;
 const mailReturnsSql = (table) =>
-  `SELECT vault, seq, opid, clientid, kind, entityid, ts, payload FROM (
-     SELECT *, ROW_NUMBER() OVER (PARTITION BY vault, entityid ORDER BY ts DESC, seq DESC) AS rn
-       FROM ${table} WHERE ${IS_MAIL_RETURN}) AS latest
-    WHERE rn = 1`;
+  `SELECT o.vault, o.seq, o.opid, o.clientid, o.kind, o.entityid, o.ts, o.payload
+     FROM (SELECT seq, ROW_NUMBER() OVER (PARTITION BY vault, kind ORDER BY ts DESC, seq DESC) AS place
+             FROM (SELECT seq, vault, kind, ts, ROW_NUMBER() OVER (PARTITION BY vault, entityid ORDER BY ts DESC, seq DESC) AS rn
+                     FROM ${table} WHERE ${IS_MAIL_RETURN} AND vault IN (SELECT vault FROM push_mail_watch)) AS versions
+            WHERE rn = 1) AS latest
+     JOIN ${table} o ON o.seq = latest.seq
+    WHERE place <= ${MAX_RETURNS}
+      AND LENGTH(o.opid) + LENGTH(o.clientid) + LENGTH(o.entityid) + LENGTH(COALESCE(o.payload, '')) <= ${MAX_RETURN_CHARS}`;
 const rowToMailReturn = (r) => ({ ...rowToStoredOp(r), vault: r.vault });
 
 // ── SQLite engine ─────────────────────────────────────────────────────────────
@@ -131,6 +199,7 @@ async function createSqliteStore() {
       createdAt INTEGER NOT NULL,
       PRIMARY KEY (vault, path)
     );
+    ${OWNER_TABLES}
   `);
 
   let epoch = db.prepare(`SELECT value FROM meta WHERE key = 'epoch'`).get()?.value;
@@ -151,16 +220,26 @@ async function createSqliteStore() {
   const headStmt = db.prepare(`SELECT COALESCE(MAX(seq), 0) AS head FROM op WHERE vault = ?`);
   const latestStmt = db.prepare(latestOpSql("op", "?", "?"));
   const mailReturnsStmt = db.prepare(mailReturnsSql("op"));
-  const compactStmt = db.prepare(
-    `DELETE FROM op
-      WHERE createdAt < ?
-        AND seq NOT IN (SELECT MAX(seq) FROM op GROUP BY vault, entityId)`,
-  );
+  const compactStmt = db.prepare(compactSql("op", SQLITE_DATES, "@cutoff"));
   const listVaultsStmt = db.prepare(listVaultsSql("op"));
   const getPwStmt = db.prepare(`SELECT value FROM meta WHERE key = ?`);
   const claimPwStmt = db.prepare(`INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)`);
   const setPwStmt = db.prepare(`INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)`);
   const clearPwStmt = db.prepare(`DELETE FROM meta WHERE key = ?`);
+  const forgetOwner = (vault) => {
+    db.prepare(`DELETE FROM push_mail_watch WHERE vault = ?`).run(vault);
+    db.prepare(`DELETE FROM push_subscription WHERE vault = ?`).run(vault);
+  };
+  const claimPassword = db.transaction((vault, record) => {
+    const claimed = claimPwStmt.run(PW_PREFIX + vault, record).changes > 0;
+    // Couvre aussi un mot de passe retiré en SQL direct.
+    if (claimed) forgetOwner(vault);
+    return claimed;
+  });
+  const clearPassword = db.transaction((vault) => {
+    clearPwStmt.run(PW_PREFIX + vault);
+    forgetOwner(vault);
+  });
   const listPwStmt = db.prepare(`SELECT key FROM meta WHERE key LIKE '${PW_PREFIX}%' ORDER BY key`);
   const putBlobStmt = db.prepare(
     `INSERT OR REPLACE INTO blob (vault, path, bytes, createdAt) VALUES (?, ?, ?, ?)`,
@@ -209,14 +288,13 @@ async function createSqliteStore() {
       return r ? rowToStoredOp(r) : null;
     },
     mailReturns: async () => mailReturnsStmt.all().map(rowToMailReturn),
-    compact: async (cutoffMs) => compactStmt.run(cutoffMs).changes,
+    compact: async (cutoffMs) => compactStmt.run({ cutoff: cutoffMs }).changes,
     listVaults: async () => listVaultsStmt.all().map(rowToVaultSummary),
     getVaultPassword: async (vault) => getPwStmt.get(PW_PREFIX + vault)?.value ?? null,
-    claimVaultPassword: async (vault, record) =>
-      claimPwStmt.run(PW_PREFIX + vault, record).changes > 0,
+    claimVaultPassword: async (vault, record) => claimPassword(vault, record),
     setVaultPassword: async (vault, record) => {
       if (record) setPwStmt.run(PW_PREFIX + vault, record);
-      else clearPwStmt.run(PW_PREFIX + vault);
+      else clearPassword(vault);
     },
     listProtectedVaults: async () =>
       listPwStmt.all().map((r) => r.key.slice(PW_PREFIX.length)),
@@ -259,6 +337,7 @@ async function createPgStore(url) {
       createdat BIGINT NOT NULL,
       PRIMARY KEY (vault, path)
     );
+    ${OWNER_TABLES}
   `);
 
   // Mint-once epoch, race-safe across concurrent boots (ON CONFLICT keeps the
@@ -345,12 +424,7 @@ async function createPgStore(url) {
     },
     mailReturns: async () => (await pool.query(mailReturnsSql("sync_op"))).rows.map(rowToMailReturn),
     compact: async (cutoffMs) => {
-      const res = await pool.query(
-        `DELETE FROM sync_op
-          WHERE createdat < $1
-            AND seq NOT IN (SELECT MAX(seq) FROM sync_op GROUP BY vault, entityid)`,
-        [cutoffMs],
-      );
+      const res = await pool.query(compactSql("sync_op", PG_DATES, "$1"), [cutoffMs]);
       return res.rowCount ?? 0;
     },
     listVaults: async () => {
@@ -363,8 +437,11 @@ async function createPgStore(url) {
     },
     claimVaultPassword: async (vault, record) => {
       const res = await pool.query(
-        `INSERT INTO sync_meta (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING`,
-        [PW_PREFIX + vault, record],
+        `WITH claimed AS (INSERT INTO sync_meta (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING RETURNING key),
+              mails AS (DELETE FROM push_mail_watch WHERE vault = $3 AND EXISTS (SELECT 1 FROM claimed)),
+              devices AS (DELETE FROM push_subscription WHERE vault = $3 AND EXISTS (SELECT 1 FROM claimed))
+         SELECT key FROM claimed`,
+        [PW_PREFIX + vault, record, vault],
       );
       return (res.rowCount ?? 0) > 0;
     },
@@ -376,7 +453,12 @@ async function createPgStore(url) {
           [PW_PREFIX + vault, record],
         );
       } else {
-        await pool.query(`DELETE FROM sync_meta WHERE key = $1`, [PW_PREFIX + vault]);
+        await pool.query(
+          `WITH mails AS (DELETE FROM push_mail_watch WHERE vault = $2),
+                devices AS (DELETE FROM push_subscription WHERE vault = $2)
+           DELETE FROM sync_meta WHERE key = $1`,
+          [PW_PREFIX + vault, vault],
+        );
       }
     },
     listProtectedVaults: async () => {
