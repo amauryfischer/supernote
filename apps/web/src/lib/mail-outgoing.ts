@@ -18,7 +18,7 @@
  * n'en garde que l'enveloppe (`stored`).
  */
 
-import { sendMessage, sendReply, type OutgoingAttachment } from "./gmail";
+import { GmailAuthError, sendMessage, sendReply, type OutgoingAttachment } from "./gmail";
 import { swKvDelete, swKvGet, swKvSet } from "./sw-kv";
 
 const KEY = "supernote.mail.outgoing";
@@ -165,8 +165,54 @@ export async function sendOutgoing(
   else await sendMessage(clientId, full);
 }
 
-/** Retire un envoi de la file (annulation). Vrai s'il y était encore. */
-export function cancelOutgoing(id: string): boolean {
+/** Délai pendant lequel un message retiré reste verrouillé. */
+const REMOVED_HOLD_MS = 1000;
+
+/**
+ * Exécute `remove` en étant seul à tenir ce message, toutes fenêtres confondues.
+ * Faux si une autre fenêtre (ou un envoi en cours) le tient déjà.
+ */
+function holdingMessage(id: string, remove: () => boolean | Promise<boolean>): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    const run = async (lock: unknown) => {
+      if (!lock) return resolve(false);
+      try {
+        const removed = await remove();
+        resolve(removed);
+        // ⚠️ Le verrou peut passer à l'autre fenêtre avant l'écriture localStorage : rendu trop tôt, elle relirait le message.
+        if (removed) await new Promise((r) => setTimeout(r, REMOVED_HOLD_MS));
+      } catch (err) {
+        reject(err);
+      }
+    };
+    if (navigator.locks) navigator.locks.request(`supernote-mail-out:${id}`, { ifAvailable: true }, run).catch(reject);
+    else void run(true);
+  });
+}
+
+/** Envoie un message dû, une seule fois toutes fenêtres confondues. Vrai s'il est parti d'ici ; lève si l'envoi échoue. */
+export function flushOutgoing(clientId: string, id: string): Promise<boolean> {
+  return holdingMessage(id, async () => {
+    const m = dueOutgoing(Date.now()).find((x) => x.id === id);
+    if (!m) return false;
+    try {
+      await sendOutgoing(clientId, m);
+    } catch (err) {
+      // Reconnexion requise : jamais parti, il attend sans brûler ses tentatives.
+      if (!(err instanceof GmailAuthError)) recordFailure(id, err instanceof Error ? err.message : String(err));
+      throw err;
+    }
+    removeOutgoing(id);
+    return true;
+  });
+}
+
+/** Annule un envoi. Faux s'il est déjà parti ou en train de partir. */
+export function cancelOutgoing(id: string): Promise<boolean> {
+  return holdingMessage(id, () => removeOutgoing(id));
+}
+
+function removeOutgoing(id: string): boolean {
   const all = loadOutgoing();
   const next = all.filter((m) => m.id !== id);
   if (next.length === all.length) return false;

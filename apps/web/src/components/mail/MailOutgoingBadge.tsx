@@ -12,7 +12,7 @@
 import { useEffect, useState } from "react";
 import { Popover } from "@heroui/react";
 import { Clock, WarningCircle, PaperPlaneTilt, X } from "@phosphor-icons/react";
-import { Tooltip, Button } from "@supernote/ui";
+import { Tooltip, Button, useToast } from "@supernote/ui";
 import {
   loadOutgoing,
   scheduledOutgoing,
@@ -39,6 +39,7 @@ function formatWhen(ts: number): string {
 export function MailOutgoingBadge() {
   const [items, setItems] = useState<OutgoingMessage[]>(() => loadOutgoing());
   const [open, setOpen] = useState(false);
+  const { toast } = useToast();
 
   useEffect(() => {
     const refresh = () => setItems(loadOutgoing());
@@ -51,6 +52,11 @@ export function MailOutgoingBadge() {
       clearInterval(id);
     };
   }, []);
+
+  const cancel = async (id: string) => {
+    if (!(await cancelOutgoing(id))) toast({ title: "Trop tard : le message est déjà en route", variant: "warning" });
+    setItems(loadOutgoing());
+  };
 
   const scheduled = scheduledOutgoing(Date.now(), items);
   const failed = failedOutgoing(items);
@@ -113,8 +119,7 @@ export function MailOutgoingBadge() {
                     variant="ghost"
                     className="h-7 min-h-7 px-2 text-xs"
                     onPress={() => {
-                      cancelOutgoing(m.id);
-                      setItems(loadOutgoing());
+                      void cancel(m.id);
                     }}
                   >
                     Abandonner
@@ -156,8 +161,7 @@ export function MailOutgoingBadge() {
                     aria-label="Annuler cet envoi"
                     className="h-8 min-h-8 w-8 min-w-8"
                     onPress={() => {
-                      cancelOutgoing(m.id);
-                      setItems(loadOutgoing());
+                      void cancel(m.id);
                     }}
                   >
                     <X size={14} />

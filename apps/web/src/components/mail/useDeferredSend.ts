@@ -99,13 +99,11 @@ export function useDeferredSend() {
         duration: undoSeconds * 1000,
         action: {
           label: "Annuler l'envoi",
-          onClick: () => {
-            if (cancelOutgoing(id)) {
-              opts.onCancel?.();
-            } else {
-              toast({ title: "Trop tard : le message est parti", variant: "warning" });
-            }
-          },
+          onClick: () =>
+            void cancelOutgoing(id).then((cancelled) => {
+              if (cancelled) opts.onCancel?.();
+              else toast({ title: "Trop tard : le message est déjà en route", variant: "warning" });
+            }),
         },
       });
       return "queued";

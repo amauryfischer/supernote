@@ -19,10 +19,8 @@ import { useSettings } from "@/components/settings/SettingsContext";
 import { GmailAuthError } from "@/lib/gmail";
 import {
   dueOutgoing,
-  cancelOutgoing,
-  recordFailure,
+  flushOutgoing,
   loadOutgoing,
-  sendOutgoing,
   MAIL_OUTGOING_EVENT,
   MAIL_SENT_EVENT,
 } from "@/lib/mail-outgoing";
@@ -52,17 +50,15 @@ export function MailOutgoingRunner() {
       for (const m of due) {
         if (inFlightRef.current.has(m.id)) continue;
         inFlightRef.current.add(m.id);
-        void sendOutgoing(clientId, m)
-          .then(() => {
-            cancelOutgoing(m.id); // sorti de la file : c'est parti
+        void flushOutgoing(clientId, m.id)
+          .then((sent) => {
+            if (!sent) return;
             window.dispatchEvent(new CustomEvent(MAIL_SENT_EVENT, { detail: { threadId: m.threadId } }));
             toastRef.current({ title: "Message envoyé", variant: "success" });
           })
           .catch((err: unknown) => {
-            // Jamais parti : il attend la reconnexion sans brûler ses tentatives.
             if (err instanceof GmailAuthError) return;
             const msg = err instanceof Error ? err.message : String(err);
-            recordFailure(m.id, msg);
             const still = loadOutgoing().find((x) => x.id === m.id);
             if (still?.failed) {
               toastRef.current({
