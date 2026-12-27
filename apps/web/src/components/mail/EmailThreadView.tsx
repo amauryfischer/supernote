@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, forwardRef, useImperativeHandle, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, forwardRef, useImperativeHandle, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { spanLabel } from "@/lib/mail-age";
 import { ArrowSquareOut, Plus, X, PaperPlaneTilt, Quotes, Paperclip, Star, Envelope, ArrowBendUpRight, Sparkle, MagicWand, ArrowsClockwise, CaretUp, DotsThreeVertical, Copy, Image as ImageIcon, SpeakerSlash, UserMinus, UserPlus, WarningCircle, ShareNetwork, ArrowBendUpLeft, ArrowBendDoubleUpLeft, FilePlus, ListChecks, Database, CaretRight, NotePencil, PencilSimple, HighlighterCircle, Kanban, Snowflake, WarningOctagon } from "@phosphor-icons/react";
 import { ThreadAnnotations, ThreadHighlights, type AnnotationEditing } from "./ThreadAnnotations";
@@ -123,7 +123,7 @@ import { calendarAccount } from "@/lib/calendar-sync";
 import { mirrorAvailable } from "@/lib/mail-mirror";
 import { useQuickReplies } from "./useQuickReplies";
 import { useIsMobile } from "@/hooks/useIsMobile";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { useMobileBottomBar } from "@/components/shell/shell-chrome-context";
 import { LabelPicker } from "./LabelPicker";
@@ -243,8 +243,50 @@ export interface EmailThreadHandle {
   fileTodo: (quadrant: EisenhowerQuadrant) => void;
 }
 
+/** Morceaux d'un fil déjà branchés, pour une autre mise en page que celle d'`EmailThreadView`. */
+export interface ThreadParts {
+  title: string;
+  starred: boolean;
+  toggleStar: () => void;
+  quadrantPicker: ReactNode;
+  moreMenu: ReactNode;
+  addressList: ReactNode;
+  labels: {
+    items: readonly GmailLabel[];
+    edit: (label: GmailLabel, rect: DOMRect) => void;
+    remove: (id: string) => void;
+    add: () => void;
+    addRef: RefObject<HTMLButtonElement | null>;
+  };
+  annotationBlock: ReactNode;
+  highlightBlock: ReactNode;
+  topSlot: ReactNode;
+  /** `null` tant que le résumé n'a pas été demandé. */
+  summaryBlock: ReactNode;
+  tourBlock: ReactNode;
+  feed: ThreadFeedProps;
+  afterThread: ReactNode;
+  /** `null` quand personne n'est à qui répondre. */
+  composer: null | {
+    ref: RefObject<HTMLDivElement | null>;
+    writing: boolean;
+    /** Clavier du téléphone ouvert : le composeur couvre l'écran au-dessus. */
+    overlay: CSSProperties | null;
+    body: ReactNode;
+    reply: () => void;
+    replyAll: (() => void) | null;
+    forward: (() => void) | null;
+    aiDraft: { run: () => void; busy: boolean } | null;
+    questions: number;
+  };
+  /** Fenêtres et menus du fil, à monter tels quels. */
+  dialogs: ReactNode;
+}
+
 interface EmailThreadViewProps {
   thread: EmailThread;
+  /** Autre mise en page du même fil. */
+  frame?: (parts: ThreadParts) => ReactNode;
   selfEmail?: string;
   enableShortcuts?: boolean;
   /**
@@ -324,6 +366,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   function EmailThreadView(
     {
       thread,
+      frame,
       selfEmail,
       enableShortcuts = true,
       embedded = false,
@@ -621,7 +664,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   });
   const isMobile = useIsMobile();
   // Sur téléphone, les actions du fil prennent la place de la nav du bas (au pouce).
-  const bottomSlot = useMobileBottomBar(isMobile && !embedded && !tunnel);
+  const bottomSlot = useMobileBottomBar(isMobile && !embedded && !tunnel && !frame);
   const inBottomBar = (node: ReactNode) => (bottomSlot ? createPortal(node, bottomSlot) : node);
   // Mobile, clavier ouvert depuis la réponse : le composeur couvre la zone visible
   // au-dessus du clavier, jusqu'à ce qu'il se referme (pas au blur : un tap sur
@@ -827,7 +870,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
     (thread.messages[thread.messages.length - 1]?.from.email ?? "").toLowerCase() ===
     (selfEmail ?? "").toLowerCase();
   const composerIdle = !replyOpen && !replyBody.trim() && replyAttachments.length === 0;
-  const composerCompact = isMobile && composerIdle;
+  const composerCompact = isMobile && composerIdle && !frame;
   // Desktop : une barre d'actions tant qu'on n'écrit pas, la lecture garde la hauteur.
   const composerCollapsed = !isMobile && composerIdle;
   const canReply = !embedded && !!clientId && !!replyParams.to;
@@ -1452,6 +1495,952 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
     { label: "Cc", list: full.messages.find((m) => m.id === headerMsg.id)?.cc ?? [] },
   ].filter((g) => g.list.some((a) => a.email));
 
+  const quadrantPicker = clientId && (
+    <MailEisenhowerPicker
+      onConvert={(q) => void convertToTodo(q)}
+      isBusy={convertBusy}
+      suggestedQuadrant={suggestedQuadrant}
+      currentQuadrant={quadrantOfLabels(
+        labelIds,
+        resolveTodoLabelIds(allLabels.map((l) => [l.id, l.name] as const)),
+      )}
+    />
+  );
+  const moreMenu = !embedded && (
+    <Popover isOpen={moreOpen} onOpenChange={setMoreOpen}>
+      <Tooltip content="Plus d'actions">
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="Plus d'actions"
+          className="h-9 min-h-9 w-9 min-w-9 shrink-0"
+        >
+          <DotsThreeVertical size={18} aria-hidden />
+        </Button>
+      </Tooltip>
+      <Popover.Content className="w-72 p-1">
+        <Popover.Dialog className="outline-none">
+          <div className="flex max-h-[70vh] flex-col gap-0.5 overflow-y-auto" onKeyDown={moveMenuFocus}>
+            <p className="sn-eyebrow sn-eyebrow--compact px-3 pb-0.5 pt-2" aria-hidden>Suivre</p>
+            {clientId && (
+              <Button
+                variant="ghost"
+                onPress={() => {
+                  setMoreOpen(false);
+                  void onMarkUnread();
+                }}
+                className={MENU_ROW}
+                aria-label="Marquer comme non lu"
+              >
+                <Envelope size={16} />
+                <span className="flex-1 text-left">Non lu</span>
+                <kbd className="text-xs max-md:hidden" style={{ color: "var(--text-muted)" }}>{shortcutKey("markUnread")}</kbd>
+              </Button>
+            )}
+            {clientId && (
+              <div className={MENU_COMPONENT_ROW}>
+                <FollowupButton
+                  threadId={thread.id}
+                  subject={thread.messages[0]?.subject ?? ""}
+                  messageCount={thread.messages.length}
+                  defaultDays={settings.gmail.followupDays ?? 3}
+                  className={MENU_ROW}
+                />
+              </div>
+            )}
+            {selfEmail && (
+              <>
+                <p className="sn-eyebrow sn-eyebrow--compact px-3 pb-0.5 pt-2" aria-hidden>Pour toi seul</p>
+                <Button
+                  variant="ghost"
+                  className={MENU_ROW}
+                  aria-label="Renommer l'objet pour toi"
+                  onPress={() => {
+                    setMoreOpen(false);
+                    setAnnotationEditing("title");
+                  }}
+                >
+                  <PencilSimple size={16} />
+                  <span className="flex-1 text-left">Renommer l'objet</span>
+                </Button>
+                <Button
+                  variant="ghost"
+                  className={MENU_ROW}
+                  aria-label={annotation?.note ? "Modifier ta note privée" : "Ajouter une note privée"}
+                  onPress={() => {
+                    setMoreOpen(false);
+                    setAnnotationEditing("note");
+                  }}
+                >
+                  <NotePencil size={16} />
+                  <span className="flex-1 text-left">{annotation?.note ? "Modifier la note privée" : "Note privée"}</span>
+                </Button>
+              </>
+            )}
+            <p className="sn-eyebrow sn-eyebrow--compact px-3 pb-0.5 pt-2" aria-hidden>Capturer</p>
+            {onToTask && can("todo") && (
+              <Button
+                variant="ghost"
+                className={MENU_ROW}
+                aria-label="En tâche, puis ranger"
+                onPress={() => {
+                  setMoreOpen(false);
+                  onToTask();
+                }}
+              >
+                <ListChecks size={16} />
+                <span className="flex-1 text-left">En tâche, puis ranger</span>
+                <kbd className="text-xs max-md:hidden" style={{ color: "var(--text-muted)" }}>{shortcutKey("toTask")}</kbd>
+              </Button>
+            )}
+            {onCaptureNote && (
+              <Button
+                variant="ghost"
+                className={MENU_ROW}
+                aria-label="Capturer en note"
+                onPress={() => {
+                  setMoreOpen(false);
+                  onCaptureNote();
+                }}
+              >
+                <FilePlus size={16} />
+                <span>Capturer en note</span>
+              </Button>
+            )}
+            {onCaptureBase && (
+              <Button
+                variant="ghost"
+                className={MENU_ROW}
+                aria-label="Capturer dans une base"
+                onPress={() => {
+                  setMoreOpen(false);
+                  onCaptureBase();
+                }}
+              >
+                <Database size={16} />
+                <span>Capturer dans une base</span>
+              </Button>
+            )}
+            {correspondentMsg?.from.email && (
+              <Button
+                variant="ghost"
+                className={MENU_ROW}
+                aria-label="Créer ou compléter le contact"
+                onPress={() => {
+                  // La modale vit hors du menu : ouverte dedans, le popover resterait par-dessus.
+                  setMoreOpen(false);
+                  setContactMsg(correspondentMsg);
+                }}
+              >
+                <UserPlus size={16} />
+                <span>Créer / compléter le contact</span>
+              </Button>
+            )}
+            {correspondentMsg?.from.email && onOpenAttachments && (
+              <Button
+                variant="ghost"
+                className={MENU_ROW}
+                onPress={() => {
+                  setMoreOpen(false);
+                  onOpenAttachments(correspondentMsg.from);
+                }}
+              >
+                <Paperclip size={16} />
+                <span>Pièces jointes de {correspondentMsg.from.name || correspondentMsg.from.email}</span>
+              </Button>
+            )}
+            <div className={MENU_COMPONENT_ROW}>
+              <EmailToEventButton message={firstMsg} />
+            </div>
+            {aiConfigured && (
+              <p className="sn-eyebrow sn-eyebrow--compact px-3 pb-0.5 pt-2" aria-hidden>IA</p>
+            )}
+            {aiConfigured && (
+              <Button
+                variant="ghost"
+                onPress={() => {
+                  setMoreOpen(false);
+                  onSummaryClick();
+                }}
+                isDisabled={summaryBusy}
+                className={MENU_ROW}
+                aria-label="Résumer le fil avec l'IA locale"
+              >
+                {summaryBusy ? <Spinner size="sm" /> : <Sparkle size={16} />}
+                <span>Résumer</span>
+              </Button>
+            )}
+            {aiConfigured && (
+              <div className={MENU_COMPONENT_ROW}>
+                <ExtractActionsButton thread={aiThread} />
+              </div>
+            )}
+            {clientId && aiConfigured && (
+              <Button
+                variant="ghost"
+                onPress={() => {
+                  // La suggestion ouvre le bouton Todo de la barre directe.
+                  setMoreOpen(false);
+                  void runSuggestQuadrant();
+                }}
+                isDisabled={suggestBusy}
+                className={MENU_ROW}
+                aria-label="Suggérer un quadrant Eisenhower avec l'IA locale"
+              >
+                {suggestBusy ? <Spinner size="sm" /> : <Sparkle size={16} />}
+                <span>Suggérer quadrant</span>
+              </Button>
+            )}
+            <p className="sn-eyebrow sn-eyebrow--compact px-3 pb-0.5 pt-2" aria-hidden>Partager</p>
+            {onForward && (
+              <Button
+                variant="ghost"
+                onPress={() => {
+                  setMoreOpen(false);
+                  void onForwardClick();
+                }}
+                className={MENU_ROW}
+                aria-label="Transférer le message"
+              >
+                <ArrowBendUpRight size={16} />
+                <span className="flex-1 text-left">Transférer</span>
+                <kbd className="text-xs max-md:hidden" style={{ color: "var(--text-muted)" }}>{shortcutKey("forward")}</kbd>
+              </Button>
+            )}
+            {shareEnabled && shareAccount && (
+              <Button
+                variant="ghost"
+                className={MENU_ROW}
+                aria-label="Partager par lien"
+                onPress={() => {
+                  setMoreOpen(false);
+                  setShareOpen(true);
+                }}
+              >
+                <ShareNetwork size={16} />
+                <span>Partager par lien</span>
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              className={MENU_ROW}
+              aria-label="Ouvrir le fil dans Gmail"
+              onPress={() => {
+                setMoreOpen(false);
+                window.open(buildGmailThreadUrl(thread.id), "_blank", "noopener");
+              }}
+            >
+              <ArrowSquareOut size={16} />
+              <span>Ouvrir dans Gmail</span>
+            </Button>
+            {clientId && (
+              <p className="sn-eyebrow sn-eyebrow--compact px-3 pb-0.5 pt-2" aria-hidden>Expéditeur</p>
+            )}
+            {clientId && correspondentMsg && (
+              <div className={MENU_COMPONENT_ROW}>
+                <UnsubscribeButton
+                  message={correspondentMsg}
+                  clientId={clientId}
+                  className={MENU_ROW}
+                  {...(onForward ? { onCompose: onForward } : {})}
+                  onBlockAndArchive={() => {
+                    blockSender(correspondentMsg.from.email);
+                    triageFromMenu("archive");
+                  }}
+                />
+              </div>
+            )}
+            {clientId && can("archive") && (
+              <Button
+                variant="ghost"
+                className={MENU_ROW}
+                aria-label="Ignorer ce fil"
+                onPress={() => {
+                  setMoreOpen(false);
+                  muteThread(thread.id);
+                  triageFromMenu("archive");
+                }}
+              >
+                <SpeakerSlash size={16} />
+                <span className="flex-1 text-left">Ignorer ce fil</span>
+                <kbd className="text-xs max-md:hidden" style={{ color: "var(--text-muted)" }}>{shortcutKey("mute")}</kbd>
+              </Button>
+            )}
+            {clientId && can("spam") && (
+              <Button
+                variant="ghost"
+                className={MENU_ROW}
+                aria-label="Signaler comme spam"
+                onPress={() => {
+                  setMoreOpen(false);
+                  triageFromMenu("spam");
+                }}
+              >
+                <WarningOctagon size={16} />
+                <span className="flex-1 text-left">Signaler comme spam</span>
+                <kbd className="text-xs max-md:hidden" style={{ color: "var(--text-muted)" }}>{shortcutKey("spam")}</kbd>
+              </Button>
+            )}
+            {clientId && correspondentMsg && (
+              <Button
+                variant="ghost"
+                className={MENU_ROW}
+                aria-label="Bloquer cet expéditeur"
+                onPress={() => {
+                  setMoreOpen(false);
+                  blockSender(correspondentMsg.from.email);
+                  triageFromMenu("archive");
+                }}
+              >
+                <UserMinus size={16} />
+                <span>Bloquer l'expéditeur</span>
+              </Button>
+            )}
+          </div>
+        </Popover.Dialog>
+      </Popover.Content>
+    </Popover>
+  );
+  const contactDialogs = (
+    <>
+      <EnrichContactFromEmail message={contactMsg} onClose={() => setContactMsg(null)} />
+      <ContextMenu state={addrMenu.state} onClose={addrMenu.close} />
+    </>
+  );
+  const addressList = (
+    <>
+      {addrGroups.map((g) => (
+        <span key={g.label} className="flex min-w-0 flex-wrap items-center gap-x-0.5">
+          <span className="mr-0.5 shrink-0">{g.label}</span>
+          {g.list.map((a) => (
+            <AddressChip key={a.email} address={a} onMenu={(e) => openAddrMenu(e, a)} />
+          ))}
+        </span>
+      ))}
+      {aliasLabels.length > 0 && (
+        <span
+          className="ml-auto min-w-0 truncate pl-2 font-mono text-[11px]"
+          title="Adresse de réception"
+        >
+          reçu via {aliasLabels.map((l) => l.name).join(", ")}
+        </span>
+      )}
+    </>
+  );
+  const shareDialog = !embedded && (
+    <ShareDialog
+      isOpen={shareOpen}
+      onClose={() => setShareOpen(false)}
+      kind="email"
+      title={subject ?? ""}
+      owned={emailShare}
+      onStart={async () => {
+        const share = await createShareResource("email", subject ?? "", emailSnapshot(thread));
+        rememberEmailShare(share);
+        return share;
+      }}
+      onStop={async () => {
+        if (emailShare) await deleteShareResource(emailShare);
+        rememberEmailShare(null);
+        setShareOpen(false);
+      }}
+      onGone={() => rememberEmailShare(null)}
+      note="Le fil est publié tel qu'il est maintenant, sans pièces jointes. Les réponses suivantes n'y apparaîtront pas."
+    />
+  );
+  const annotationBlock = !embedded && selfEmail && (
+    <ThreadAnnotations
+      accountId={selfEmail}
+      threadId={thread.id}
+      subject={subject ?? ""}
+      annotation={annotation}
+      editing={annotationEditing}
+      onEditingChange={setAnnotationEditing}
+    />
+  );
+  const highlightBlock = !embedded && selfEmail && annotation && annotation.highlights.length > 0 && (
+    <ThreadHighlights
+      highlights={annotation.highlights}
+      authorOf={(id) => {
+        const m = thread.messages.find((x) => x.id === id);
+        return m ? (classifyBubble(m.from.email, selfEmail) === "mine" ? "Moi" : m.from.name || m.from.email) : "";
+      }}
+      onJump={(id) => setMessageFocus((f) => ({ id, n: (f?.n ?? 0) + 1 }))}
+      onRemove={(h) =>
+        void saveAnnotation(selfEmail, thread.id, {
+          highlights: annotation.highlights.filter((x) => x !== h),
+        })
+      }
+    />
+  );
+  const summaryBlock = aiConfigured && !embedded && (
+    <div className="rounded-md border" style={{ borderColor: "var(--border-subtle)" }}>
+      <div className="flex min-h-7 items-center gap-1.5 pl-2 pr-1">
+        <Sparkle size={12} aria-hidden className="shrink-0" style={{ color: "var(--text-muted)" }} />
+        <span className="shrink-0 font-mono text-[10.5px] uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
+          Résumé IA
+        </span>
+        {!summaryOpen && listSummary && (
+          <span className="min-w-0 flex-1 truncate text-[12.5px]" style={{ color: "var(--text-secondary)" }} title={listSummary}>
+            {listSummary}
+          </span>
+        )}
+        {(summaryOpen || !listSummary) && <span className="flex-1" aria-hidden />}
+        {summaryOpen && summary !== null && !summaryBusy && (
+          <Tooltip content="Régénérer le résumé">
+            <Button
+              variant="ghost"
+              size="icon"
+              onPress={() => void runSummary()}
+              aria-label="Régénérer le résumé"
+              className="h-6 min-h-6 w-6 min-w-6"
+            >
+              <ArrowsClockwise size={12} aria-hidden />
+            </Button>
+          </Tooltip>
+        )}
+        <Button
+          variant="ghost"
+          size="sm"
+          onPress={onSummaryClick}
+          isDisabled={summaryBusy}
+          aria-expanded={summaryOpen}
+          className="h-6 min-h-6 gap-1 px-1.5 text-[11.5px]"
+          style={{ color: "var(--text-secondary)" }}
+        >
+          {summaryBusy ? (
+            <Spinner size="sm" />
+          ) : summaryOpen ? (
+            <CaretUp size={11} aria-hidden />
+          ) : summary !== null ? (
+            <CaretRight size={11} aria-hidden />
+          ) : null}
+          {summaryOpen ? "Replier" : summary !== null ? "Afficher" : listSummary ? "Détailler" : "Générer"}
+        </Button>
+      </div>
+      {summaryOpen && (
+        <div className="border-t px-2.5 py-1.5" style={{ borderColor: "var(--border-subtle)" }}>
+          {summaryBusy ? (
+            <span className="text-[12.5px]" style={{ color: "var(--text-muted)" }}>
+              Génération du résumé…
+            </span>
+          ) : summaryError ? (
+            <p role="alert" className="text-[12.5px]" style={{ color: "var(--danger)" }}>
+              Résumé impossible : {summaryError}
+            </p>
+          ) : (
+            <p className="whitespace-pre-wrap break-words text-[13px]" style={{ color: "var(--text-secondary)" }}>
+              {summary ?? "Aucun résumé pour le moment."}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+  const tourBlock = tour && (
+    // La relance part du fil de la demande : ailleurs, ses réponses échapperaient au compte.
+    <TourDeTable
+      tour={tour}
+      elsewhere={onGatherStray?.emails}
+      onRemind={!tour.threadId || tour.threadId === thread.id ? remind : onRemindElsewhere}
+    >
+      {onGatherStray && (
+        <Button variant="outline" size="sm" onPress={onGatherStray.run}>
+          Réunir {onGatherStray.count} réponse{onGatherStray.count > 1 ? "s" : ""} d'autres fils
+        </Button>
+      )}
+    </TourDeTable>
+  );
+  const afterThread = (
+    <>
+      {/* Sous le dernier message, près de la réponse : arrivé en différé, il ne décale pas la lecture. */}
+      {!embedded && onOpenThread && clientId && (
+        <RelatedThreads
+          clientId={clientId}
+          threadId={thread.id}
+          subject={thread.messages[0]?.subject ?? ""}
+          correspondent={correspondentMsg?.from}
+          onOpenThread={onOpenThread}
+        />
+      )}
+
+      <CommitmentsBanner
+        thread={thread}
+        accountId={selfEmail ?? ""}
+        selfEmails={aiThread.selfEmails ?? []}
+        onDraft={(text) => {
+          setReplyBody(text);
+          focusComposerText();
+        }}
+      />
+    </>
+  );
+  const composerBody = (
+    <>
+    {quickRepliesShown && (
+      <QuickRepliesRow
+        items={quick.items}
+        busy={quick.busy}
+        onPick={pickQuickReply}
+        onDismiss={quick.dismiss}
+        altShortcuts
+        className="mb-1.5"
+      />
+    )}
+    {gridAvailable && !composerCompact && !replyOverlay && (
+      <ReplyGrid
+        ref={gridRef}
+        questions={questions}
+        body={replyBody}
+        form={replyForm}
+        slots={slots}
+        onAnswer={answerQuestion}
+        onDone={leaveGrid}
+        onSend={() => void submitReply("send")}
+        onDismiss={() => {
+          setGridHidden(true);
+          leaveGrid();
+        }}
+        isMobile={isMobile}
+      />
+    )}
+    {gridAvailable && composerCompact && (
+      <Button
+        variant="ghost"
+        size="sm"
+        className="mb-1 h-9 min-h-9 w-full justify-start gap-2 px-2 text-xs"
+        style={{ color: "var(--text-secondary)" }}
+        onPress={focusComposer}
+      >
+        <ListChecks size={15} aria-hidden />
+        Répondre aux <span className="font-mono tabular-nums">{questions.length}</span>
+        {questions.length > 1 ? "questions" : "question"}
+      </Button>
+    )}
+    {/* Desktop : la barre de format attend le premier mot, la hauteur reste au message lu. */}
+    {!composerCompact && (isMobile || replyBody.trim() !== "") && <ComposerToolbar
+      textareaRef={replyTaRef}
+      value={replyBody}
+      onChange={setReplyBody}
+      trailing={
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="Insérer une image dans la réponse"
+          className="h-8 min-h-8 w-8 min-w-8"
+          onPress={() => replyFileImageRef.current?.click()}
+        >
+          <ImageIcon size={15} aria-hidden />
+        </Button>
+      }
+    />}
+    {/* textarea natif justifié : composeur inline (envoi ⌘/Ctrl+↵).
+        Auto-resize (cf. effet) → grandit avec le contenu, `min-height` =
+        base confortable (~3 lignes) pour qu'on voie ce qu'on écrit. */}
+    <div className={replyOverlay ? "relative flex min-h-0 flex-1 flex-col" : "relative"}>
+      {snippets.open && (
+        <SnippetPopup
+          matches={snippets.matches}
+          index={snippets.index}
+          onPick={snippets.accept}
+          placement={replyOverlay ? "bottom-2 left-2" : undefined}
+        />
+      )}
+    <textarea
+      ref={replyTaRef}
+      value={replyBody}
+      onChange={(e) => {
+        setReplyBody(e.target.value);
+      }}
+      onKeyDown={(e) => {
+        // La complétion de modèles passe en premier : quand la liste est
+        // ouverte, ↵ insère au lieu d'envoyer.
+        if (snippets.handleKeyDown(e)) return;
+        // e.code : sur Mac, ⌥1 produit « ¡ » dans e.key.
+        const quickIndex = e.altKey ? ["Digit1", "Digit2", "Digit3"].indexOf(e.code) : -1;
+        if (quickRepliesShown && quick.items[quickIndex]) {
+          e.preventDefault();
+          pickQuickReply(quick.items[quickIndex]);
+          return;
+        }
+        // ⌥P : suivre (ou non) la dernière promesse écrite.
+        const lastPromise = promises[promises.length - 1];
+        if (e.altKey && e.code === "KeyP" && lastPromise) {
+          e.preventDefault();
+          togglePromise(lastPromise.key);
+          return;
+        }
+        if (e.key === "Escape" && !replyBody.trim() && replyAttachments.length === 0) {
+          e.preventDefault();
+          setReplyOpen(false);
+          e.currentTarget.blur();
+          return;
+        }
+        if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+          e.preventDefault();
+          if (!e.repeat) void submitReply("send");
+        }
+      }}
+      onKeyUp={snippets.refresh}
+      onClick={snippets.refresh}
+      onFocus={() => {
+        setReplyOpen(true);
+        setReplyEngaged(true);
+      }}
+      onPointerDown={() => setReplyEngaged(true)}
+      onBlur={snippets.close}
+      onPaste={(e) => {
+        // Coller une capture d'écran l'insère DANS la réponse.
+        const files = Array.from(e.clipboardData?.files ?? []);
+        if (files.length === 0) return;
+        e.preventDefault();
+        void insertInlineImages(files).then((handled) => {
+          if (!handled) void onPickReplyFiles(e.clipboardData?.files ?? null);
+        });
+      }}
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        const files = Array.from(e.dataTransfer?.files ?? []);
+        if (files.length === 0) return;
+        e.preventDefault();
+        const images = files.filter((f) => isInlineImage(f.type));
+        const others = files.filter((f) => !isInlineImage(f.type));
+        if (images.length) void insertInlineImages(images);
+        if (others.length) {
+          void filesToAttachments(others).then((added) =>
+            setReplyAttachments((prev) => [...prev, ...added]),
+          );
+        }
+      }}
+      placeholder={`Répondre à ${replyParams.to}…`}
+      className={`w-full resize-none overflow-y-auto rounded-lg border px-3 py-2 text-sm outline-none${replyOverlay ? " flex-1" : ""}`}
+      style={{
+        minHeight: composerCompact ? "2.5rem" : "4.5rem",
+        maxHeight: replyOverlay ? undefined : "45vh",
+        borderColor: "var(--border-subtle)",
+        background: "var(--surface-0, var(--background))",
+        color: "var(--text-primary)",
+      }}
+    />
+    </div>
+    {!composerCompact && <PromiseStrip promises={promises} followed={followed} onToggle={togglePromise} />}
+    {/* input file natif (exception justifiée : pas d'équivalent HeroUI). */}
+    <input
+      ref={replyFileRef}
+      type="file"
+      multiple
+      className="hidden"
+      onChange={(e) => {
+        void onPickReplyFiles(e.target.files);
+        e.target.value = "";
+      }}
+    />
+    <input
+      ref={replyFileImageRef}
+      type="file"
+      accept="image/*"
+      multiple
+      className="hidden"
+      onChange={(e) => {
+        void insertInlineImages(Array.from(e.target.files ?? []));
+        e.target.value = "";
+      }}
+    />
+    {replyNotice && (
+      <div
+        role="alert"
+        className="mt-1.5 flex items-center gap-2 rounded-md py-1 pl-3 pr-1 text-xs"
+        style={{
+          background: `var(--color-${replyNotice.tone}-50)`,
+          color: `var(--color-${replyNotice.tone}-700)`,
+        }}
+      >
+        <WarningCircle size={13} weight="bold" aria-hidden />
+        <span className="min-w-0 flex-1">{replyNotice.text}</span>
+        <Button
+          size="icon"
+          variant="ghost"
+          aria-label="Masquer le message"
+          className="sn-hit h-6 min-h-6 w-6 min-w-6"
+          onPress={() => setReplyNotice(null)}
+        >
+          <X size={11} />
+        </Button>
+      </div>
+    )}
+    {replyAttachments.length > 0 && (
+      <div className="mt-1.5 flex flex-wrap gap-1.5">
+        {replyAttachments.map((att, i) => (
+          <span
+            key={`${att.filename}-${i}`}
+            className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs"
+            style={{
+              borderColor: "var(--border-subtle)",
+              backgroundColor: "var(--surface-2)",
+              color: "var(--text-primary)",
+            }}
+          >
+            <Paperclip size={11} />
+            <span className="max-w-[200px] truncate">{attachmentLabel(att)}</span>
+            <Button
+              variant="ghost"
+              size="icon"
+              onPress={() => removeReplyAttachment(i)}
+              aria-label={`Retirer ${att.filename}`}
+              /* Icône petite mais zone cliquable ≥32px (cible tactile) ;
+                 marge négative pour ne pas gonfler la hauteur du chip. */
+              className="-my-1.5 inline-flex h-8 min-h-8 w-8 min-w-8 shrink-0 items-center justify-center p-0"
+            >
+              <X size={11} />
+            </Button>
+          </span>
+        ))}
+      </div>
+    )}
+    {!composerCompact && <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs" style={{ color: "var(--text-muted)" }}>
+        {!replyFieldsOpen && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="sn-hit h-auto min-h-6 min-w-0 justify-start px-1 text-left text-xs font-normal"
+            style={{ color: "var(--text-muted)" }}
+            aria-label="Modifier l'expéditeur et les destinataires"
+            onPress={() => {
+              setReplyFieldsOpen(true);
+              requestAnimationFrame(() => document.getElementById(replyToId)?.focus());
+            }}
+          >
+            <span className="truncate">
+              {replyFrom && `De : ${replyFrom} · `}À : {replyTo.join(", ") || "—"}
+              {replyCc.length > 0 && ` · Cc : ${replyCc.join(", ")}`}
+            </span>
+          </Button>
+        )}
+        {!allCcKnown && chosenRef.current !== "user" && (
+          <span role="status" className="flex shrink-0 items-center gap-1" style={{ color: "var(--color-warning-700)" }}>
+            {ccFailedId === thread.id ? (
+              <>
+                Copies non vérifiées
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="sn-hit h-6 min-h-6 px-1.5 text-xs"
+                  onPress={() => void completeCc()}
+                >
+                  Réessayer
+                </Button>
+              </>
+            ) : (
+              <>
+                <Spinner size="sm" />
+                Recherche des personnes en copie…
+              </>
+            )}
+          </span>
+        )}
+        <span className="hidden shrink-0 md:inline">⌘/Ctrl+↵ pour envoyer</span>
+      </div>
+      {replyFieldsOpen && (
+        <div className="flex basis-full flex-col">
+          <div className="flex items-center gap-2 border-b border-[var(--border-subtle)] py-0.5">
+            <span className="w-6 shrink-0 text-xs text-[var(--text-muted)]">De</span>
+            <FromSelect choices={fromChoices} value={replyFrom} onChange={setReplyFrom} />
+          </div>
+          <div className="sn-motion-colors flex items-start gap-2 border-b border-[var(--border-subtle)] focus-within:border-[var(--border-focus)]">
+            <label htmlFor={replyToId} className="w-6 shrink-0 pt-2 text-xs text-[var(--text-muted)]">
+              À
+            </label>
+            <ReplyCcField
+              id={replyToId}
+              messages={full.messages}
+              value={replyTo}
+              onChange={setReplyTo}
+              input={replyToInput}
+              onInputChange={setReplyToInput}
+            />
+          </div>
+          <div className="sn-motion-colors flex items-start gap-2 border-b border-[var(--border-subtle)] focus-within:border-[var(--border-focus)]">
+            <label htmlFor={replyCcId} className="w-6 shrink-0 pt-2 text-xs text-[var(--text-muted)]">
+              Cc
+            </label>
+          <ReplyCcField
+            id={replyCcId}
+            messages={full.messages}
+            value={replyCc}
+            onChange={setReplyCc}
+            input={replyCcInput}
+            onInputChange={setReplyCcInput}
+          />
+          </div>
+        </div>
+      )}
+      <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 md:shrink-0">
+        {aiConfigured && (
+          <Tooltip content="Proposer plusieurs brouillons (IA locale)">
+            <Button
+              variant="ghost"
+              size="icon"
+              onPress={() => onGenerateDrafts?.()}
+              isDisabled={draftsBusy || replyBusy}
+              aria-label="Proposer plusieurs brouillons de réponse avec l'IA locale"
+            >
+              {draftsBusy ? <Spinner size="sm" /> : <MagicWand size={14} />}
+            </Button>
+          </Tooltip>
+        )}
+        {replyAllPending && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onPress={applyReplyAll}
+            aria-label="Répondre à tous : ajouter tous les participants du fil"
+          >
+            Répondre à tous
+          </Button>
+        )}
+        <Tooltip content="Joindre des fichiers">
+          <Button
+            variant="ghost"
+            size="icon"
+            onPress={() => replyFileRef.current?.click()}
+            aria-label="Joindre des fichiers"
+          >
+            <Paperclip size={14} />
+          </Button>
+        </Tooltip>
+        <Tooltip content="Citer le message précédent">
+          <Button
+            variant="ghost"
+            size="icon"
+            onPress={insertQuote}
+            aria-label="Citer le message précédent"
+          >
+            <Quotes size={14} />
+          </Button>
+        </Tooltip>
+        <SendLaterButton
+          iconOnly
+          isDisabled={!replyBody.trim() || replyBusy}
+          onPick={(sendAt) => void submitReply("send", sendAt)}
+        />
+        <Button
+          variant="ghost"
+          size="sm"
+          className="flex items-center gap-1.5"
+          onPress={() => void submitReply("draft")}
+          isDisabled={(!replyBody.trim() && replyDraftFb.state === "idle") || replyBusy}
+        >
+          {replyDraftFb.state !== "idle" && (
+            <FeedbackIcon state={replyDraftFb.state} error={replyDraftFb.error} size={14} idle={null} />
+          )}
+          Brouillon
+        </Button>
+        <Button
+          variant="primary"
+          size="sm"
+          className="flex items-center gap-1.5"
+          onPress={() => void submitReply("send")}
+          isDisabled={(!replyBody.trim() && replySendFb.state === "idle") || replyBusy}
+        >
+          <FeedbackIcon state={replySendFb.state} error={replySendFb.error} size={14} idle={<PaperPlaneTilt size={14} />} />
+          Envoyer
+        </Button>
+      </div>
+    </div>}
+    </>
+  );
+  const labelMenus = (
+    <>
+      <LabelPicker
+        open={pickerOpen}
+        anchorRect={anchorRect}
+        labels={addable}
+        takenNames={takenNames}
+        onPick={(id) => void mutate(id, "add")}
+        onCreate={(name) => void createAndApply(name)}
+        onClose={() => setPickerOpen(false)}
+      />
+
+      <ColorMenu
+        open={colorEdit !== null}
+        anchorRect={colorEdit?.rect ?? null}
+        current={colorEdit?.color}
+        onPick={(color) => {
+          if (colorEdit) void setLabelColor(colorEdit.id, color);
+        }}
+        onClose={() => setColorEdit(null)}
+      />
+    </>
+  );
+  const feed: ThreadFeedProps = {
+    messages: thread.messages,
+    selfEmail,
+    clientId,
+    forwardNotes: (id) => forwardsById.get(id)?.map((f) => forwardLabel(f, selfEmail)),
+    highlights: annotation?.highlights,
+    onHighlight: !embedded && selfEmail ? addHighlight : undefined,
+    onTicket: numerisk && !embedded && selfEmail ? (text) => openTicketPanel({ thread: ticketThread, selection: text, mode: "create" }) : undefined,
+    focus: messageFocus,
+  };
+
+  if (frame) {
+    return frame({
+      title: annotation?.title || subject || "(sans objet)",
+      starred,
+      toggleStar: () => void onToggleStar(),
+      quadrantPicker,
+      moreMenu,
+      addressList,
+      labels: {
+        items: current,
+        edit: (l, rect) => setColorEdit({ id: l.id, color: l.color, rect }),
+        remove: (id) => void mutate(id, "remove"),
+        add: openPicker,
+        addRef: triggerRef,
+      },
+      annotationBlock,
+      highlightBlock,
+      topSlot,
+      summaryBlock: summaryOpen || summaryBusy ? summaryBlock : null,
+      tourBlock,
+      feed,
+      afterThread,
+      composer:
+        clientId && replyParams.to
+          ? {
+              ref: composerRef,
+              writing: !composerIdle,
+              overlay: replyOverlay,
+              body: composerBody,
+              reply: () => {
+                // Le champ doit exister dans le geste même : iOS n'ouvre le clavier que là.
+                flushSync(() => setReplyOpen(true));
+                replyToSender();
+              },
+              replyAll:
+                hasCc || !allCcKnown
+                  ? () => {
+                      flushSync(() => setReplyOpen(true));
+                      applyReplyAll();
+                      focusComposer();
+                    }
+                  : null,
+              forward: onForward ? () => void onForwardClick() : null,
+              aiDraft: aiConfigured && onGenerateDrafts ? { run: onGenerateDrafts, busy: draftsBusy } : null,
+              questions: gridAvailable ? questions.length : 0,
+            }
+          : null,
+      dialogs: (
+        <>
+          {contactDialogs}
+          {shareDialog}
+          {labelMenus}
+        </>
+      ),
+    });
+  }
+
   return (
     // En pane (non-embed) : on remplit la hauteur du conteneur scrollable pour
     // que le composeur de réponse (spacer `flex-1` + sticky ci-dessous) soit
@@ -1531,17 +2520,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
                 </Button>
               </Tooltip>
             )}
-            {clientId && (
-              <MailEisenhowerPicker
-                onConvert={(q) => void convertToTodo(q)}
-                isBusy={convertBusy}
-                suggestedQuadrant={suggestedQuadrant}
-                currentQuadrant={quadrantOfLabels(
-                  labelIds,
-                  resolveTodoLabelIds(allLabels.map((l) => [l.id, l.name] as const)),
-                )}
-              />
-            )}
+            {quadrantPicker}
             {clientId && (
               <Tooltip content={`${starred ? "Retirer l'étoile" : "Mettre une étoile"} (${shortcutKey("star")})`}>
                 <Button
@@ -1564,348 +2543,18 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
             {clientId && !tunnel && (
               <TriageBar clientId={clientId} threadId={thread.id} onTriaged={onTriaged} onTriage={onTriage} can={can} />
             )}
-            {!embedded && (
-              <Popover isOpen={moreOpen} onOpenChange={setMoreOpen}>
-                <Tooltip content="Plus d'actions">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label="Plus d'actions"
-                    className="h-9 min-h-9 w-9 min-w-9 shrink-0"
-                  >
-                    <DotsThreeVertical size={18} aria-hidden />
-                  </Button>
-                </Tooltip>
-                <Popover.Content className="w-72 p-1">
-                  <Popover.Dialog className="outline-none">
-                    <div className="flex max-h-[70vh] flex-col gap-0.5 overflow-y-auto" onKeyDown={moveMenuFocus}>
-                      <p className="sn-eyebrow sn-eyebrow--compact px-3 pb-0.5 pt-2" aria-hidden>Suivre</p>
-                      {clientId && (
-                        <Button
-                          variant="ghost"
-                          onPress={() => {
-                            setMoreOpen(false);
-                            void onMarkUnread();
-                          }}
-                          className={MENU_ROW}
-                          aria-label="Marquer comme non lu"
-                        >
-                          <Envelope size={16} />
-                          <span className="flex-1 text-left">Non lu</span>
-                          <kbd className="text-xs max-md:hidden" style={{ color: "var(--text-muted)" }}>{shortcutKey("markUnread")}</kbd>
-                        </Button>
-                      )}
-                      {clientId && (
-                        <div className={MENU_COMPONENT_ROW}>
-                          <FollowupButton
-                            threadId={thread.id}
-                            subject={thread.messages[0]?.subject ?? ""}
-                            messageCount={thread.messages.length}
-                            defaultDays={settings.gmail.followupDays ?? 3}
-                            className={MENU_ROW}
-                          />
-                        </div>
-                      )}
-                      {selfEmail && (
-                        <>
-                          <p className="sn-eyebrow sn-eyebrow--compact px-3 pb-0.5 pt-2" aria-hidden>Pour toi seul</p>
-                          <Button
-                            variant="ghost"
-                            className={MENU_ROW}
-                            aria-label="Renommer l'objet pour toi"
-                            onPress={() => {
-                              setMoreOpen(false);
-                              setAnnotationEditing("title");
-                            }}
-                          >
-                            <PencilSimple size={16} />
-                            <span className="flex-1 text-left">Renommer l'objet</span>
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            className={MENU_ROW}
-                            aria-label={annotation?.note ? "Modifier ta note privée" : "Ajouter une note privée"}
-                            onPress={() => {
-                              setMoreOpen(false);
-                              setAnnotationEditing("note");
-                            }}
-                          >
-                            <NotePencil size={16} />
-                            <span className="flex-1 text-left">{annotation?.note ? "Modifier la note privée" : "Note privée"}</span>
-                          </Button>
-                        </>
-                      )}
-                      <p className="sn-eyebrow sn-eyebrow--compact px-3 pb-0.5 pt-2" aria-hidden>Capturer</p>
-                      {onToTask && can("todo") && (
-                        <Button
-                          variant="ghost"
-                          className={MENU_ROW}
-                          aria-label="En tâche, puis ranger"
-                          onPress={() => {
-                            setMoreOpen(false);
-                            onToTask();
-                          }}
-                        >
-                          <ListChecks size={16} />
-                          <span className="flex-1 text-left">En tâche, puis ranger</span>
-                          <kbd className="text-xs max-md:hidden" style={{ color: "var(--text-muted)" }}>{shortcutKey("toTask")}</kbd>
-                        </Button>
-                      )}
-                      {onCaptureNote && (
-                        <Button
-                          variant="ghost"
-                          className={MENU_ROW}
-                          aria-label="Capturer en note"
-                          onPress={() => {
-                            setMoreOpen(false);
-                            onCaptureNote();
-                          }}
-                        >
-                          <FilePlus size={16} />
-                          <span>Capturer en note</span>
-                        </Button>
-                      )}
-                      {onCaptureBase && (
-                        <Button
-                          variant="ghost"
-                          className={MENU_ROW}
-                          aria-label="Capturer dans une base"
-                          onPress={() => {
-                            setMoreOpen(false);
-                            onCaptureBase();
-                          }}
-                        >
-                          <Database size={16} />
-                          <span>Capturer dans une base</span>
-                        </Button>
-                      )}
-                      {correspondentMsg?.from.email && (
-                        <Button
-                          variant="ghost"
-                          className={MENU_ROW}
-                          aria-label="Créer ou compléter le contact"
-                          onPress={() => {
-                            // La modale vit hors du menu : ouverte dedans, le popover resterait par-dessus.
-                            setMoreOpen(false);
-                            setContactMsg(correspondentMsg);
-                          }}
-                        >
-                          <UserPlus size={16} />
-                          <span>Créer / compléter le contact</span>
-                        </Button>
-                      )}
-                      {correspondentMsg?.from.email && onOpenAttachments && (
-                        <Button
-                          variant="ghost"
-                          className={MENU_ROW}
-                          onPress={() => {
-                            setMoreOpen(false);
-                            onOpenAttachments(correspondentMsg.from);
-                          }}
-                        >
-                          <Paperclip size={16} />
-                          <span>Pièces jointes de {correspondentMsg.from.name || correspondentMsg.from.email}</span>
-                        </Button>
-                      )}
-                      <div className={MENU_COMPONENT_ROW}>
-                        <EmailToEventButton message={firstMsg} />
-                      </div>
-                      {aiConfigured && (
-                        <p className="sn-eyebrow sn-eyebrow--compact px-3 pb-0.5 pt-2" aria-hidden>IA</p>
-                      )}
-                      {aiConfigured && (
-                        <Button
-                          variant="ghost"
-                          onPress={() => {
-                            setMoreOpen(false);
-                            onSummaryClick();
-                          }}
-                          isDisabled={summaryBusy}
-                          className={MENU_ROW}
-                          aria-label="Résumer le fil avec l'IA locale"
-                        >
-                          {summaryBusy ? <Spinner size="sm" /> : <Sparkle size={16} />}
-                          <span>Résumer</span>
-                        </Button>
-                      )}
-                      {aiConfigured && (
-                        <div className={MENU_COMPONENT_ROW}>
-                          <ExtractActionsButton thread={aiThread} />
-                        </div>
-                      )}
-                      {clientId && aiConfigured && (
-                        <Button
-                          variant="ghost"
-                          onPress={() => {
-                            // La suggestion ouvre le bouton Todo de la barre directe.
-                            setMoreOpen(false);
-                            void runSuggestQuadrant();
-                          }}
-                          isDisabled={suggestBusy}
-                          className={MENU_ROW}
-                          aria-label="Suggérer un quadrant Eisenhower avec l'IA locale"
-                        >
-                          {suggestBusy ? <Spinner size="sm" /> : <Sparkle size={16} />}
-                          <span>Suggérer quadrant</span>
-                        </Button>
-                      )}
-                      <p className="sn-eyebrow sn-eyebrow--compact px-3 pb-0.5 pt-2" aria-hidden>Partager</p>
-                      {onForward && (
-                        <Button
-                          variant="ghost"
-                          onPress={() => {
-                            setMoreOpen(false);
-                            void onForwardClick();
-                          }}
-                          className={MENU_ROW}
-                          aria-label="Transférer le message"
-                        >
-                          <ArrowBendUpRight size={16} />
-                          <span className="flex-1 text-left">Transférer</span>
-                          <kbd className="text-xs max-md:hidden" style={{ color: "var(--text-muted)" }}>{shortcutKey("forward")}</kbd>
-                        </Button>
-                      )}
-                      {shareEnabled && shareAccount && (
-                        <Button
-                          variant="ghost"
-                          className={MENU_ROW}
-                          aria-label="Partager par lien"
-                          onPress={() => {
-                            setMoreOpen(false);
-                            setShareOpen(true);
-                          }}
-                        >
-                          <ShareNetwork size={16} />
-                          <span>Partager par lien</span>
-                        </Button>
-                      )}
-                      <Button
-                        variant="ghost"
-                        className={MENU_ROW}
-                        aria-label="Ouvrir le fil dans Gmail"
-                        onPress={() => {
-                          setMoreOpen(false);
-                          window.open(buildGmailThreadUrl(thread.id), "_blank", "noopener");
-                        }}
-                      >
-                        <ArrowSquareOut size={16} />
-                        <span>Ouvrir dans Gmail</span>
-                      </Button>
-                      {clientId && (
-                        <p className="sn-eyebrow sn-eyebrow--compact px-3 pb-0.5 pt-2" aria-hidden>Expéditeur</p>
-                      )}
-                      {clientId && correspondentMsg && (
-                        <div className={MENU_COMPONENT_ROW}>
-                          <UnsubscribeButton
-                            message={correspondentMsg}
-                            clientId={clientId}
-                            className={MENU_ROW}
-                            {...(onForward ? { onCompose: onForward } : {})}
-                            onBlockAndArchive={() => {
-                              blockSender(correspondentMsg.from.email);
-                              triageFromMenu("archive");
-                            }}
-                          />
-                        </div>
-                      )}
-                      {clientId && can("archive") && (
-                        <Button
-                          variant="ghost"
-                          className={MENU_ROW}
-                          aria-label="Ignorer ce fil"
-                          onPress={() => {
-                            setMoreOpen(false);
-                            muteThread(thread.id);
-                            triageFromMenu("archive");
-                          }}
-                        >
-                          <SpeakerSlash size={16} />
-                          <span className="flex-1 text-left">Ignorer ce fil</span>
-                          <kbd className="text-xs max-md:hidden" style={{ color: "var(--text-muted)" }}>{shortcutKey("mute")}</kbd>
-                        </Button>
-                      )}
-                      {clientId && can("spam") && (
-                        <Button
-                          variant="ghost"
-                          className={MENU_ROW}
-                          aria-label="Signaler comme spam"
-                          onPress={() => {
-                            setMoreOpen(false);
-                            triageFromMenu("spam");
-                          }}
-                        >
-                          <WarningOctagon size={16} />
-                          <span className="flex-1 text-left">Signaler comme spam</span>
-                          <kbd className="text-xs max-md:hidden" style={{ color: "var(--text-muted)" }}>{shortcutKey("spam")}</kbd>
-                        </Button>
-                      )}
-                      {clientId && correspondentMsg && (
-                        <Button
-                          variant="ghost"
-                          className={MENU_ROW}
-                          aria-label="Bloquer cet expéditeur"
-                          onPress={() => {
-                            setMoreOpen(false);
-                            blockSender(correspondentMsg.from.email);
-                            triageFromMenu("archive");
-                          }}
-                        >
-                          <UserMinus size={16} />
-                          <span>Bloquer l'expéditeur</span>
-                        </Button>
-                      )}
-                    </div>
-                  </Popover.Dialog>
-                </Popover.Content>
-              </Popover>
-            )}
+            {moreMenu}
           </div>,
           )}
         </div>
+        {contactDialogs}
         {/* En rédaction, l'en-tête se réduit à l'objet : la hauteur va au message lu. */}
-        <EnrichContactFromEmail message={contactMsg} onClose={() => setContactMsg(null)} />
-        <ContextMenu state={addrMenu.state} onClose={addrMenu.close} />
         {!embedded && addrGroups.length > 0 && !replyOpen && (
           <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 pl-0.5 text-xs" style={{ color: "var(--text-muted)" }}>
-            {addrGroups.map((g) => (
-              <span key={g.label} className="flex min-w-0 flex-wrap items-center gap-x-0.5">
-                <span className="mr-0.5 shrink-0">{g.label}</span>
-                {g.list.map((a) => (
-                  <AddressChip key={a.email} address={a} onMenu={(e) => openAddrMenu(e, a)} />
-                ))}
-              </span>
-            ))}
-            {aliasLabels.length > 0 && (
-              <span
-                className="ml-auto min-w-0 truncate pl-2 font-mono text-[11px]"
-                title="Adresse de réception"
-              >
-                reçu via {aliasLabels.map((l) => l.name).join(", ")}
-              </span>
-            )}
+            {addressList}
           </div>
         )}
-        {!embedded && (
-          <ShareDialog
-            isOpen={shareOpen}
-            onClose={() => setShareOpen(false)}
-            kind="email"
-            title={subject ?? ""}
-            owned={emailShare}
-            onStart={async () => {
-              const share = await createShareResource("email", subject ?? "", emailSnapshot(thread));
-              rememberEmailShare(share);
-              return share;
-            }}
-            onStop={async () => {
-              if (emailShare) await deleteShareResource(emailShare);
-              rememberEmailShare(null);
-              setShareOpen(false);
-            }}
-            onGone={() => rememberEmailShare(null)}
-            note="Le fil est publié tel qu'il est maintenant, sans pièces jointes. Les réponses suivantes n'y apparaîtront pas."
-          />
-        )}
+        {shareDialog}
         <div className={`flex-wrap items-center gap-1.5 ${replyOpen ? "hidden" : "flex"}`}>
           {current.map((l) => (
             <span
@@ -1978,16 +2627,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
 
       </div>
 
-      {!embedded && selfEmail && (
-        <ThreadAnnotations
-          accountId={selfEmail}
-          threadId={thread.id}
-          subject={subject ?? ""}
-          annotation={annotation}
-          editing={annotationEditing}
-          onEditingChange={setAnnotationEditing}
-        />
-      )}
+      {annotationBlock}
 
       {!embedded && selfEmail && (
         <MailTickets
@@ -1998,135 +2638,16 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
         />
       )}
 
-      {!embedded && selfEmail && annotation && annotation.highlights.length > 0 && (
-        <ThreadHighlights
-          highlights={annotation.highlights}
-          authorOf={(id) => {
-            const m = thread.messages.find((x) => x.id === id);
-            return m ? (classifyBubble(m.from.email, selfEmail) === "mine" ? "Moi" : m.from.name || m.from.email) : "";
-          }}
-          onJump={(id) => setMessageFocus((f) => ({ id, n: (f?.n ?? 0) + 1 }))}
-          onRemove={(h) =>
-            void saveAnnotation(selfEmail, thread.id, {
-              highlights: annotation.highlights.filter((x) => x !== h),
-            })
-          }
-        />
-      )}
+      {highlightBlock}
 
       {!embedded && topSlot}
 
-      {aiConfigured && !embedded && (
-        <div className="rounded-md border" style={{ borderColor: "var(--border-subtle)" }}>
-          <div className="flex min-h-7 items-center gap-1.5 pl-2 pr-1">
-            <Sparkle size={12} aria-hidden className="shrink-0" style={{ color: "var(--text-muted)" }} />
-            <span className="shrink-0 font-mono text-[10.5px] uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
-              Résumé IA
-            </span>
-            {!summaryOpen && listSummary && (
-              <span className="min-w-0 flex-1 truncate text-[12.5px]" style={{ color: "var(--text-secondary)" }} title={listSummary}>
-                {listSummary}
-              </span>
-            )}
-            {(summaryOpen || !listSummary) && <span className="flex-1" aria-hidden />}
-            {summaryOpen && summary !== null && !summaryBusy && (
-              <Tooltip content="Régénérer le résumé">
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  onPress={() => void runSummary()}
-                  aria-label="Régénérer le résumé"
-                  className="h-6 min-h-6 w-6 min-w-6"
-                >
-                  <ArrowsClockwise size={12} aria-hidden />
-                </Button>
-              </Tooltip>
-            )}
-            <Button
-              variant="ghost"
-              size="sm"
-              onPress={onSummaryClick}
-              isDisabled={summaryBusy}
-              aria-expanded={summaryOpen}
-              className="h-6 min-h-6 gap-1 px-1.5 text-[11.5px]"
-              style={{ color: "var(--text-secondary)" }}
-            >
-              {summaryBusy ? (
-                <Spinner size="sm" />
-              ) : summaryOpen ? (
-                <CaretUp size={11} aria-hidden />
-              ) : summary !== null ? (
-                <CaretRight size={11} aria-hidden />
-              ) : null}
-              {summaryOpen ? "Replier" : summary !== null ? "Afficher" : listSummary ? "Détailler" : "Générer"}
-            </Button>
-          </div>
-          {summaryOpen && (
-            <div className="border-t px-2.5 py-1.5" style={{ borderColor: "var(--border-subtle)" }}>
-              {summaryBusy ? (
-                <span className="text-[12.5px]" style={{ color: "var(--text-muted)" }}>
-                  Génération du résumé…
-                </span>
-              ) : summaryError ? (
-                <p role="alert" className="text-[12.5px]" style={{ color: "var(--danger)" }}>
-                  Résumé impossible : {summaryError}
-                </p>
-              ) : (
-                <p className="whitespace-pre-wrap break-words text-[13px]" style={{ color: "var(--text-secondary)" }}>
-                  {summary ?? "Aucun résumé pour le moment."}
-                </p>
-              )}
-            </div>
-          )}
-        </div>
-      )}
+      {summaryBlock}
 
-      {tour && (
-        // La relance part du fil de la demande : ailleurs, ses réponses échapperaient au compte.
-        <TourDeTable
-          tour={tour}
-          elsewhere={onGatherStray?.emails}
-          onRemind={!tour.threadId || tour.threadId === thread.id ? remind : onRemindElsewhere}
-        >
-          {onGatherStray && (
-            <Button variant="outline" size="sm" onPress={onGatherStray.run}>
-              Réunir {onGatherStray.count} réponse{onGatherStray.count > 1 ? "s" : ""} d'autres fils
-            </Button>
-          )}
-        </TourDeTable>
-      )}
-      <ThreadTrunk
-        messages={thread.messages}
-        selfEmail={selfEmail}
-        clientId={clientId}
-        forwardNotes={(id) => forwardsById.get(id)?.map((f) => forwardLabel(f, selfEmail))}
-        highlights={annotation?.highlights}
-        onHighlight={!embedded && selfEmail ? addHighlight : undefined}
-        onTicket={numerisk && !embedded && selfEmail ? (text) => openTicketPanel({ thread: ticketThread, selection: text, mode: "create" }) : undefined}
-        focus={messageFocus}
-        cold={cold}
-      />
+      {tourBlock}
+      <ThreadTrunk {...feed} cold={cold} />
 
-      {/* Sous le dernier message, près de la réponse : arrivé en différé, il ne décale pas la lecture. */}
-      {!embedded && onOpenThread && clientId && (
-        <RelatedThreads
-          clientId={clientId}
-          threadId={thread.id}
-          subject={thread.messages[0]?.subject ?? ""}
-          correspondent={correspondentMsg?.from}
-          onOpenThread={onOpenThread}
-        />
-      )}
-
-      <CommitmentsBanner
-        thread={thread}
-        accountId={selfEmail ?? ""}
-        selfEmails={aiThread.selfEmails ?? []}
-        onDraft={(text) => {
-          setReplyBody(text);
-          focusComposerText();
-        }}
-      />
+      {afterThread}
 
       {/* Mode embed : pas de composeur inline (on ne répond pas depuis un bloc
           note) → lien direct vers le fil dans Gmail à la place. */}
@@ -2214,402 +2735,12 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
               )}
             </div>
           ) : (
-          <>
-          {quickRepliesShown && (
-            <QuickRepliesRow
-              items={quick.items}
-              busy={quick.busy}
-              onPick={pickQuickReply}
-              onDismiss={quick.dismiss}
-              altShortcuts
-              className="mb-1.5"
-            />
-          )}
-          {gridAvailable && !composerCompact && !replyOverlay && (
-            <ReplyGrid
-              ref={gridRef}
-              questions={questions}
-              body={replyBody}
-              form={replyForm}
-              slots={slots}
-              onAnswer={answerQuestion}
-              onDone={leaveGrid}
-              onSend={() => void submitReply("send")}
-              onDismiss={() => {
-                setGridHidden(true);
-                leaveGrid();
-              }}
-              isMobile={isMobile}
-            />
-          )}
-          {gridAvailable && composerCompact && (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="mb-1 h-9 min-h-9 w-full justify-start gap-2 px-2 text-xs"
-              style={{ color: "var(--text-secondary)" }}
-              onPress={focusComposer}
-            >
-              <ListChecks size={15} aria-hidden />
-              Répondre aux <span className="font-mono tabular-nums">{questions.length}</span>
-              {questions.length > 1 ? "questions" : "question"}
-            </Button>
-          )}
-          {/* Desktop : la barre de format attend le premier mot, la hauteur reste au message lu. */}
-          {!composerCompact && (isMobile || replyBody.trim() !== "") && <ComposerToolbar
-            textareaRef={replyTaRef}
-            value={replyBody}
-            onChange={setReplyBody}
-            trailing={
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label="Insérer une image dans la réponse"
-                className="h-8 min-h-8 w-8 min-w-8"
-                onPress={() => replyFileImageRef.current?.click()}
-              >
-                <ImageIcon size={15} aria-hidden />
-              </Button>
-            }
-          />}
-          {/* textarea natif justifié : composeur inline (envoi ⌘/Ctrl+↵).
-              Auto-resize (cf. effet) → grandit avec le contenu, `min-height` =
-              base confortable (~3 lignes) pour qu'on voie ce qu'on écrit. */}
-          <div className={replyOverlay ? "relative flex min-h-0 flex-1 flex-col" : "relative"}>
-            {snippets.open && (
-              <SnippetPopup
-                matches={snippets.matches}
-                index={snippets.index}
-                onPick={snippets.accept}
-                placement={replyOverlay ? "bottom-2 left-2" : undefined}
-              />
-            )}
-          <textarea
-            ref={replyTaRef}
-            value={replyBody}
-            onChange={(e) => {
-              setReplyBody(e.target.value);
-            }}
-            onKeyDown={(e) => {
-              // La complétion de modèles passe en premier : quand la liste est
-              // ouverte, ↵ insère au lieu d'envoyer.
-              if (snippets.handleKeyDown(e)) return;
-              // e.code : sur Mac, ⌥1 produit « ¡ » dans e.key.
-              const quickIndex = e.altKey ? ["Digit1", "Digit2", "Digit3"].indexOf(e.code) : -1;
-              if (quickRepliesShown && quick.items[quickIndex]) {
-                e.preventDefault();
-                pickQuickReply(quick.items[quickIndex]);
-                return;
-              }
-              // ⌥P : suivre (ou non) la dernière promesse écrite.
-              const lastPromise = promises[promises.length - 1];
-              if (e.altKey && e.code === "KeyP" && lastPromise) {
-                e.preventDefault();
-                togglePromise(lastPromise.key);
-                return;
-              }
-              if (e.key === "Escape" && !replyBody.trim() && replyAttachments.length === 0) {
-                e.preventDefault();
-                setReplyOpen(false);
-                e.currentTarget.blur();
-                return;
-              }
-              if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                e.preventDefault();
-                if (!e.repeat) void submitReply("send");
-              }
-            }}
-            onKeyUp={snippets.refresh}
-            onClick={snippets.refresh}
-            onFocus={() => {
-              setReplyOpen(true);
-              setReplyEngaged(true);
-            }}
-            onPointerDown={() => setReplyEngaged(true)}
-            onBlur={snippets.close}
-            onPaste={(e) => {
-              // Coller une capture d'écran l'insère DANS la réponse.
-              const files = Array.from(e.clipboardData?.files ?? []);
-              if (files.length === 0) return;
-              e.preventDefault();
-              void insertInlineImages(files).then((handled) => {
-                if (!handled) void onPickReplyFiles(e.clipboardData?.files ?? null);
-              });
-            }}
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-              const files = Array.from(e.dataTransfer?.files ?? []);
-              if (files.length === 0) return;
-              e.preventDefault();
-              const images = files.filter((f) => isInlineImage(f.type));
-              const others = files.filter((f) => !isInlineImage(f.type));
-              if (images.length) void insertInlineImages(images);
-              if (others.length) {
-                void filesToAttachments(others).then((added) =>
-                  setReplyAttachments((prev) => [...prev, ...added]),
-                );
-              }
-            }}
-            placeholder={`Répondre à ${replyParams.to}…`}
-            className={`w-full resize-none overflow-y-auto rounded-lg border px-3 py-2 text-sm outline-none${replyOverlay ? " flex-1" : ""}`}
-            style={{
-              minHeight: composerCompact ? "2.5rem" : "4.5rem",
-              maxHeight: replyOverlay ? undefined : "45vh",
-              borderColor: "var(--border-subtle)",
-              background: "var(--surface-0, var(--background))",
-              color: "var(--text-primary)",
-            }}
-          />
-          </div>
-          {!composerCompact && <PromiseStrip promises={promises} followed={followed} onToggle={togglePromise} />}
-          {/* input file natif (exception justifiée : pas d'équivalent HeroUI). */}
-          <input
-            ref={replyFileRef}
-            type="file"
-            multiple
-            className="hidden"
-            onChange={(e) => {
-              void onPickReplyFiles(e.target.files);
-              e.target.value = "";
-            }}
-          />
-          <input
-            ref={replyFileImageRef}
-            type="file"
-            accept="image/*"
-            multiple
-            className="hidden"
-            onChange={(e) => {
-              void insertInlineImages(Array.from(e.target.files ?? []));
-              e.target.value = "";
-            }}
-          />
-          {replyNotice && (
-            <div
-              role="alert"
-              className="mt-1.5 flex items-center gap-2 rounded-md py-1 pl-3 pr-1 text-xs"
-              style={{
-                background: `var(--color-${replyNotice.tone}-50)`,
-                color: `var(--color-${replyNotice.tone}-700)`,
-              }}
-            >
-              <WarningCircle size={13} weight="bold" aria-hidden />
-              <span className="min-w-0 flex-1">{replyNotice.text}</span>
-              <Button
-                size="icon"
-                variant="ghost"
-                aria-label="Masquer le message"
-                className="sn-hit h-6 min-h-6 w-6 min-w-6"
-                onPress={() => setReplyNotice(null)}
-              >
-                <X size={11} />
-              </Button>
-            </div>
-          )}
-          {replyAttachments.length > 0 && (
-            <div className="mt-1.5 flex flex-wrap gap-1.5">
-              {replyAttachments.map((att, i) => (
-                <span
-                  key={`${att.filename}-${i}`}
-                  className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs"
-                  style={{
-                    borderColor: "var(--border-subtle)",
-                    backgroundColor: "var(--surface-2)",
-                    color: "var(--text-primary)",
-                  }}
-                >
-                  <Paperclip size={11} />
-                  <span className="max-w-[200px] truncate">{attachmentLabel(att)}</span>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    onPress={() => removeReplyAttachment(i)}
-                    aria-label={`Retirer ${att.filename}`}
-                    /* Icône petite mais zone cliquable ≥32px (cible tactile) ;
-                       marge négative pour ne pas gonfler la hauteur du chip. */
-                    className="-my-1.5 inline-flex h-8 min-h-8 w-8 min-w-8 shrink-0 items-center justify-center p-0"
-                  >
-                    <X size={11} />
-                  </Button>
-                </span>
-              ))}
-            </div>
-          )}
-          {!composerCompact && <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs" style={{ color: "var(--text-muted)" }}>
-              {!replyFieldsOpen && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="sn-hit h-auto min-h-6 min-w-0 justify-start px-1 text-left text-xs font-normal"
-                  style={{ color: "var(--text-muted)" }}
-                  aria-label="Modifier l'expéditeur et les destinataires"
-                  onPress={() => {
-                    setReplyFieldsOpen(true);
-                    requestAnimationFrame(() => document.getElementById(replyToId)?.focus());
-                  }}
-                >
-                  <span className="truncate">
-                    {replyFrom && `De : ${replyFrom} · `}À : {replyTo.join(", ") || "—"}
-                    {replyCc.length > 0 && ` · Cc : ${replyCc.join(", ")}`}
-                  </span>
-                </Button>
-              )}
-              {!allCcKnown && chosenRef.current !== "user" && (
-                <span role="status" className="flex shrink-0 items-center gap-1" style={{ color: "var(--color-warning-700)" }}>
-                  {ccFailedId === thread.id ? (
-                    <>
-                      Copies non vérifiées
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="sn-hit h-6 min-h-6 px-1.5 text-xs"
-                        onPress={() => void completeCc()}
-                      >
-                        Réessayer
-                      </Button>
-                    </>
-                  ) : (
-                    <>
-                      <Spinner size="sm" />
-                      Recherche des personnes en copie…
-                    </>
-                  )}
-                </span>
-              )}
-              <span className="hidden shrink-0 md:inline">⌘/Ctrl+↵ pour envoyer</span>
-            </div>
-            {replyFieldsOpen && (
-              <div className="flex basis-full flex-col">
-                <div className="flex items-center gap-2 border-b border-[var(--border-subtle)] py-0.5">
-                  <span className="w-6 shrink-0 text-xs text-[var(--text-muted)]">De</span>
-                  <FromSelect choices={fromChoices} value={replyFrom} onChange={setReplyFrom} />
-                </div>
-                <div className="sn-motion-colors flex items-start gap-2 border-b border-[var(--border-subtle)] focus-within:border-[var(--border-focus)]">
-                  <label htmlFor={replyToId} className="w-6 shrink-0 pt-2 text-xs text-[var(--text-muted)]">
-                    À
-                  </label>
-                  <ReplyCcField
-                    id={replyToId}
-                    messages={full.messages}
-                    value={replyTo}
-                    onChange={setReplyTo}
-                    input={replyToInput}
-                    onInputChange={setReplyToInput}
-                  />
-                </div>
-                <div className="sn-motion-colors flex items-start gap-2 border-b border-[var(--border-subtle)] focus-within:border-[var(--border-focus)]">
-                  <label htmlFor={replyCcId} className="w-6 shrink-0 pt-2 text-xs text-[var(--text-muted)]">
-                    Cc
-                  </label>
-                <ReplyCcField
-                  id={replyCcId}
-                  messages={full.messages}
-                  value={replyCc}
-                  onChange={setReplyCc}
-                  input={replyCcInput}
-                  onInputChange={setReplyCcInput}
-                />
-                </div>
-              </div>
-            )}
-            <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 md:shrink-0">
-              {aiConfigured && (
-                <Tooltip content="Proposer plusieurs brouillons (IA locale)">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    onPress={() => onGenerateDrafts?.()}
-                    isDisabled={draftsBusy || replyBusy}
-                    aria-label="Proposer plusieurs brouillons de réponse avec l'IA locale"
-                  >
-                    {draftsBusy ? <Spinner size="sm" /> : <MagicWand size={14} />}
-                  </Button>
-                </Tooltip>
-              )}
-              {replyAllPending && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onPress={applyReplyAll}
-                  aria-label="Répondre à tous : ajouter tous les participants du fil"
-                >
-                  Répondre à tous
-                </Button>
-              )}
-              <Tooltip content="Joindre des fichiers">
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  onPress={() => replyFileRef.current?.click()}
-                  aria-label="Joindre des fichiers"
-                >
-                  <Paperclip size={14} />
-                </Button>
-              </Tooltip>
-              <Tooltip content="Citer le message précédent">
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  onPress={insertQuote}
-                  aria-label="Citer le message précédent"
-                >
-                  <Quotes size={14} />
-                </Button>
-              </Tooltip>
-              <SendLaterButton
-                iconOnly
-                isDisabled={!replyBody.trim() || replyBusy}
-                onPick={(sendAt) => void submitReply("send", sendAt)}
-              />
-              <Button
-                variant="ghost"
-                size="sm"
-                className="flex items-center gap-1.5"
-                onPress={() => void submitReply("draft")}
-                isDisabled={(!replyBody.trim() && replyDraftFb.state === "idle") || replyBusy}
-              >
-                {replyDraftFb.state !== "idle" && (
-                  <FeedbackIcon state={replyDraftFb.state} error={replyDraftFb.error} size={14} idle={null} />
-                )}
-                Brouillon
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                className="flex items-center gap-1.5"
-                onPress={() => void submitReply("send")}
-                isDisabled={(!replyBody.trim() && replySendFb.state === "idle") || replyBusy}
-              >
-                <FeedbackIcon state={replySendFb.state} error={replySendFb.error} size={14} idle={<PaperPlaneTilt size={14} />} />
-                Envoyer
-              </Button>
-            </div>
-          </div>}
-          </>
+            composerBody
           )}
         </div>
       )}
 
-      <LabelPicker
-        open={pickerOpen}
-        anchorRect={anchorRect}
-        labels={addable}
-        takenNames={takenNames}
-        onPick={(id) => void mutate(id, "add")}
-        onCreate={(name) => void createAndApply(name)}
-        onClose={() => setPickerOpen(false)}
-      />
-
-      <ColorMenu
-        open={colorEdit !== null}
-        anchorRect={colorEdit?.rect ?? null}
-        current={colorEdit?.color}
-        onPick={(color) => {
-          if (colorEdit) void setLabelColor(colorEdit.id, color);
-        }}
-        onClose={() => setColorEdit(null)}
-      />
+      {labelMenus}
     </div>
   );
   },
@@ -2794,22 +2925,12 @@ const EMBER = "var(--sn-ember)";
  * message s'allume en braise quand la réponse t'attend (il n'est pas de toi).
  */
 // Le snippet Gmail embarque la citation (« De : X <…> », « Le … a écrit : ») : l'aperçu replié s'arrête avant.
-function stripQuotedTail(snippet: string): string {
+export function stripQuotedTail(snippet: string): string {
   const cut = snippet.search(/\s(De|From)\s?:\s|\sLe .{4,60} a écrit\s?:|\sOn .{4,60} wrote:/);
   return cut > 0 ? snippet.slice(0, cut) : snippet;
 }
 
-function ThreadTrunk({
-  messages,
-  selfEmail,
-  clientId,
-  forwardNotes,
-  highlights = [],
-  onHighlight,
-  onTicket,
-  focus,
-  cold = false,
-}: {
+export interface ThreadFeedProps {
   messages: EmailMessage[];
   selfEmail: string | undefined;
   clientId: string;
@@ -2819,23 +2940,36 @@ function ThreadTrunk({
   onTicket?: ((text: string) => void) | undefined;
   /** Saut demandé vers un message (n change à chaque demande, même message compris). */
   focus?: { id: string; n: number } | null;
-  cold?: boolean;
-}) {
+}
+
+/** Messages dépliés d'un fil : le dernier, ceux qu'on ouvre, et celui vers lequel on saute. */
+export function useOpenMessages({ messages, highlights = [], focus }: Pick<ThreadFeedProps, "messages" | "highlights" | "focus">) {
   const lastId = messages[messages.length - 1]?.id;
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set(lastId ? [lastId] : []));
-  const trunkRef = useRef<HTMLOListElement>(null);
+  const listRef = useRef<HTMLOListElement>(null);
   useEffect(() => {
     if (!focus) return;
     setOpen((prev) => (prev.has(focus.id) ? prev : new Set(prev).add(focus.id)));
     requestAnimationFrame(() =>
-      trunkRef.current?.querySelector(`[data-message-id="${CSS.escape(focus.id)}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" }),
+      listRef.current?.querySelector(`[data-message-id="${CSS.escape(focus.id)}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" }),
     );
   }, [focus]);
-  const marksOf = (id: string) => highlights.filter((h) => h.messageId === id).map((h) => h.text).join("\u0000");
   // Fil rechargé (réponse envoyée, nouveau message) : le nouveau dernier s'ouvre.
   useEffect(() => {
     if (lastId) setOpen((prev) => (prev.has(lastId) ? prev : new Set(prev).add(lastId)));
   }, [lastId]);
+  const toggle = (id: string) =>
+    setOpen((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  const marksOf = (id: string) => highlights.filter((h) => h.messageId === id).map((h) => h.text).join("\u0000");
+  return { open, toggle, openAll: () => setOpen(new Set(messages.map((m) => m.id))), listRef, marksOf };
+}
+
+function ThreadTrunk({ messages, selfEmail, clientId, forwardNotes, highlights, onHighlight, onTicket, focus, cold = false }: ThreadFeedProps & { cold?: boolean }) {
+  const { open, toggle: toggleMessage, openAll, listRef, marksOf } = useOpenMessages({ messages, highlights, focus });
   const closed = messages.filter((m) => !open.has(m.id)).length;
   const lastMine = messages.length > 0 && classifyBubble(messages[messages.length - 1]!.from.email, selfEmail) === "mine";
   const at = (m: EmailMessage | undefined) => new Date(m?.date ?? "").getTime();
@@ -2871,24 +3005,19 @@ function ThreadTrunk({
             size="sm"
             className="-mb-1.5 ml-auto h-7 px-2 font-mono text-[11px]"
             style={{ color: "var(--text-muted)" }}
-            onPress={() => setOpen(new Set(messages.map((m) => m.id)))}
+            onPress={openAll}
           >
             {closed} repliés · tout déplier
           </Button>
         )}
       </div>
-      <ol ref={trunkRef} className="flex flex-col">
+      <ol ref={listRef} className="flex flex-col">
         {messages.map((m, i) => {
           const kind = classifyBubble(m.from.email, selfEmail);
           const isLast = i === messages.length - 1;
           const hot = isLast && !lastMine;
           const isOpen = open.has(m.id);
-          const toggle = () =>
-            setOpen((prev) => {
-              const next = new Set(prev);
-              if (!next.delete(m.id)) next.add(m.id);
-              return next;
-            });
+          const toggle = () => toggleMessage(m.id);
           const who = kind === "mine" ? "moi" : m.from.name || m.from.email;
           const prev = messages[i - 1];
           // Délai de réponse : seulement quand la parole change de camp.
@@ -2982,30 +3111,27 @@ function ThreadTrunk({
   );
 }
 
-function MessageBubble({
-  message,
-  kind,
-  clientId,
-  forwardNotes,
-  onCollapse,
-  reply = "",
-  marks = "",
-  onHighlight,
-  onTicket,
-}: {
+const PROSE_STYLES = `<style>body{font-size:15px;line-height:1.62}#sn-root{padding:0!important}@media (max-width:420px){body{font-size:16px}}</style>`;
+
+interface MessageBodyOptions {
   message: EmailMessage;
-  kind: BubbleKind;
   clientId: string;
   forwardNotes?: Array<{ label: string; title: string }> | undefined;
-  onCollapse?: () => void;
-  /** Délai de réponse au message précédent (« 4 h »), vide s'il ne répond à personne. */
-  reply?: string;
   /** Passages surlignés de ce message, joints par \u0000. */
   marks?: string;
   onHighlight?: (text: string) => void;
   /** Crée un ticket Numérisk avec le passage sélectionné. */
   onTicket?: ((text: string) => void) | undefined;
-}) {
+  /** Texte de lecture : plus grand, en encre pleine. */
+  prose?: boolean;
+}
+
+/** Corps d'un message (HTML nettoyé ou texte, signature et citation repliées, pièces jointes) et ses gestes. */
+export function useMessageBody({ message, clientId, forwardNotes, marks = "", onHighlight, onTicket, prose = false }: MessageBodyOptions): {
+  content: ReactNode;
+  actions: ReactNode;
+  templated: boolean;
+} {
   // Dernière sélection dans ce message. Toucher le bouton efface la sélection avant le clic :
   // on la garde un instant pour qu'il sache encore quoi surligner.
   const [selected, setSelected] = useState("");
@@ -3017,12 +3143,8 @@ function MessageBubble({
   }, []);
   useEffect(() => () => window.clearTimeout(clearSelTimer.current), []);
   const plainRef = useRef<HTMLParagraphElement>(null);
-  const mine = kind === "mine";
-  const internal = kind === "internal";
-  const tint = mine ? null : senderTint(message.from.email || message.from.name);
   const files = message.attachments.filter((a) => !a.inline);
   const inlineImages = message.attachments.filter((a) => a.inline);
-  const date = `${reply ? `↩ ${reply} · ` : ""}${formatMailDateTime(message.date ?? "")}`;
   const senderEmail = message.from.email.trim().toLowerCase();
   const senderTrusted = useSyncExternalStore(
     subscribeImageSenders,
@@ -3080,6 +3202,209 @@ function MessageBubble({
     });
   const canCopy = Boolean(htmlParts?.body || body);
   const templated = htmlParts?.templated ?? false;
+  const actions = (
+    <>
+      {selected && onHighlight && (
+        <Tooltip content="Surligner la sélection, pour toi seul">
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label="Surligner la sélection"
+            className="sn-hit -my-1 h-6 min-h-6 gap-1 px-1.5 font-sans text-[11px]"
+            style={{ color: "var(--text-primary)" }}
+            onPress={() => {
+              onHighlight(selected.slice(0, 500));
+              setSelected("");
+            }}
+          >
+            <HighlighterCircle size={13} aria-hidden />
+            Surligner
+          </Button>
+        </Tooltip>
+      )}
+      {selected && onTicket && (
+        <Tooltip content="Créer un ticket Numérisk avec la sélection">
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label="Créer un ticket avec la sélection"
+            className="sn-hit -my-1 h-6 min-h-6 gap-1 px-1.5 font-sans text-[11px]"
+            style={{ color: "var(--text-primary)" }}
+            onPress={() => {
+              onTicket(selected);
+              setSelected("");
+            }}
+          >
+            <Kanban size={13} aria-hidden />
+            Ticket
+          </Button>
+        </Tooltip>
+      )}
+      {canCopy && (
+        <Tooltip content={copyFb.state === "success" ? "Copié" : (copyFb.error ?? "Copier le message")}>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="Copier le message"
+            className="sn-hit -my-1 -mr-1.5 h-6 min-h-6 w-6 min-w-6"
+            onPress={copyMessage}
+          >
+            <FeedbackIcon state={copyFb.state} error={copyFb.error} size={13} idle={<Copy size={13} />} />
+          </Button>
+        </Tooltip>
+      )}
+    </>
+  );
+  const content = (
+    <>
+      {htmlParts ? (
+        // La citation (historique) est séparée et repliée pour éviter les « blocs rémanents ».
+        <>
+          {htmlParts.blockedImages > 0 && (
+            <div className="mb-1.5 flex items-center gap-1 text-xs" style={{ color: "var(--text-muted)" }}>
+              <ImageIcon size={14} aria-hidden className="shrink-0" />
+              <span className="min-w-0 truncate">Images masquées</span>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-7 min-h-7 shrink-0 px-2 text-xs"
+                onPress={() => setShowImagesOnce(true)}
+              >
+                Afficher
+              </Button>
+              {senderEmail && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 min-h-7 shrink-0 px-2 text-xs"
+                  onPress={() => trustImageSender(senderEmail)}
+                >
+                  Toujours
+                </Button>
+              )}
+            </div>
+          )}
+          {htmlParts.body && (
+            <MailHtmlFrame
+              html={htmlParts.body}
+              styles={prose && !templated ? PROSE_STYLES + htmlParts.styles : htmlParts.styles}
+              templated={templated}
+              marks={marks}
+              onSelectText={onHighlight ? onSelectText : undefined}
+              className={templated ? (prose ? "rounded-md" : "-mx-3") : undefined}
+              style={{
+                color: prose ? "var(--text-primary)" : "var(--text-secondary)",
+                ...(templated && !prose && { width: "calc(100% + 1.5rem)", maxWidth: "none" }),
+              }}
+            />
+          )}
+          {htmlParts.signature && (
+            <CollapsibleHtml
+              openLabel="··· Afficher la signature"
+              closeLabel="Masquer la signature"
+              html={htmlParts.signature}
+              styles={htmlParts.styles}
+            />
+          )}
+          {htmlParts.quoted && (
+            <CollapsibleHtml
+              openLabel="··· Afficher la citation"
+              closeLabel="Masquer la citation"
+              html={htmlParts.quoted}
+              styles={htmlParts.styles}
+            />
+          )}
+        </>
+      ) : (
+        <>
+          {body && (
+            <p
+              ref={plainRef}
+              className={`whitespace-pre-wrap break-words ${prose ? "text-[15px] leading-[1.62] max-md:text-base max-md:leading-[1.62]" : "text-sm leading-relaxed"}`}
+              style={{ color: prose ? "var(--text-primary)" : "var(--text-secondary)" }}
+            >
+              {body}
+            </p>
+          )}
+          {!body && !quoted && !signature && (
+            <p className="text-sm italic" style={{ color: "var(--text-muted)" }}>
+              (message vide)
+            </p>
+          )}
+
+          {signature && (
+            <CollapsibleBlock openLabel="··· Afficher la signature" closeLabel="Masquer la signature" text={signature} />
+          )}
+          {quoted && (
+            <CollapsibleBlock openLabel="··· Afficher la citation" closeLabel="Masquer la citation" text={quoted} />
+          )}
+        </>
+      )}
+
+      {files.length > 0 && clientId && (
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {files.map((att) => (
+            <AttachmentChip key={att.attachmentId} attachment={att} clientId={clientId} />
+          ))}
+        </div>
+      )}
+      {inlineImages.length > 0 && clientId && (
+        <Collapsible
+          openLabel={`··· Afficher les images intégrées (${inlineImages.length})`}
+          closeLabel="Masquer les images intégrées"
+        >
+          <div className="mt-1 flex flex-wrap gap-1.5">
+            {inlineImages.map((att) => (
+              <AttachmentChip key={att.attachmentId} attachment={att} clientId={clientId} />
+            ))}
+          </div>
+        </Collapsible>
+      )}
+
+      {forwardNotes && forwardNotes.length > 0 && (
+        <div className="mt-1.5 flex flex-wrap gap-1">
+          {forwardNotes.map((note) => (
+            <Badge key={note.title} size="sm" variant="default" title={note.title} className="max-w-full gap-1">
+              <ArrowBendUpRight size={11} aria-hidden className="shrink-0" />
+              <span className="truncate">{note.label}</span>
+            </Badge>
+          ))}
+        </div>
+      )}
+    </>
+  );
+  return { content, actions, templated };
+}
+
+function MessageBubble({
+  message,
+  kind,
+  clientId,
+  forwardNotes,
+  onCollapse,
+  reply = "",
+  marks,
+  onHighlight,
+  onTicket,
+}: {
+  message: EmailMessage;
+  kind: BubbleKind;
+  clientId: string;
+  forwardNotes?: Array<{ label: string; title: string }> | undefined;
+  onCollapse?: () => void;
+  /** Délai de réponse au message précédent (« 4 h »), vide s'il ne répond à personne. */
+  reply?: string;
+  /** Passages surlignés de ce message, joints par \u0000. */
+  marks?: string;
+  onHighlight?: (text: string) => void;
+  /** Crée un ticket Numérisk avec le passage sélectionné. */
+  onTicket?: ((text: string) => void) | undefined;
+}) {
+  const { content, actions, templated } = useMessageBody({ message, clientId, forwardNotes, marks, onHighlight, onTicket });
+  const mine = kind === "mine";
+  const internal = kind === "internal";
+  const tint = mine ? null : senderTint(message.from.email || message.from.name);
+  const date = `${reply ? `↩ ${reply} · ` : ""}${formatMailDateTime(message.date ?? "")}`;
   return (
     <div className="flex">
       <div
@@ -3114,165 +3439,11 @@ function MessageBubble({
           </Button>
           <span className="flex shrink-0 items-center gap-1 font-mono text-[11px] tabular-nums" style={{ color: "var(--text-muted)" }}>
             {date}
-            {selected && onHighlight && (
-              <Tooltip content="Surligner la sélection, pour toi seul">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  aria-label="Surligner la sélection"
-                  className="sn-hit -my-1 h-6 min-h-6 gap-1 px-1.5 font-sans text-[11px]"
-                  style={{ color: "var(--text-primary)" }}
-                  onPress={() => {
-                    onHighlight(selected.slice(0, 500));
-                    setSelected("");
-                  }}
-                >
-                  <HighlighterCircle size={13} aria-hidden />
-                  Surligner
-                </Button>
-              </Tooltip>
-            )}
-            {selected && onTicket && (
-              <Tooltip content="Créer un ticket Numérisk avec la sélection">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  aria-label="Créer un ticket avec la sélection"
-                  className="sn-hit -my-1 h-6 min-h-6 gap-1 px-1.5 font-sans text-[11px]"
-                  style={{ color: "var(--text-primary)" }}
-                  onPress={() => {
-                    onTicket(selected);
-                    setSelected("");
-                  }}
-                >
-                  <Kanban size={13} aria-hidden />
-                  Ticket
-                </Button>
-              </Tooltip>
-            )}
-            {canCopy && (
-              <Tooltip content={copyFb.state === "success" ? "Copié" : (copyFb.error ?? "Copier le message")}>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label="Copier le message"
-                  className="sn-hit -my-1 -mr-1.5 h-6 min-h-6 w-6 min-w-6"
-                  onPress={copyMessage}
-                >
-                  <FeedbackIcon state={copyFb.state} error={copyFb.error} size={13} idle={<Copy size={13} />} />
-                </Button>
-              </Tooltip>
-            )}
+            {actions}
           </span>
         </div>
 
-        {htmlParts ? (
-          // La citation (historique) est séparée et repliée pour éviter les « blocs rémanents ».
-          <>
-            {htmlParts.blockedImages > 0 && (
-              <div className="mb-1.5 flex items-center gap-1 text-xs" style={{ color: "var(--text-muted)" }}>
-                <ImageIcon size={14} aria-hidden className="shrink-0" />
-                <span className="min-w-0 truncate">Images masquées</span>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="h-7 min-h-7 shrink-0 px-2 text-xs"
-                  onPress={() => setShowImagesOnce(true)}
-                >
-                  Afficher
-                </Button>
-                {senderEmail && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-7 min-h-7 shrink-0 px-2 text-xs"
-                    onPress={() => trustImageSender(senderEmail)}
-                  >
-                    Toujours
-                  </Button>
-                )}
-              </div>
-            )}
-            {htmlParts.body && (
-              <MailHtmlFrame
-                html={htmlParts.body}
-                styles={htmlParts.styles}
-                templated={templated}
-                marks={marks}
-                onSelectText={onHighlight ? onSelectText : undefined}
-                className={templated ? "-mx-3" : undefined}
-                style={{ color: "var(--text-secondary)", ...(templated && { width: "calc(100% + 1.5rem)", maxWidth: "none" }) }}
-              />
-            )}
-            {htmlParts.signature && (
-              <CollapsibleHtml
-                openLabel="··· Afficher la signature"
-                closeLabel="Masquer la signature"
-                html={htmlParts.signature}
-                styles={htmlParts.styles}
-              />
-            )}
-            {htmlParts.quoted && (
-              <CollapsibleHtml
-                openLabel="··· Afficher la citation"
-                closeLabel="Masquer la citation"
-                html={htmlParts.quoted}
-                styles={htmlParts.styles}
-              />
-            )}
-          </>
-        ) : (
-          <>
-            {body && (
-              <p ref={plainRef} className="whitespace-pre-wrap break-words text-sm leading-relaxed" style={{ color: "var(--text-secondary)" }}>
-                {body}
-              </p>
-            )}
-            {!body && !quoted && !signature && (
-              <p className="text-sm italic" style={{ color: "var(--text-muted)" }}>
-                (message vide)
-              </p>
-            )}
-
-            {signature && (
-              <CollapsibleBlock openLabel="··· Afficher la signature" closeLabel="Masquer la signature" text={signature} />
-            )}
-            {quoted && (
-              <CollapsibleBlock openLabel="··· Afficher la citation" closeLabel="Masquer la citation" text={quoted} />
-            )}
-          </>
-        )}
-
-        {files.length > 0 && clientId && (
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            {files.map((att) => (
-              <AttachmentChip key={att.attachmentId} attachment={att} clientId={clientId} />
-            ))}
-          </div>
-        )}
-        {inlineImages.length > 0 && clientId && (
-          <Collapsible
-            openLabel={`··· Afficher les images intégrées (${inlineImages.length})`}
-            closeLabel="Masquer les images intégrées"
-          >
-            <div className="mt-1 flex flex-wrap gap-1.5">
-              {inlineImages.map((att) => (
-                <AttachmentChip key={att.attachmentId} attachment={att} clientId={clientId} />
-              ))}
-            </div>
-          </Collapsible>
-        )}
-
-        {forwardNotes && forwardNotes.length > 0 && (
-          <div className="mt-1.5 flex flex-wrap gap-1">
-            {forwardNotes.map((note) => (
-              <Badge key={note.title} size="sm" variant="default" title={note.title} className="max-w-full gap-1">
-                <ArrowBendUpRight size={11} aria-hidden className="shrink-0" />
-                <span className="truncate">{note.label}</span>
-              </Badge>
-            ))}
-          </div>
-        )}
+        {content}
       </div>
     </div>
   );

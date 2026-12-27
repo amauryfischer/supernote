@@ -119,7 +119,7 @@ function coolLabel(cool: MailCool): string {
 }
 
 // Relais stable vers le dernier rappel reçu : une ligne mémoïsée n'appelle jamais une page périmée.
-function useRelay<A extends unknown[]>(fn: ((...args: A) => void) | undefined): ((...args: A) => void) | undefined {
+export function useRelay<A extends unknown[]>(fn: ((...args: A) => void) | undefined): ((...args: A) => void) | undefined {
   const ref = useRef(fn);
   ref.current = fn;
   const relay = useCallback((...args: A) => ref.current?.(...args), []);
@@ -162,7 +162,7 @@ type ListEntry =
 
 // Logo du domaine expéditeur (cache navigateur 7 j) ; domaine inconnu = globe 16 px de Google → initiales.
 // shortcut: garde les 2 derniers labels, rate les suffixes type co.uk ; passer à une liste PSL si ça gêne.
-function senderLogoUrl(email: string): string | undefined {
+export function senderLogoUrl(email: string): string | undefined {
   const domain = email.slice(email.lastIndexOf("@") + 1).toLowerCase().split(".").slice(-2).join(".");
   if (!domain.includes(".") || PUBLIC_DOMAINS.has(domain)) return undefined;
   return `https://t1.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=https://${domain}&size=64`;
@@ -1125,7 +1125,7 @@ function RowAction({ label, onPress, children, accent }: { label: string; onPres
  * ligne `single` propose ouvrir / étoile / lu-non lu / ajouter un tag / → Todo
  * (4 quadrants) / triage (Fait/Reporter/Supprimer) ; un groupe → « Ouvrir ».
  */
-function MailRowContextMenu({
+export function MailRowContextMenu({
   x,
   y,
   row,
@@ -1138,6 +1138,8 @@ function MailRowContextMenu({
   onMarkRead,
   onApplyLabel,
   onRestore,
+  onTask,
+  onRemind,
   userLabels,
 }: {
   x: number;
@@ -1152,6 +1154,8 @@ function MailRowContextMenu({
   onMarkRead?: (row: OverlayRow, read: boolean) => void;
   onApplyLabel?: (threadId: string, labelId: string) => void;
   onRestore?: (row: OverlayRow) => void;
+  onTask?: (row: OverlayRow) => void;
+  onRemind?: { label: string; run: (row: OverlayRow) => void };
   userLabels?: Map<string, string>;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -1242,6 +1246,8 @@ function MailRowContextMenu({
           onClick={() => run(() => onMarkRead(row, unread))}
         />
       )}
+      {single && onTask && <CtxItem label="En tâche, puis ranger" onClick={() => run(() => onTask(row))} />}
+      {single && onRemind && <CtxItem label={onRemind.label} onClick={() => run(() => onRemind.run(row))} />}
       {single && onApplyLabel && addableLabels.length > 0 && (
         <>
           <CtxSep />
