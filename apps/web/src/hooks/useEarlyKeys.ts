@@ -4,7 +4,7 @@ import { ownsKeyboard } from "@/components/mail/useMailKeyboard";
 /**
  * Panneau ouvert au clavier : tant que le focus n'y est pas, les lettres tapées resteraient des raccourcis
  * de la page (`e` archive). Elles sont retenues dès `hold()`, puis rendues au premier champ de `panel` qui
- * prend le focus. Jusqu'à `release()`, une frappe sans destinataire ne va plus à la page.
+ * prend le focus, un collage compris. Jusqu'à `release()`, une frappe sans destinataire ne va plus à la page.
  */
 export function useEarlyKeys(panel: string, onEscape: () => void): { hold: () => void; release: () => void } {
   /** null : rien d'ouvert ; `text` null : déjà rendu au champ ; `opener` : la touche d'ouverture peut être encore tenue. */
@@ -28,6 +28,13 @@ export function useEarlyKeys(panel: string, onEscape: () => void): { hold: () =>
         else if (e.key === "Backspace") now.text = now.text.slice(0, -1);
       }
     };
+    const onPaste = (e: ClipboardEvent) => {
+      const now = held.current;
+      if (!now || now.text === null || ownsKeyboard(e.target)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      now.text += (e.clipboardData?.getData("text") ?? "").replace(/\s+/g, " ");
+    };
     const onFocus = (e: FocusEvent) => {
       const el = e.target instanceof Element && e.target.closest(panel) ? e.target : null;
       if (!el || !held.current) return;
@@ -41,9 +48,11 @@ export function useEarlyKeys(panel: string, onEscape: () => void): { hold: () =>
       });
     };
     window.addEventListener("keydown", onKey, true);
+    window.addEventListener("paste", onPaste, true);
     window.addEventListener("focusin", onFocus, true);
     return () => {
       window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("paste", onPaste, true);
       window.removeEventListener("focusin", onFocus, true);
     };
   }, [panel]);

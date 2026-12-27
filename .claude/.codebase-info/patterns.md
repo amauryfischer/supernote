@@ -118,7 +118,7 @@ L'utilisateur refuse les toasts de confirmation. `apps/web/src/lib/action-feedba
 
 Tout raccourci passe par `useShortcut(s)` (`lib/keyboard/`), écouteur unique en capture dans `ShortcutProvider`. Séquences « g m » (espace entre les pas, repère « g … » à l'écran), touches simples coupées dans un champ, un menu/listbox ouvert ou sous une modale (`aria-modal`). Un handler qui renvoie `false` laisse passer la touche : c'est ainsi que `j`/`k` (`lib/keyboard/list-cursor.ts`, lignes marquées `data-kb-item`) cèdent au clavier du mail, qui garde son propre écouteur (`useMailKeyboard`, accords `g i/t/s`). Raccourcis de navigation = champ `shortcut` de `NAV_ITEMS` (`lib/navigation/catalog.ts`), affiché dans le rail et la palette. Aide `Ctrl+/` générée depuis le registre ; `;` pose des lettres d'accès (`components/command/LetterHints.tsx`). Couvert par `tests/e2e/25-navigation-clavier.spec.ts`.
 
-Panneau ouvert par une touche : `hooks/useEarlyKeys.ts` retient ce qui est tapé avant que son champ ait le focus, puis le lui rend. `hold()` à l'ouverture, `release()` à la fermeture, sélecteur du panneau en argument (exemple : `TicketPanelHost`).
+Panneau ouvert par une touche : `hooks/useEarlyKeys.ts` retient ce qui est tapé ou collé avant que son champ ait le focus, puis le lui rend. `hold()` à l'ouverture, `release()` à la fermeture, sélecteur du panneau en argument (exemple : `TicketPanelHost`).
 
 ## ⚠️ Deux versions de zod coexistent
 
