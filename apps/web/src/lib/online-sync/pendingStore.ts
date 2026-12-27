@@ -82,6 +82,57 @@ export function savePendingOps(vaultKey: string, ops: EntityOp[]): PendingSaveRe
   return "overflow";
 }
 
+/** Note modifiée ici, trop lourde pour le serveur : elle reste dans le coffre, les autres appareils gardent l'ancienne version. */
+export interface TooLargeOp {
+  entityId: string;
+  path: string;
+  ts: number;
+}
+
+const TOO_LARGE_KEY = "supernote.onlineSync.tooLarge";
+const TOO_LARGE_EVENT = "supernote:sync-too-large";
+
+/** Salon vu d'un coffre local ; `mount` : salon monté dans ce coffre. */
+export const localRoomKey = (vaultId: string, room: string, mount = false) => `${vaultId}|${mount ? "mount" : "main"}|${room}`;
+
+function readTooLarge(): Record<string, TooLargeOp[]> {
+  try {
+    return (JSON.parse(localStorage.getItem(TOO_LARGE_KEY) ?? "{}") as Record<string, TooLargeOp[]> | null) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+export const loadTooLarge = (roomKey: string): TooLargeOp[] => readTooLarge()[roomKey] ?? [];
+
+export function saveTooLarge(roomKey: string, list: TooLargeOp[]): void {
+  const all = readTooLarge();
+  if (list.length > 0) all[roomKey] = list;
+  else delete all[roomKey];
+  try {
+    localStorage.setItem(TOO_LARGE_KEY, JSON.stringify(all));
+  } catch (err) {
+    console.warn("[online-sync] note trop lourde non signalée", err);
+  }
+  window.dispatchEvent(new CustomEvent(TOO_LARGE_EVENT));
+}
+
+export function subscribeTooLarge(cb: () => void): () => void {
+  window.addEventListener(TOO_LARGE_EVENT, cb);
+  return () => window.removeEventListener(TOO_LARGE_EVENT, cb);
+}
+
+/** Message de statut pour ce coffre : son salon et ceux qu'il monte. */
+export function tooLargeMessage(vaultId: string, mainRoom: string): string | null {
+  const paths = Object.entries(readTooLarge())
+    .filter(([key]) => key === localRoomKey(vaultId, mainRoom) || key.startsWith(localRoomKey(vaultId, "", true)))
+    .flatMap(([, list]) => list.map((o) => o.path));
+  if (paths.length === 0) return null;
+  return paths.length === 1
+    ? `« ${paths[0]} » dépasse 32 Mo : ses modifications restent sur cet appareil.`
+    : `${paths.length} notes dépassent 32 Mo, leurs modifications restent sur cet appareil : ${paths.slice(0, 3).join(", ")}${paths.length > 3 ? "…" : ""}`;
+}
+
 /** Drop the journal (after a successful push of everything). */
 export function clearPendingOps(vaultKey: string): void {
   try {

@@ -22,7 +22,7 @@
 
 import type { EntityOp, StoredOp, SyncInfo, PullResponse, PushResponse, SyncStreamEvent } from "@supernote/sync";
 import { dedupeByOpId, rejectOwnOps, maxSeq } from "@supernote/sync";
-import { standingDeletes } from "./pendingStore";
+import { standingDeletes, type TooLargeOp } from "./pendingStore";
 
 export type OnlineSyncStatus =
   | "disabled" // not configured / turned off
@@ -59,12 +59,27 @@ export interface OnlineSyncClientOptions {
     /** "overflow" → only deletes were kept; client schedules a re-seed. */
     save: (ops: EntityOp[]) => "ok" | "overflow";
   };
+  /** Ops reçues que le worker a refusées : gardées hors du curseur, rejouées plus tard. */
+  refused: {
+    load: () => Promise<StoredOp[]>;
+    add: (ops: StoredOp[]) => Promise<void>;
+    remove: (opIds: string[]) => Promise<void>;
+  };
+  /** Modifications locales que le serveur ne peut pas recevoir : nommées dans le statut, jamais envoyées. */
+  tooLarge: {
+    load: () => TooLargeOp[];
+    save: (list: TooLargeOp[]) => void;
+  };
 }
 
 const PUSH_DEBOUNCE_MS = 800;
 // Une rafale (dossier renommé) émet une op par note : une seule écriture du journal pour toutes.
 const PERSIST_DELAY_MS = 300;
 const MAX_REFUSALS = 3;
+// Lot refusé en entier : sans doute le disque, pas les ops. Le curseur attend ~3 min avant la mise en file.
+const MAX_GENERAL_REFUSALS = 10;
+const REPLAY_BASE_MS = 60_000;
+const REPLAY_MAX_MS = 15 * 60_000;
 const SEED_CATCHUP_MS = 60_000;
 const RECONNECT_BASE_MS = 2_000;
 const RECONNECT_MAX_MS = 30_000;
@@ -89,7 +104,10 @@ export class OnlineSyncClient {
   /** Le journal a débordé mais pushBuffer a encore tout : une fois envoyé, plus besoin de renvoi complet. */
   private journalPartial = false;
   private pushing: Promise<void> = Promise.resolve();
-  private applying: Promise<void> = Promise.resolve();
+  private applying: Promise<void>;
+  private refused: StoredOp[] = [];
+  private replayTimer: ReturnType<typeof setTimeout> | null = null;
+  private replayAttempt = 0;
   /** Dernier événement du flux, pings compris : un flux muet au-delà de deux pings est mort. */
   private lastEventAt = 0;
 
@@ -102,6 +120,7 @@ export class OnlineSyncClient {
     // precisely so a closed tab doesn't lose its last edits.
     const leftovers = opts.pending.load();
     if (leftovers.length > 0) this.pushBuffer.push(...leftovers);
+    this.applying = this.loadRefused();
   }
 
   /** Persist the current in-memory buffer; on overflow schedule a re-seed. */
@@ -120,6 +139,7 @@ export class OnlineSyncClient {
     }
     this.pushBuffer = standingDeletes(this.pushBuffer);
     this.seeded = false;
+    this.journalPartial = false;
     console.warn("[online-sync] pending journal overflow — full re-seed scheduled");
   }
 
@@ -217,7 +237,10 @@ export class OnlineSyncClient {
       }
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
-    return null;
+    if (this.refused.length === 0) return null;
+    this.applying = this.applying.then(() => this.replayRefused());
+    await this.applying;
+    return this.refused.length > 0 ? `${this.refused.length} modification(s) reçue(s) refusée(s) par ce disque, nouvel essai à la prochaine passe` : null;
   }
 
   stop(): void {
@@ -227,6 +250,8 @@ export class OnlineSyncClient {
     document.removeEventListener("visibilitychange", this.onHide);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.pushTimer) clearTimeout(this.pushTimer);
+    if (this.replayTimer) clearTimeout(this.replayTimer);
+    this.replayTimer = null;
     this.reconnectTimer = null;
     this.pushTimer = null;
     if (this.es) {
@@ -239,12 +264,35 @@ export class OnlineSyncClient {
   /** Queue local ops for the next push batch. Stamps the device clientId. */
   enqueue(ops: EntityOp[]): void {
     if (this.stopped || ops.length === 0) return;
-    for (const op of ops) this.pushBuffer.push({ ...op, clientId: this.opts.clientId });
+    const sendable = this.sendable(ops);
+    if (sendable.length === 0) return;
+    for (const op of sendable) this.pushBuffer.push({ ...op, clientId: this.opts.clientId });
     // Journal BEFORE the push: a tab killed before the server's ack must not
     // lose the op (next session re-pushes it; server dedupes by opId).
     this.persistTimer ??= setTimeout(() => this.persistBuffer(), PERSIST_DELAY_MS);
     if (this.pushTimer) clearTimeout(this.pushTimer);
     this.pushTimer = setTimeout(() => void this.flush(), PUSH_DEBOUNCE_MS);
+  }
+
+  /**
+   * Écarte et note les ops trop lourdes pour le serveur : une seule bloquait tout l'envoi. Leur contenu reste dans le
+   * coffre, et une version plus légère ou une suppression de la même note efface l'alerte.
+   */
+  private sendable(ops: EntityOp[]): EntityOp[] {
+    const before = this.opts.tooLarge.load();
+    const list = new Map(before.map((o) => [o.entityId, o]));
+    let changed = false;
+    const kept = ops.filter((op) => {
+      if (!exceedsServerLimit(op)) {
+        changed = list.delete(op.entityId) || changed;
+        return true;
+      }
+      list.set(op.entityId, { entityId: op.entityId, path: op.payload?.filePath ?? op.entityId, ts: op.ts });
+      changed = true;
+      return false;
+    });
+    if (changed) this.opts.tooLarge.save([...list.values()]);
+    return kept;
   }
 
   /**
@@ -363,8 +411,15 @@ export class OnlineSyncClient {
       // Advance the cursor past EVERYTHING (incl. our own echoes) so we never
       // re-pull, but only apply peers' ops.
       const highest = maxSeq(incoming, this.seq);
-      const toApply = dedupeByOpId(rejectOwnOps(incoming, this.opts.clientId));
+      const fresh = rejectOwnOps(incoming, this.opts.clientId);
+      // Les ops en attente des mêmes entités repassent d'abord, dans l'ordre du serveur.
+      const entities = new Set(fresh.map((op) => op.entityId));
+      const toApply = dedupeByOpId([...this.refused.filter((op) => entities.has(op.entityId)), ...fresh]);
       if (toApply.length > 0) await this.applyUntilSettled(toApply);
+      if (this.stopped) return;
+      const tooLarge = this.opts.tooLarge.load();
+      const standing = tooLarge.filter((o) => !fresh.some((op) => op.entityId === o.entityId && op.ts >= o.ts));
+      if (standing.length < tooLarge.length) this.opts.tooLarge.save(standing);
       // A continuation resumed AFTER stop() must not touch the persisted
       // cursor: the config may already belong to ANOTHER room (vault switch),
       // and seq is a server-global sequence — writing room A's seq into room
@@ -378,40 +433,124 @@ export class OnlineSyncClient {
   }
 
   /**
-   * Rend la main quand chaque op est appliquée, ou abandonnée après MAX_REFUSALS échecs face à un
-   * worker qui répond. Un worker muet fait attendre : avancer le curseur perdrait ses ops pour cet appareil.
+   * Rend la main quand chaque op est appliquée, ou mise en file durable après plusieurs refus d'un worker qui répond.
+   * Un worker muet ou une file impossible à écrire fait attendre : avancer le curseur perdrait les ops.
    */
-  private async applyUntilSettled(ops: EntityOp[]): Promise<void> {
+  private async applyUntilSettled(ops: StoredOp[]): Promise<void> {
+    const total = ops.length;
     let refusals = 0;
     for (let attempt = 0; !this.stopped; attempt++) {
       let answered = false;
       try {
         const failed = new Set(await this.opts.applyOps(ops));
         answered = true;
-        ops = ops.filter((op) => failed.has(op.opId));
+        ops = await this.release(ops, failed);
         if (ops.length === 0) return;
       } catch (err) {
         console.warn(`[online-sync] applyOps failed (${ops.length} op(s))`, err);
       }
       if (this.stopped) return;
-      const workerAlive =
-        answered ||
-        (await this.opts.applyOps([]).then(
-          () => true,
-          () => false,
-        ));
+      const workerAlive = answered || (await this.workerAnswers());
       if (workerAlive && !answered && ops.length > 1) {
         const mid = ops.length >> 1;
         await this.applyUntilSettled(ops.slice(0, mid));
         await this.applyUntilSettled(ops.slice(mid));
         return;
       }
-      if (workerAlive && ++refusals >= MAX_REFUSALS) {
-        console.error("[online-sync] op(s) abandonnée(s) sur cet appareil", ops.map((op) => `${op.opId} ${op.entityId}`));
-        return;
-      }
+      const general = ops.length === total && new Set(ops.map((op) => op.entityId)).size > 1;
+      const limit = general ? MAX_GENERAL_REFUSALS : MAX_REFUSALS;
+      if (workerAlive && ++refusals >= limit && (await this.park(ops))) return;
       await new Promise((resolve) => setTimeout(resolve, backoffMs(attempt)));
     }
+  }
+
+  private workerAnswers(): Promise<boolean> {
+    return this.opts.applyOps([]).then(
+      () => true,
+      () => false,
+    );
+  }
+
+  /** Sort de la file ce qui est passé ou remplacé par une op suivante de la même entité ; rend ce qui reste refusé. */
+  private async release(ops: StoredOp[], failed: Set<string>): Promise<StoredOp[]> {
+    const appliedTs = new Map<string, number>();
+    const left = [...ops]
+      .reverse()
+      .filter((op) => {
+        const later = appliedTs.get(op.entityId) ?? -Infinity;
+        if (failed.has(op.opId)) return later < op.ts;
+        appliedTs.set(op.entityId, Math.max(later, op.ts));
+        return false;
+      })
+      .reverse();
+    if (this.refused.length === 0 || this.stopped) return left;
+    const tried = new Set(ops.map((op) => op.opId));
+    for (const op of left) tried.delete(op.opId);
+    const settled = this.refused.filter((op) => tried.has(op.opId)).map((op) => op.opId);
+    if (settled.length === 0) return left;
+    this.refused = this.refused.filter((op) => !tried.has(op.opId));
+    this.replayAttempt = 0;
+    // Échec sans conséquence : rejouée au prochain démarrage, une op déjà appliquée ne change rien.
+    await this.opts.refused.remove(settled).catch((err: unknown) => console.warn("[online-sync] file des refus", err));
+    return left;
+  }
+
+  /** Faux si la file durable n'a pas pu être écrite. */
+  private async park(ops: StoredOp[]): Promise<boolean> {
+    const known = new Set(this.refused.map((op) => op.opId));
+    const added = ops.filter((op) => !known.has(op.opId));
+    if (added.length > 0) {
+      try {
+        await this.opts.refused.add(added);
+      } catch (err) {
+        console.warn("[online-sync] file des refus impossible à écrire, curseur retenu", err);
+        return false;
+      }
+      if (this.stopped) return true;
+      this.refused = [...this.refused, ...added];
+      console.error("[online-sync] op(s) refusée(s), à rejouer", added.map((op) => `${op.opId} ${op.entityId}`));
+    }
+    this.scheduleReplay();
+    return true;
+  }
+
+  private async loadRefused(): Promise<void> {
+    try {
+      this.refused = await this.opts.refused.load();
+    } catch (err) {
+      console.warn("[online-sync] file des refus illisible", err);
+    }
+    await this.replayRefused();
+  }
+
+  private scheduleReplay(): void {
+    if (this.stopped || this.replayTimer || this.refused.length === 0) return;
+    this.replayTimer = setTimeout(
+      () => {
+        this.replayTimer = null;
+        this.applying = this.applying.then(() => this.replayRefused());
+      },
+      Math.min(REPLAY_BASE_MS * 2 ** this.replayAttempt++, REPLAY_MAX_MS),
+    );
+  }
+
+  /** Une op à la fois : celle qui fait échouer l'appel entier ne retient pas les autres. */
+  private async replayRefused(): Promise<void> {
+    const ops = this.refused;
+    const failed = new Set<string>();
+    for (const [i, op] of ops.entries()) {
+      if (this.stopped) return;
+      try {
+        for (const id of await this.opts.applyOps([op])) failed.add(id);
+      } catch {
+        failed.add(op.opId);
+        if (await this.workerAnswers()) continue;
+        for (const rest of ops.slice(i)) failed.add(rest.opId);
+        break;
+      }
+    }
+    await this.release(ops, failed);
+    this.scheduleReplay();
   }
 
   private async seed(): Promise<void> {
@@ -440,12 +579,13 @@ export class OnlineSyncClient {
       // Par paquets : l'instantané porte les scènes de canvas, et un seul POST
       // dépassait la limite de 32 Mo du serveur. Il dédoublonne par opId, donc un
       // paquet renvoyé au prochain essai est sans effet.
-      for (const chunk of chunkBySize(ops, PUSH_CHUNK_BYTES)) {
+      for (const chunk of chunkBySize(this.sendable(ops), PUSH_CHUNK_BYTES)) {
         await this.postOps(chunk.map((op) => ({ ...op, clientId: this.opts.clientId })));
         if (this.stopped) return;
       }
       if (this.stopped) return;
-      if (this.seeded) this.opts.onSeeded();
+      // Journal partiel : ses ops ne sont qu'en mémoire, `pushPending` marquera l'envoi complet une fois qu'elles sont parties.
+      if (this.seeded && !this.journalPartial) this.opts.onSeeded();
       console.info(`[online-sync] seeded ${ops.length} entit(y/ies) to the server`);
     } catch (err) {
       this.seeded = false;
@@ -528,6 +668,14 @@ export async function changeVaultPassword(
 }
 
 const PUSH_CHUNK_BYTES = 4 * 1024 * 1024;
+// Limite de corps de `readBody` côté serveur (sync-backend.mjs), moins l'enveloppe de la requête.
+const MAX_OP_BYTES = 32 * 1024 * 1024 - 64 * 1024;
+
+function exceedsServerLimit(op: EntityOp): boolean {
+  const json = JSON.stringify(op);
+  // Au plus 3 octets UTF-8 par caractère : n'encode que ce qui peut dépasser.
+  return json.length * 3 > MAX_OP_BYTES && new TextEncoder().encode(json).byteLength > MAX_OP_BYTES;
+}
 
 function chunkBySize(ops: EntityOp[], maxBytes: number): EntityOp[][] {
   const chunks: EntityOp[][] = [];

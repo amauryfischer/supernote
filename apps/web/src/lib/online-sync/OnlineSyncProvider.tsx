@@ -26,10 +26,11 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import type { EntityOp } from "@supernote/sync";
 import { useVault } from "@/lib/pwa/PwaVaultSetup";
-import { onWorkerMessage } from "@/lib/trpc/browser-link";
+import { getLastVaultReady, onWorkerMessage } from "@/lib/trpc/browser-link";
 import { trpcVanillaClient } from "@/lib/trpc/client";
 import { MAIL_MIRROR_RECEIVED_EVENT } from "@/lib/mail-mirror";
 import {
@@ -41,7 +42,16 @@ import {
   type OnlineSyncConfig,
 } from "./config-storage";
 import { isCloudVaultActive } from "@/lib/trpc/client";
-import { loadPendingOps, savePendingOps } from "./pendingStore";
+import {
+  loadPendingOps,
+  loadTooLarge,
+  localRoomKey,
+  savePendingOps,
+  saveTooLarge,
+  subscribeTooLarge,
+  tooLargeMessage,
+} from "./pendingStore";
+import { refusedStore } from "./refusedStore";
 import { OnlineSyncClient, type OnlineSyncStatus } from "./client";
 import { attachmentUpload, noteAppliedBatch, retryParked, retryUploads, scheduleUpload } from "./attachment-bytes";
 
@@ -205,6 +215,7 @@ export function OnlineSyncProvider({ children }: { children: React.ReactNode }) 
       const failed = new Set(res.failed);
       return [...(res.missing ?? []), ...ops.filter((op) => failed.has(op.opId)).map((op) => op.entityId)];
     };
+    const roomKey = localRoomKey(getLastVaultReady()?.vaultId ?? "", boundRoom);
     const client = new OnlineSyncClient({
       serverUrl: config.serverUrl,
       vaultKey: config.vaultKey,
@@ -261,6 +272,8 @@ export function OnlineSyncProvider({ children }: { children: React.ReactNode }) 
         load: () => loadPendingOps(config.vaultKey),
         save: (ops) => savePendingOps(config.vaultKey, ops),
       },
+      refused: refusedStore(roomKey),
+      tooLarge: { load: () => loadTooLarge(roomKey), save: (list) => saveTooLarge(roomKey, list) },
       onStatus: (s, detail) => {
         setStatus(s);
         setLastError(detail?.error ?? null);
@@ -318,9 +331,14 @@ export function OnlineSyncProvider({ children }: { children: React.ReactNode }) 
     config.token,
   ]);
 
+  const tooLarge = useSyncExternalStore(
+    subscribeTooLarge,
+    () => tooLargeMessage(getLastVaultReady()?.vaultId ?? "", `${config.serverUrl}|${normalizeVaultKey(config.vaultKey)}`),
+    () => null,
+  );
   const value = useMemo<OnlineSyncState>(
-    () => ({ status, config, lastError, enable, disable }),
-    [status, config, lastError, enable, disable],
+    () => ({ status, config, lastError: lastError ?? tooLarge, enable, disable }),
+    [status, config, lastError, tooLarge, enable, disable],
   );
 
   return <OnlineSyncContext.Provider value={value}>{children}</OnlineSyncContext.Provider>;

@@ -24,13 +24,14 @@
 import { useEffect, useRef } from "react";
 import { newOpId, type EntityOp, type EntityOpPayload } from "@supernote/sync";
 import { useVault } from "@/lib/pwa/PwaVaultSetup";
-import { onWorkerMessage } from "@/lib/trpc/browser-link";
+import { getLastVaultReady, onWorkerMessage } from "@/lib/trpc/browser-link";
 import { trpcVanillaClient, isCloudVaultActive } from "@/lib/trpc/client";
 import { loadOnlineSyncConfig, getOrCreateClientId } from "../config-storage";
 import { cloudVaultId, stripMountPath } from "../room-id";
 import { OnlineSyncClient } from "../client";
 import { loadMountCursor, saveMountCursor, clearMountCursor, type MountCursor } from "./mount-cursors";
-import { loadPendingOps, savePendingOps } from "../pendingStore";
+import { loadPendingOps, loadTooLarge, localRoomKey, savePendingOps, saveTooLarge } from "../pendingStore";
+import { refusedStore } from "../refusedStore";
 import { MountSyncManager, type MountClient } from "./MountSyncManager";
 import type { MountNode } from "./resolve-mounts";
 
@@ -75,8 +76,11 @@ export function MountSyncProvider({ children }: { children: React.ReactNode }) {
       : null;
     const clientId = getOrCreateClientId();
 
+    const localVaultId = getLastVaultReady()?.vaultId ?? "";
+
     const makeClient = (cloudId: string, node: MountNode): MountClient => {
       const cur = loadMountCursor(parentVaultId, cloudId);
+      const roomKey = localRoomKey(localVaultId, cloudId, true);
       const patchCursor = (patch: Partial<MountCursor>) =>
         saveMountCursor(parentVaultId, cloudId, { ...loadMountCursor(parentVaultId, cloudId), ...patch });
       return new OnlineSyncClient({
@@ -115,6 +119,8 @@ export function MountSyncProvider({ children }: { children: React.ReactNode }) {
           load: () => loadPendingOps(`mount.${cloudId}`),
           save: (ops) => savePendingOps(`mount.${cloudId}`, ops),
         },
+        refused: refusedStore(roomKey),
+        tooLarge: { load: () => loadTooLarge(roomKey), save: (list) => saveTooLarge(roomKey, list) },
         onStatus: () => {},
       });
     };
@@ -150,6 +156,9 @@ export function MountSyncProvider({ children }: { children: React.ReactNode }) {
       purgeMounted: async (src) => {
         await trpcVanillaClient.sync.purgeMounted.mutate({ sourceVaultId: src });
         clearMountCursor(parentVaultId, src);
+        const roomKey = localRoomKey(localVaultId, src, true);
+        saveTooLarge(roomKey, []);
+        await refusedStore(roomKey).clear().catch((err: unknown) => console.warn("[mount-sync] file des refus non vidée", err));
       },
       makeClient,
     });
