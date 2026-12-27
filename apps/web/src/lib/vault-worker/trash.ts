@@ -7,11 +7,13 @@
 
 import type { Database } from "./sqlite-adapter";
 import type { RouteHandler } from "./worker-router";
-import type { TrashItem } from "@supernote/ipc";
+import { TRASH_COPY_FAILED, type TrashItem } from "@supernote/ipc";
 import { excalidrawSiblingPath } from "@supernote/canvas/excalidraw";
 import { row, rows, runInTransaction, type SqlRow } from "./sql";
 import {
   deleteVaultDirectory,
+  deleteVaultFile,
+  parseFrontmatter,
   readVaultFile,
   readVaultFileBinary,
   serializeFrontmatter,
@@ -33,8 +35,10 @@ import {
   applyEntityTags,
   deriveTitle,
   ensureEntityType,
+  entityTypeName,
   ftsAdd,
   indexMentions,
+  mentionsRebuild,
   now,
   parseTypeFieldsBlob,
   safeParseFieldsBlob,
@@ -43,6 +47,9 @@ import {
 
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const TRASH_DIR = [".supernote", "trash"];
+/** À la racine de la corbeille : ids effacés pour de bon, et chemins d'une restauration en cours. */
+const ERASED = "erased.json";
+const RESTORING = "restoring-";
 const SNAPSHOT = "snapshot.json";
 const FILE = "file";
 const SCENE = "scene";
@@ -66,6 +73,8 @@ interface Snapshot extends TrashItem {
   createdAt: string;
 }
 
+const isQuota = (err: unknown): boolean => (err as DOMException)?.name === "QuotaExceededError";
+const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
 const isMarkdown = (p: string): boolean => /\.(md|markdown)$/i.test(p);
 const dirOf = (id: string): string[] => [...TRASH_DIR, encodeURIComponent(id)];
 
@@ -97,10 +106,13 @@ export function buildTrash(
   io: {
     runSerialized: <T>(key: string, fn: () => Promise<T>) => Promise<T>;
     fileExistsAt: (path: string) => Promise<boolean>;
+    /** Chemins que le reindex doit ignorer le temps de l'écriture. */
+    movingPaths: Set<string>;
     onRestored: (id: string) => Promise<void>;
   },
 ): Trash {
-  const { runSerialized, fileExistsAt, onRestored } = io;
+  const { runSerialized, fileExistsAt, movingPaths, onRestored } = io;
+  const erased = new Map<string, string>();
 
   const record = (s: TrashItem): void => {
     db.run(
@@ -111,6 +123,34 @@ export function buildTrash(
 
   const readSnapshot = async (dir: string[]): Promise<Snapshot> =>
     JSON.parse(await readVaultFile(vaultHandle, [...dir, SNAPSHOT])) as Snapshot;
+
+  const readBytes = async (path: string): Promise<Uint8Array> => new Uint8Array(await readVaultFileBinary(vaultHandle, path.split("/")));
+
+  /** Le fichier présent à `path` est le nôtre (suppression ou restauration interrompue), ou vide. */
+  const isOurs = async (path: string, id: string, copy: Uint8Array | null): Promise<boolean> => {
+    const bytes = await readBytes(path);
+    if (bytes.length === 0) return true;
+    if (copy) return sameBytes(bytes, copy);
+    return isMarkdown(path) && parseFrontmatter(new TextDecoder().decode(bytes)).frontmatter["id"] === id;
+  };
+
+  const kept = async (id: string, name: string): Promise<Uint8Array | null> => {
+    const path = [...dirOf(id), name].join("/");
+    return (await fileExistsAt(path)) ? readBytes(path) : null;
+  };
+
+  /** Restauration coupée par un arrêt : retire ce qu'elle avait écrit avant que le reindex ne l'adopte sous un autre id. */
+  const recover = async (marker: string): Promise<void> => {
+    const { id, files } = JSON.parse(await readVaultFile(vaultHandle, [...TRASH_DIR, marker])) as { id: string; files: string[] };
+    if (!row(db.exec(`SELECT 1 FROM entity WHERE id = ?`, [id]))) {
+      for (const f of files) {
+        if (row(db.exec(`SELECT 1 FROM entity WHERE vaultId = ? AND filePath = ?`, [vaultId, f]))) continue;
+        const copy = isMarkdown(f) ? null : await kept(id, f.endsWith(".excalidraw") ? SCENE : FILE);
+        if ((await fileExistsAt(f)) && (await isOurs(f, id, copy))) await deleteVaultFile(vaultHandle, f.split("/"));
+      }
+    }
+    await deleteVaultFile(vaultHandle, [...TRASH_DIR, marker]);
+  };
 
   /** Base neuve (changement de coffre) : la liste se refait depuis le disque. */
   const load = async (): Promise<void> => {
@@ -123,8 +163,27 @@ export function buildTrash(
     }
     const known = new Set(rows(db.exec(`SELECT id FROM trash`)).map((r) => encodeURIComponent(r["id"] as string)));
     const names: string[] = [];
+    const markers: string[] = [];
+    let hasErased = false;
     for await (const [name, entry] of dir as unknown as AsyncIterable<[string, FileSystemHandle]>) {
       if (entry.kind === "directory" && !known.has(name)) names.push(name);
+      if (entry.kind === "file" && name.startsWith(RESTORING)) markers.push(name);
+      if (name === ERASED) hasErased = true;
+    }
+    if (hasErased) {
+      try {
+        const saved = JSON.parse(await readVaultFile(vaultHandle, [...TRASH_DIR, ERASED])) as Record<string, string>;
+        for (const [id, at] of Object.entries(saved)) erased.set(id, at);
+      } catch (err) {
+        console.warn("[trash] liste des effacés illisible", err);
+      }
+    }
+    for (const marker of markers) {
+      try {
+        await recover(marker);
+      } catch (err) {
+        console.warn("[trash] reprise impossible", marker, err);
+      }
     }
     for (const name of names) {
       try {
@@ -132,7 +191,11 @@ export function buildTrash(
       } catch (err) {
         // Copie interrompue avant l'instantané : l'entité, elle, n'a pas été supprimée.
         if ((err as DOMException)?.name === "NotFoundError") await deleteVaultDirectory(vaultHandle, [...TRASH_DIR, name]);
-        else console.warn("[trash] entrée illisible", name, err);
+        else if (err instanceof SyntaxError) {
+          const id = decodeURIComponent(name);
+          const expiresAt = new Date(Date.now() + RETENTION_MS).toISOString();
+          record({ id, typeId: "", typeName: "Copie abîmée", title: "Élément illisible", filePath: `${id}.md`, deletedAt: now(), expiresAt });
+        } else console.warn("[trash] entrée illisible", name, err);
       }
     }
   };
@@ -145,8 +208,41 @@ export function buildTrash(
     }
   };
 
-  const capture: Trash["capture"] = async (id, deletedAt = now()) => {
+  /** Efface pour de bon, et s'en souvient : le rejeu du journal de synchro remettrait ces éléments ici. */
+  const erase = async (ids: string[]): Promise<void> => {
+    if (ids.length === 0) return;
+    for (const id of ids) {
+      const deletedAt = row(db.exec(`SELECT deletedAt FROM trash WHERE id = ?`, [id]))?.["deletedAt"] as string | undefined;
+      await drop([id]);
+      const ts = now();
+      erased.set(id, deletedAt && deletedAt > ts ? deletedAt : ts);
+    }
+    const oldest = new Date(Date.now() - RETENTION_MS).toISOString();
+    for (const [id, at] of erased) if (at < oldest) erased.delete(id);
+    await runSerialized("trash:erased", () =>
+      writeVaultFile(vaultHandle, [...TRASH_DIR, ERASED], JSON.stringify(Object.fromEntries(erased))),
+    ).catch((err) => console.warn("[trash] liste des effacés non enregistrée", err));
+  };
+
+  /** Stockage plein : efface les plus anciennes entrées, mais seulement si cela libère assez. */
+  const makeRoom = async (needed: number): Promise<boolean> => {
+    const victims: string[] = [];
+    let freed = 0;
+    for (const r of rows(db.exec(`SELECT id FROM trash ORDER BY expiresAt`))) {
+      const id = r["id"] as string;
+      victims.push(id);
+      for (const name of [FILE, SCENE, SNAPSHOT]) freed += (await kept(id, name))?.length ?? 0;
+      if (freed < needed) continue;
+      await erase(victims);
+      return true;
+    }
+    return false;
+  };
+
+  const capture: Trash["capture"] = async (id, receivedAt) => {
     await ready;
+    if (receivedAt && receivedAt <= (erased.get(id) ?? "")) return null;
+    const deletedAt = receivedAt ?? now();
     const r = row(db.exec(
       `SELECT e.typeId, et.name AS typeName, et.fields AS typeFields, e.filePath, e.fields, e.body, e.createdAt, e.sourceVaultId,
               (SELECT GROUP_CONCAT(t.path, char(31))
@@ -183,19 +279,26 @@ export function buildTrash(
       createdAt: r["createdAt"] as string,
     };
     const dir = dirOf(id);
+    const scene = excalidrawSiblingPath(filePath);
+    const copies: [string, Uint8Array][] = [];
     try {
-      await deleteVaultDirectory(vaultHandle, dir);
-      const keep = async (path: string, name: string): Promise<void> =>
-        writeVaultFileBinary(vaultHandle, [...dir, name], await readVaultFileBinary(vaultHandle, path.split("/")));
-      if (isFile) await keep(filePath, FILE);
-      const scene = excalidrawSiblingPath(filePath);
-      if (scene && (await fileExistsAt(scene))) await keep(scene, SCENE);
-      await writeVaultFile(vaultHandle, [...dir, SNAPSHOT], JSON.stringify(snapshot));
+      if (isFile) copies.push([FILE, await readBytes(filePath)]);
+      if (scene && (await fileExistsAt(scene))) copies.push([SCENE, await readBytes(scene)]);
+      // En dernier : sa présence dit que la copie est complète.
+      copies.push([SNAPSHOT, new TextEncoder().encode(JSON.stringify(snapshot))]);
+      for (;;) {
+        try {
+          await deleteVaultDirectory(vaultHandle, dir);
+          for (const [name, bytes] of copies) await writeVaultFileBinary(vaultHandle, [...dir, name], bytes);
+          break;
+        } catch (err) {
+          await deleteVaultDirectory(vaultHandle, dir).catch(() => undefined);
+          if (!isQuota(err) || !(await makeRoom(copies.reduce((n, [, bytes]) => n + bytes.length, 0)))) throw err;
+        }
+      }
     } catch (err) {
-      await deleteVaultDirectory(vaultHandle, dir).catch(() => undefined);
-      throw new Error(
-        `« ${item.title} » n'a pas été supprimé : la copie dans la corbeille a échoué (${err instanceof Error ? err.message : String(err)}).`,
-      );
+      const reason = isQuota(err) ? "stockage plein" : err instanceof Error ? err.message : String(err);
+      throw new Error(`« ${item.title} » n'a pas été supprimé : ${TRASH_COPY_FAILED} (${reason}).`);
     }
     return () => record(item);
   };
@@ -213,77 +316,77 @@ export function buildTrash(
 
   const sweep: Trash["sweep"] = async () => {
     await ready;
-    await drop(rows(db.exec(`SELECT id FROM trash WHERE expiresAt < ?`, [now()])).map((r) => r["id"] as string));
-  };
-
-  /** La suppression a détaché ou effacé les liens des autres notes vers celle-ci. */
-  const relinkMentions = (id: string, title: string): void => {
-    const sources = rows(db.exec(
-      `SELECT id, body FROM entity
-        WHERE vaultId = ? AND id <> ?
-          AND (instr(body, ?) > 0 OR instr(body, ?) > 0 OR instr(body, ?) > 0 OR instr(body, ?) > 0)`,
-      [vaultId, id, id, `[[${title}`, `@${title}`, `@[${title}`],
-    ));
-    for (const s of sources) indexMentions(db, vaultId, s["id"] as string, s["body"] as string);
+    await erase(rows(db.exec(`SELECT id FROM trash WHERE expiresAt < ?`, [now()])).map((r) => r["id"] as string));
   };
 
   const restoreOne = (id: string): Promise<string> =>
     runSerialized(id, async () => {
-      if (!inTrash(id)) throw new Error("Cet élément n'est plus dans la corbeille.");
       const alive = row(db.exec(`SELECT filePath FROM entity WHERE id = ?`, [id]));
       if (alive) {
         await forget(id);
         return alive["filePath"] as string;
       }
-      const dir = dirOf(id);
-      const s = await readSnapshot(dir).catch(() => {
-        throw new Error("La copie de cet élément est introuvable sur cet appareil.");
+      if (!inTrash(id)) throw new Error("Cet élément n'est plus dans la corbeille.");
+      const s = await readSnapshot(dirOf(id)).catch(() => {
+        throw new Error("La copie de cet élément est absente ou illisible sur cet appareil.");
       });
-      const keptFile = isMarkdown(s.filePath) ? null : await readVaultFileBinary(vaultHandle, [...dir, FILE]);
-      const keptScene = (await fileExistsAt([...dir, SCENE].join("/")))
-        ? await readVaultFileBinary(vaultHandle, [...dir, SCENE])
-        : null;
+      const keptFile = await kept(id, FILE);
+      const keptScene = await kept(id, SCENE);
+      if (!isMarkdown(s.filePath) && !keptFile) throw new Error("Le fichier de cet élément manque dans la corbeille.");
 
       return runSerialized(`path:${s.filePath}`, async () => {
+        const takenFile = async (p: string, copy: Uint8Array | null): Promise<boolean> =>
+          (await fileExistsAt(p)) && !(await isOurs(p, id, copy));
         const taken = async (p: string): Promise<boolean> => {
           if (row(db.exec(`SELECT 1 FROM entity WHERE vaultId = ? AND filePath = ? LIMIT 1`, [vaultId, p]))) return true;
           const scene = excalidrawSiblingPath(p);
-          return (await fileExistsAt(p)) || (!!scene && (await fileExistsAt(scene)));
+          return (await takenFile(p, keptFile)) || (!!scene && (await takenFile(scene, keptScene)));
         };
         const path = (await taken(s.filePath)) ? await firstFreePath(s.filePath, taken) : s.filePath;
         const fields = safeParseFieldsBlob(s.fields);
         renameFileFields(fields, s.filePath, path);
+        const typeName = entityTypeName(db, vaultId, { id: s.typeId, name: s.typeName });
 
+        const files: [string, Uint8Array][] = [
+          [path, keptFile ?? new TextEncoder().encode(serializeFrontmatter({ id, type: typeName, ...fields }, s.body))],
+        ];
         const scene = excalidrawSiblingPath(path);
-        if (keptScene && scene) await writeVaultFileBinary(vaultHandle, scene.split("/"), keptScene);
-        if (keptFile) await writeVaultFileBinary(vaultHandle, path.split("/"), keptFile);
-        else {
-          await writeVaultFile(vaultHandle, path.split("/"), serializeFrontmatter({ id, type: s.typeName, ...fields }, s.body));
-        }
+        if (keptScene && scene) files.push([scene, keptScene]);
+        const marker = [...TRASH_DIR, `${RESTORING}${encodeURIComponent(id)}`];
+        for (const [p] of files) movingPaths.add(p);
+        try {
+          await writeVaultFile(vaultHandle, marker, JSON.stringify({ id, files: files.map(([p]) => p) }));
+          for (const [p, bytes] of files) await writeVaultFileBinary(vaultHandle, p.split("/"), bytes);
 
-        // Après la suppression même si l'horloge de l'appareil qui l'a émise avance : sinon les autres l'ignoreraient.
-        const ts = new Date(Math.max(Date.now(), Date.parse(s.deletedAt) + 1)).toISOString();
-        const fieldsJson = JSON.stringify(fields);
-        runInTransaction(db, () => {
-          ensureEntityType(db, vaultId, { id: s.typeId, name: s.typeName, fields: s.typeFields });
-          db.run(
-            `INSERT INTO entity (id, vaultId, typeId, filePath, fields, body, fileHash, createdAt, updatedAt)
-             VALUES (?, ?, ?, ?, ?, ?, '', ?, ?)`,
-            [id, vaultId, s.typeId, path, fieldsJson, s.body, s.createdAt, ts],
-          );
-          tombstoneClear(db, id);
-          applyEntityTags(db, vaultId, id, s.tags, ts);
-          ftsAdd(db, {
-            id,
-            typeId: s.typeId,
-            title: deriveTitle(fieldsJson, path),
-            body: s.body,
-            tags: s.tags.join(" "),
-            path: derivePath(path),
+          // Après la suppression même si l'horloge de l'appareil qui l'a émise avance : sinon les autres l'ignoreraient.
+          const ts = new Date(Math.max(Date.now(), Date.parse(s.deletedAt) + 1)).toISOString();
+          const fieldsJson = JSON.stringify(fields);
+          runInTransaction(db, () => {
+            ensureEntityType(db, vaultId, { id: s.typeId, name: s.typeName, fields: s.typeFields });
+            db.run(
+              `INSERT INTO entity (id, vaultId, typeId, filePath, fields, body, fileHash, createdAt, updatedAt)
+               VALUES (?, ?, ?, ?, ?, ?, '', ?, ?)`,
+              [id, vaultId, s.typeId, path, fieldsJson, s.body, s.createdAt, ts],
+            );
+            tombstoneClear(db, id);
+            applyEntityTags(db, vaultId, id, s.tags, ts);
+            ftsAdd(db, {
+              id,
+              typeId: s.typeId,
+              title: deriveTitle(fieldsJson, path),
+              body: s.body,
+              tags: s.tags.join(" "),
+              path: derivePath(path),
+            });
+            indexMentions(db, vaultId, id, s.body);
           });
-          indexMentions(db, vaultId, id, s.body);
-          relinkMentions(id, s.title);
-        });
+        } catch (err) {
+          for (const [p] of files) await deleteVaultFile(vaultHandle, p.split("/")).catch(() => undefined);
+          throw isQuota(err) ? new Error("Stockage plein : libérez de l'espace puis réessayez.") : err;
+        } finally {
+          for (const [p] of files) movingPaths.delete(p);
+          await deleteVaultFile(vaultHandle, marker).catch(() => undefined);
+        }
         await forget(id);
         await onRestored(id);
         return path;
@@ -341,12 +444,14 @@ export function buildTrash(
             failed.push({ id, error: err instanceof Error ? err.message : String(err) });
           }
         }
+        // La suppression a détaché ou effacé les liens des autres notes vers celles-ci.
+        if (restored.length > 0) runInTransaction(db, () => mentionsRebuild(db, vaultId));
         return { restored, failed };
       },
       "trash.delete": async (input) => {
         const { ids } = input as { ids: string[] };
         await ready;
-        for (const id of ids) await runSerialized(id, () => drop([id]));
+        await erase(ids);
         return { deleted: ids.length };
       },
     },

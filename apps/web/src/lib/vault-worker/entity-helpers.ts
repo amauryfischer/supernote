@@ -469,13 +469,28 @@ export function safeParseFieldsBlob(raw: string): Record<string, unknown> {
   }
 }
 
+/**
+ * Nom local d'un type : le sien s'il existe, sinon le nom voulu, suffixé si un autre type le porte.
+ * Pas de rattachement à l'homonyme : les champs sont rangés par id de colonne, il ne saurait pas les lire.
+ */
+export function entityTypeName(db: Database, vaultId: string, type: { id: string; name: string }): string {
+  const own = row(db.exec(`SELECT name FROM entity_type WHERE id = ?`, [type.id]));
+  if (own) return own["name"] as string;
+  let name = type.name;
+  for (let n = 2; row(db.exec(`SELECT 1 FROM entity_type WHERE vaultId = ? AND name = ?`, [vaultId, name])); n++) {
+    name = `${type.name} (${n})`;
+  }
+  return name;
+}
+
 /** Recrée un type inconnu ici AVEC ses colonnes : la clé étrangère d'`entity` l'exige, et une base perso garde son schéma. */
 export function ensureEntityType(db: Database, vaultId: string, type: { id: string; name: string; fields: unknown[] }): void {
   const ts = now();
+  const name = entityTypeName(db, vaultId, type);
   db.run(
     `INSERT OR IGNORE INTO entity_type (id, vaultId, name, plural, fields, isSystem, createdAt, updatedAt)
      VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
-    [type.id, vaultId, type.name, type.name, JSON.stringify(type.fields), ts, ts],
+    [type.id, vaultId, name, name, JSON.stringify(type.fields), ts, ts],
   );
 }
 

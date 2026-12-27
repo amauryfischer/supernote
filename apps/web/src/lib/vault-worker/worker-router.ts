@@ -193,9 +193,13 @@ export function buildRouter(
     }
   };
 
+  /** Fichiers d'un dossier en cours de déplacement : sans cette liste, le reindex adopterait les copies comme de nouvelles pièces jointes. */
+  const movingPaths = new Set<string>();
+
   const trash = buildTrash(db, vaultHandle, vaultId, {
     runSerialized,
     fileExistsAt,
+    movingPaths,
     onRestored: async (id) => {
       try { hooks.onEntityCreated?.(await entitiesGet({ id })); } catch (e) { console.warn("[hook] onEntityCreated", e); }
     },
@@ -442,9 +446,6 @@ export function buildRouter(
   const pathInDb = (p: string): boolean =>
     !!row(db.exec(`SELECT 1 FROM entity WHERE vaultId = ? AND filePath = ? LIMIT 1`, [vaultId, p]));
 
-  /** Fichiers d'un dossier en cours de déplacement : sans cette liste, le reindex adopterait les copies comme de nouvelles pièces jointes. */
-  const movingPaths = new Set<string>();
-
   type FolderMove = {
     id: string;
     typeId: string;
@@ -633,18 +634,21 @@ export function buildRouter(
    * .md files lingered on disk.
    */
   const foldersDelete = async (input: unknown): Promise<FolderEntry[]> => {
-    const { path } = (input ?? {}) as { path?: string };
+    const { path, moveToTrash } = (input ?? {}) as { path?: string; moveToTrash?: boolean };
     const cleaned = sanitizeFolderPath(path ?? "");
     if (!cleaned) throw new Error("Invalid folder path");
     if (isSystemFolder(cleaned)) {
       throw new Error(`Cannot delete system folder: ${cleaned}`);
     }
 
+    // Refusé avant d'avoir commencé : chaque entité montée le serait une à une.
+    if (isMountedPath(cleaned)) throw new Error("Lecture seule : ce dossier appartient à un coffre monté.");
+
     // 1. Un fichier déposé ou collé à l'instant n'a pas encore de ligne : l'adopter d'abord, pour qu'il passe par la corbeille.
     await reindexVault();
 
     // 2. Delete every entity inside the folder (including all sub-folders).
-    for (const r of entitiesInFolder(cleaned)) await entitiesDelete({ id: r["id"] });
+    for (const r of entitiesInFolder(cleaned)) await entitiesDelete({ id: r["id"], moveToTrash });
 
     // 3. Drop the folder + every nested folder from the explicit list.
     const explicit = readExplicitFolders().filter(
@@ -1505,6 +1509,9 @@ export function buildRouter(
     const { id, moveToTrash = true } = input as { id: string; moveToTrash?: boolean };
     return runSerialized(id, async () => {
     const existing = row(db.exec(`SELECT filePath, sourceVaultId FROM entity WHERE id = ?`, [id]));
+    if (existing?.["sourceVaultId"]) {
+      throw new Error("Lecture seule : cet élément appartient à un coffre monté, supprimez-le depuis ce coffre.");
+    }
     const previousForHook = existing ? await entitiesGet({ id }).catch(() => null) : null;
     if (existing) {
       const recordTrash = moveToTrash ? await trash.capture(id) : null;
@@ -1522,7 +1529,7 @@ export function buildRouter(
         db.run(`DELETE FROM entity WHERE id = ?`, [id]);
         ftsRemove(db, id);
         mentionsRemove(db, id);
-        tombstoneAdd(db, id, existing["sourceVaultId"] as string | null);
+        tombstoneAdd(db, id, null);
         recordTrash?.();
       });
     }
@@ -3346,6 +3353,14 @@ export function buildRouter(
     } catch (err) {
       console.warn("[trash] purge impossible", err);
     }
+    // Entité partie ou modifiée depuis : plus rien à reporter.
+    db.run(`DELETE FROM trash_deferred WHERE NOT EXISTS (SELECT 1 FROM entity e WHERE e.id = entityId AND e.updatedAt <= deletedAt)`);
+    const deferred = rows(db.exec(`SELECT entityId, deletedAt FROM trash_deferred`));
+    if (deferred.length > 0) {
+      await syncRoutes["sync.applyOps"]!({
+        ops: deferred.map((r) => ({ opId: "", clientId: "", kind: "delete", entityId: r["entityId"], ts: Date.parse(r["deletedAt"] as string) })),
+      });
+    }
     // Walk the vault folder first — if this throws (no permission, handle
     // expired, …) we abort BEFORE deleting anything so a transient FSA error
     // can't wipe legitimate DB rows.
@@ -4058,6 +4073,8 @@ export function buildRouter(
 
   const mail = buildMailRoutes(db, vaultId, hooks);
 
+  const syncRoutes = buildSyncRoutes(db, vaultHandle, vaultId, mail.mirror, { runSerialized, fileExistsAt, trash });
+
   return {
     "vault.getCurrent": vaultGetCurrent,
     "vault.listVaults": vaultListVaults,
@@ -4147,7 +4164,7 @@ export function buildRouter(
     ...buildChecklistRoutes(db, vaultId),
     ...mail.routes,
     ...trash.routes,
-    ...buildSyncRoutes(db, vaultHandle, vaultId, mail.mirror, { runSerialized, fileExistsAt, trash }),
+    ...syncRoutes,
   };
 }
 

@@ -12,7 +12,8 @@ import { useEffect, useMemo } from "react";
 import { useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { getQueryKey } from "@trpc/react-query";
 import { useToast } from "@supernote/ui";
-import { trpc } from "@/lib/trpc/client";
+import { trpc, trpcVanillaClient } from "@/lib/trpc/client";
+import { useDeleteFailure } from "@/components/trash/useTrash";
 import type { EntityType, Field } from "@supernote/core";
 import type { View, FilterClause, SortClause } from "@supernote/ipc";
 import { isCodaBase } from "@/lib/coda/bindings";
@@ -164,6 +165,7 @@ export function useEntityMutations(typeId: string | undefined) {
   const utils = trpc.useUtils();
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const deleteFailed = useDeleteFailure();
   const { data: ipcSchema } = trpc.schemas.get.useQuery(
     { id: typeId ?? "" },
     { enabled: !!typeId, staleTime: 30_000 },
@@ -284,9 +286,9 @@ export function useEntityMutations(typeId: string | undefined) {
       await utils.views.queryForView.cancel();
       return { snaps: patchRows((rows) => rows.filter((r) => r.id !== vars.id)) };
     },
-    onError: (e, _v, ctx) => {
+    onError: (e, { id }, ctx) => {
       rollback(ctx);
-      toast({ title: "Suppression impossible", description: e.message, variant: "danger" });
+      deleteFailed("Suppression impossible", e, () => trpcVanillaClient.entities.delete.mutate({ id, moveToTrash: false }));
     },
     onSettled: reconcile,
   });

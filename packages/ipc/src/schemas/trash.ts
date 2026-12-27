@@ -1,5 +1,8 @@
 import { z } from "zod";
 
+/** Fragment du message d'une suppression refusée faute de copie : l'UI propose alors de s'en passer. */
+export const TRASH_COPY_FAILED = "la copie dans la corbeille a échoué";
+
 /** Entité supprimée, restaurable jusqu'à `expiresAt`. Corbeille locale à l'appareil. */
 export const TrashItemSchema = z.object({
   id: z.string(),

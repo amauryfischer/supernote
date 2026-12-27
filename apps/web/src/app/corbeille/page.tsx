@@ -5,13 +5,13 @@
  * 30 jours (notes, contacts, tâches, fichiers…), regroupé par dossier d'origine.
  */
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { ArrowUUpLeft, CheckSquare, File, FileText, Folder, Trash, User } from "@phosphor-icons/react";
 import type { TrashItem } from "@supernote/ipc";
 import { Button, EmptyState, Skeleton, Tooltip, useToast } from "@supernote/ui";
 import { AppShell, useMobileHeaderActions, useMobileTitle } from "@/components/shell";
 import { useWorkerReady } from "@/components/notes/hooks";
-import { useRestoreFromTrash } from "@/components/trash/useTrash";
+import { useEraseFromTrash, useRestoreFromTrash } from "@/components/trash/useTrash";
 import { useConfirm } from "@/hooks/usePrompt";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { FeedbackIcon, useActionFeedback } from "@/lib/action-feedback";
@@ -39,11 +39,11 @@ export default function TrashPage() {
   const isMobile = useIsMobile();
   const confirm = useConfirm();
   const { toast } = useToast();
-  const utils = trpc.useUtils();
   const workerReady = useWorkerReady();
   const hasBackend = hasWorkerBackend();
   const query = trpc.trash.list.useQuery(undefined, { enabled: hasBackend && workerReady, staleTime: 0 });
-  const purge = trpc.trash.delete.useMutation({ onSettled: () => utils.trash.list.invalidate() });
+  const erase = useEraseFromTrash();
+  const [erasing, setErasing] = useState<string | null>(null);
   const restore = useRestoreFromTrash();
   const items = useMemo(() => query.data?.items ?? [], [query.data]);
 
@@ -66,22 +66,25 @@ export default function TrashPage() {
       destructive: true,
     });
     if (!ok) return;
+    setErasing("Suppression…");
     try {
-      await purge.mutateAsync({ ids });
+      await erase(ids, (done, total) => setErasing(total > 1 ? `Suppression ${done}/${total}` : "Suppression…"));
     } catch (err) {
       toast({
         title: "Suppression définitive impossible",
         description: err instanceof Error ? err.message : String(err),
         variant: "danger",
       });
+    } finally {
+      setErasing(null);
     }
   };
   const empty = () =>
     void deleteForever(items.map((i) => i.id), `Vider la corbeille (${count(items.length)}) ?`);
 
-  useMobileTitle(isMobile ? "Corbeille" : null, isMobile && items.length > 0 ? count(items.length) : null);
+  useMobileTitle(isMobile ? "Corbeille" : null, isMobile && items.length > 0 ? (erasing ?? count(items.length)) : null);
   useMobileHeaderActions(
-    isMobile && items.length > 0 ? [{ id: "empty-trash", icon: Trash, label: "Vider la corbeille", onPress: empty }] : [],
+    isMobile && items.length > 0 && !erasing ? [{ id: "empty-trash", icon: Trash, label: "Vider la corbeille", onPress: empty }] : [],
   );
 
   return (
@@ -104,12 +107,12 @@ export default function TrashPage() {
               variant="outline"
               size="sm"
               onPress={empty}
-              isDisabled={purge.isPending}
+              isDisabled={erasing !== null}
               className="flex items-center gap-1.5"
               style={{ color: "var(--color-danger)" }}
             >
               <Trash size={14} />
-              Vider la corbeille
+              {erasing ?? "Vider la corbeille"}
             </Button>
           )}
         </div>
@@ -160,7 +163,7 @@ export default function TrashPage() {
                         <RestoreButton
                           label="Tout restaurer"
                           ariaLabel={`Restaurer les ${group.length} éléments de ${folder}`}
-                          onRestore={() => restore(group.map((i) => i.id))}
+                          onRestore={(onProgress) => restore(group.map((i) => i.id), onProgress)}
                         />
                       )}
                     </header>
@@ -192,8 +195,9 @@ function RestoreButton({
 }: {
   label: string;
   ariaLabel: string;
-  onRestore: () => Promise<void>;
+  onRestore: (onProgress: (done: number, total: number) => void) => Promise<void>;
 }) {
+  const [progress, setProgress] = useState<string | null>(null);
   const { toast } = useToast();
   const { state, error, run, isPending } = useActionFeedback();
   return (
@@ -203,13 +207,15 @@ function RestoreButton({
       isDisabled={isPending}
       aria-label={ariaLabel}
       onPress={() =>
-        void run(onRestore, (description) => toast({ title: "Restauration impossible", description, variant: "danger" }))
+        void run(
+          () => onRestore((done, total) => setProgress(total > 1 ? `${done}/${total}` : null)).finally(() => setProgress(null)),
+          (description) => toast({ title: "Restauration impossible", description, variant: "danger" }))
       }
       className="flex shrink-0 items-center gap-1.5 text-xs"
       style={{ color: "var(--text-secondary)" }}
     >
       <FeedbackIcon state={state} error={error} size={14} idle={<ArrowUUpLeft size={14} />} />
-      {label}
+      {progress ? <span className="tabular-nums">{progress}</span> : label}
     </Button>
   );
 }

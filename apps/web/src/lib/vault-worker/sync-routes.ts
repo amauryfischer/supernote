@@ -49,6 +49,7 @@ import {
   safeParseFieldsBlob,
   applyEntityTags,
   ensureEntityType,
+  entityTypeName,
 } from "./entity-helpers";
 
 export function buildSyncRoutes(
@@ -231,7 +232,15 @@ export function buildSyncRoutes(
         if (op.kind === "delete") {
           const deletedAt = new Date(op.ts).toISOString();
           if (existing) {
-            const recordTrash = await trash.capture(op.entityId, deletedAt);
+            let recordTrash: Awaited<ReturnType<Trash["capture"]>>;
+            try {
+              recordTrash = await trash.capture(op.entityId, deletedAt);
+            } catch (err) {
+              // ⚠️ Pas « failed » : le client abandonne une op après quelques refus, l'entité resterait ici pour toujours.
+              console.warn(`[sync.applyOps] suppression de ${op.entityId} reportée`, err);
+              db.run(`INSERT OR REPLACE INTO trash_deferred (entityId, deletedAt) VALUES (?, ?)`, [op.entityId, deletedAt]);
+              return "skipped";
+            }
             const filePath = (existing["filePath"] as string) ?? "";
             if (filePath) {
               try {
@@ -266,7 +275,8 @@ export function buildSyncRoutes(
         // delete ops, older producers, or system types with no custom columns.
         const opTypeFields = Array.isArray(payload.typeFields) ? payload.typeFields : [];
         const typeRow = row(db.exec(`SELECT name, fields FROM entity_type WHERE id = ?`, [payload.typeId]));
-        const typeName = (typeRow?.["name"] as string | undefined) ?? (payload.typeName || payload.typeId);
+        const typeName = (typeRow?.["name"] as string | undefined) ??
+          entityTypeName(db, vaultId, { id: payload.typeId, name: payload.typeName || payload.typeId });
         // Mounted ops store under `@mounts/<slug>/…`; native ops keep their path.
         // Un chemin vide (ops eac/mail_commitment d'avant le correctif, encore dans
         // l'op-log) garde le chemin local : "" revendiqué bloquait toutes les autres ops.

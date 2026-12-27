@@ -421,6 +421,12 @@ CREATE TABLE IF NOT EXISTS "trash" (
     "expiresAt" TEXT NOT NULL
 );
 
+-- Suppressions reçues dont la copie a échoué (stockage plein) : rejouées à chaque reindex.
+CREATE TABLE IF NOT EXISTS "trash_deferred" (
+    "entityId" TEXT NOT NULL PRIMARY KEY,
+    "deletedAt" TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS "drive_sync_file_entity_idx" ON "drive_sync_file" ("linkId", "entityId");
 
 CREATE INDEX IF NOT EXISTS "cal_event_account_start_idx" ON "cal_event" ("accountId", "startAt");

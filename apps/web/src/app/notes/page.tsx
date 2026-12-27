@@ -24,7 +24,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useConfirm, usePrompt } from "@/hooks/usePrompt";
 import { useToast } from "@supernote/ui";
-import { useOfferUndo } from "@/components/trash/useTrash";
+import { useDeleteFailure, useOfferUndo } from "@/components/trash/useTrash";
 import { folderAccentVars, folderColorFromTree } from "@/lib/folderAccent";
 import {
   useMobileFab,
@@ -84,6 +84,7 @@ function NotesPageContent() {
   const confirm = useConfirm();
   const { toast } = useToast();
   const offerUndo = useOfferUndo();
+  const deleteFailed = useDeleteFailure();
   const { settings } = useSettings();
   // « Drive connecté » = clientId configuré ET un compte lié. C'est la condition
   // pour proposer la création de Doc/Sheet/Slides (sinon `createDriveFile`
@@ -281,7 +282,7 @@ function NotesPageContent() {
     const ok = await confirm({
       title: `Supprimer "${path}" ?`,
       description:
-        "Tout son contenu (notes, fichiers, sous-dossiers) part dans la corbeille, où vous pourrez le restaurer pendant 30 jours.",
+        "Ses notes, ses sous-dossiers et leurs fichiers partent dans la corbeille, où vous pourrez les restaurer pendant 30 jours. Un fichier que Supernote ne sait pas ouvrir (vidéo, zip…) reste à sa place.",
       confirmLabel: "Supprimer",
       destructive: true,
     });
@@ -297,9 +298,11 @@ function NotesPageContent() {
       }
     } catch (err) {
       console.error("[handleDeleteFolder] failed", err);
-      toast({ title: "Impossible de supprimer le dossier", description: err instanceof Error ? err.message : undefined, variant: "danger" });
+      deleteFailed("Impossible de supprimer le dossier", err, () =>
+        trpcVanillaClient.vault.folders.delete.mutate({ path, moveToTrash: false }),
+      );
     }
-  }, [confirm, deleteFolder, router, toast]);
+  }, [confirm, deleteFolder, router, deleteFailed]);
 
   const handleRenameNote = useCallback(async (id: string, newTitle: string): Promise<void> => {
     await renameNote(id, newTitle);
@@ -324,9 +327,11 @@ function NotesPageContent() {
       offerUndo([id], "Note supprimée");
     } catch (err) {
       console.error("[handleDeleteNote] failed", err);
-      toast({ title: "Impossible de supprimer la note", description: err instanceof Error ? err.message : undefined, variant: "danger" });
+      deleteFailed("Impossible de supprimer la note", err, () =>
+        trpcVanillaClient.entities.delete.mutate({ id, moveToTrash: false }),
+      );
     }
-  }, [notes, confirm, deleteNote, offerUndo, toast]);
+  }, [notes, confirm, deleteNote, offerUndo, deleteFailed]);
 
   const handleArchiveFolder = useCallback(async (path: string): Promise<{ archivedCount: number }> => {
     const ok = await confirm({
