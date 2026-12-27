@@ -116,6 +116,8 @@ import {
   undoTriage,
   actionToLabelOps,
   undoLabelOps,
+  canTriage,
+  type LabelOps,
   INBOX_LABEL,
   DEFAULT_SNOOZE_PRESET,
   type TriageAction,
@@ -206,11 +208,12 @@ const TRIAGE_DONE_LABEL: Record<TriageAction, string> = {
   delete: "Email supprimé",
 };
 
-type UndoTarget = { id: string; opId: string | null; todoId?: string };
-type UndoEntry = { text: string } & (
-  | { kind: "triage"; targets: UndoTarget[]; action: TriageAction }
-  | { kind: "label"; items: ThreadListItem[]; labelId: string; on: boolean }
-);
+/** Fils tels qu'ils étaient avant un geste, et la vue où ils se trouvaient. */
+type Snapshot = { items: ThreadListItem[]; listed: ReadonlySet<string>; view: string };
+type UndoTarget = { id: string; opId: string | null; ops: LabelOps; todoId?: string };
+type UndoEntry =
+  | { kind: "triage"; targets: UndoTarget[]; action: TriageAction; before: Snapshot }
+  | { kind: "label"; items: ThreadListItem[]; labelId: string; on: boolean; text: (count: number) => string };
 
 const FOLDER_ICONS: Record<MailFolderId, typeof Tray> = {
   sent: PaperPlaneTilt,
@@ -220,6 +223,7 @@ const FOLDER_ICONS: Record<MailFolderId, typeof Tray> = {
   all: EnvelopeSimple,
 };
 const NO_ITEMS: ThreadListItem[] = [];
+const NO_ROWS: OverlayRow[] = [];
 
 const TRIAGE_DONE_PLURAL: Record<TriageAction, string> = {
   archive: "emails archivés",
@@ -234,6 +238,17 @@ const plainUndoLabel = (count: number, action: TriageAction) =>
 const undoLabelOf = (targets: readonly UndoTarget[], action: TriageAction) => {
   const tasks = targets.filter((t) => t.todoId).length;
   return tasks > 0 ? `${tasks} tâche${tasks > 1 ? "s créées" : " créée"}, fil${tasks > 1 ? "s rangés" : " rangé"}` : plainUndoLabel(targets.length, action);
+};
+
+const undoTextOf = (e: UndoEntry) => (e.kind === "triage" ? undoLabelOf(e.targets, e.action) : e.text(e.items.length));
+/** L'annulation sans les fils que Gmail a refusés : eux ont déjà repris leur état. */
+const withoutThreads = (e: UndoEntry, ids: readonly string[]): UndoEntry | null => {
+  if (e.kind === "triage") {
+    const targets = e.targets.filter((t) => !ids.includes(t.id));
+    return targets.length > 0 ? { ...e, targets } : null;
+  }
+  const items = e.items.filter((it) => !ids.includes(it.id));
+  return items.length > 0 ? { ...e, items } : null;
 };
 
 /** Durée du toast « Annuler » d'une suppression : assez longue pour cliquer (6 s). */
@@ -340,6 +355,13 @@ export default function MailPage() {
   const searchModeRef = useRef(searchMode);
   searchModeRef.current = searchMode;
   const folder = searchMode === "remote" ? mailFolderOf(query) : undefined;
+  const inDrafts = searchMode === "remote" && /(?:^|\s)(?:in|is|label):drafts?\b/i.test(query);
+  const triageAllowed = useCallback(
+    (action: TriageAction | "todo", labelIds: readonly string[]) => canTriage(action, labelIds, inDrafts),
+    [inDrafts],
+  );
+  const viewRef = useRef("");
+  viewRef.current = searchMode === "local" ? `local:${searchText}` : `${searchMode}:${query}`;
   // Navigation clavier desktop : index de la ligne « curseur » dans `rows`
   // (distinct du fil ouvert). -1 = aucune sélection.
   const [selectedRowIndex, setSelectedRowIndex] = useState(-1);
@@ -1122,7 +1144,7 @@ export default function MailPage() {
 
   const showUndo = useCallback(
     (entry: UndoEntry) => {
-      setLiveMessage(entry.text);
+      setLiveMessage(undoTextOf(entry));
       lastUndoableRef.current = { entry, at: Date.now() };
       setUndoBanner(entry);
       armUndoBannerTimer();
@@ -1131,9 +1153,8 @@ export default function MailPage() {
   );
 
   const offerUndo = useCallback(
-    (targets: UndoTarget[], action: TriageAction) => {
-      if (!clientId || targets.length === 0) return;
-      showUndo({ kind: "triage", targets, action, text: undoLabelOf(targets, action) });
+    (targets: UndoTarget[], action: TriageAction, before: Snapshot) => {
+      if (clientId && targets.length > 0) showUndo({ kind: "triage", targets, action, before });
     },
     [clientId, showUndo],
   );
@@ -1186,55 +1207,81 @@ export default function MailPage() {
     });
   }, []);
 
+  const labelsOf = useCallback(
+    (id: string) => itemsOf([id])[0]?.labelIds ?? (thread?.id === id ? thread.labelIds : undefined),
+    [itemsOf, thread],
+  );
+
+  const snapshotOf = useCallback(
+    (ids: readonly string[]): Snapshot => ({
+      items: itemsOf(ids),
+      listed: new Set(cumItems.map((it) => it.id)),
+      view: viewRef.current,
+    }),
+    [itemsOf, cumItems],
+  );
+
+  /** Remet des fils dans leur état d'avant. Rend `false` si l'écran montre une autre vue : ils n'y sont pas ajoutés. */
+  const putBack = useCallback(
+    (before: Snapshot, ids: readonly string[]): boolean => {
+      const sameView = before.view === viewRef.current;
+      const back = new Map(before.items.filter((it) => ids.includes(it.id)).map((it) => [it.id, it]));
+      const restore = (items: ThreadListItem[], missing: (it: ThreadListItem) => boolean) => {
+        const present = new Set(items.map((it) => it.id));
+        return [
+          ...items.map((it) => back.get(it.id) ?? it),
+          ...[...back.values()].filter((it) => sameView && !present.has(it.id) && missing(it)),
+        ];
+      };
+      setCumItems((items) => restore(items, (it) => before.listed.has(it.id)));
+      setRows((rs) =>
+        buildMailOverlay(
+          computeVisible(restore(rs.flatMap((r) => (r.kind === "single" ? [r.item] : r.items)), () => true)),
+          labelNames,
+          selfAddresses,
+          flatLabelIds(),
+        ),
+      );
+      setSelectedGroup((g) => (g ? { ...g, items: g.items.map((it) => back.get(it.id) ?? it) } : g));
+      setThread((t) => {
+        const item = t && back.get(t.id);
+        return item ? { ...t, labelIds: item.labelIds } : t;
+      });
+      const shown = sameView && back.size > 0;
+      if (!shown && searchModeRef.current === "none") void (mirrorAvailable() ? rereadMirror() : loadList(query));
+      return shown;
+    },
+    [computeVisible, labelNames, selfAddresses, flatLabelIds, setRows, setCumItems, rereadMirror, loadList, query],
+  );
+
   // Enregistre un geste sur plusieurs fils. Ceux qui échouent, tout de suite ou au refus
   // de Gmail, reprennent leur état d'avant et restent cochés pour un nouvel essai.
   const commitThreads = useCallback(
-    async (mutations: MirrorMutation[], before: readonly ThreadListItem[], onBack?: (ids: string[]) => void) => {
+    async (mutations: MirrorMutation[], before: Snapshot, onBack?: (ids: string[]) => void) => {
       setBulkFailure(null);
-      const inList = new Set(cumItems.map((it) => it.id));
       const giveBack = (ids: string[]) => {
         if (ids.length === 0) return;
         onBack?.(ids);
-        // Fil ouvert hors de la liste chargée : sans état d'avant, on relit.
-        if (before.length === 0) return void loadList(query);
-        const back = new Map(before.filter((it) => ids.includes(it.id)).map((it) => [it.id, it]));
-        const restore = (items: ThreadListItem[], missing: (it: ThreadListItem) => boolean) => {
-          const present = new Set(items.map((it) => it.id));
-          return [
-            ...items.map((it) => back.get(it.id) ?? it),
-            ...[...back.values()].filter((it) => !present.has(it.id) && missing(it)),
-          ];
-        };
-        setCumItems((items) => restore(items, (it) => inList.has(it.id)));
-        setRows((rs) =>
-          buildMailOverlay(
-            computeVisible(restore(rs.flatMap((r) => (r.kind === "single" ? [r.item] : r.items)), () => true)),
-            labelNames,
-            selfAddresses,
-            flatLabelIds(),
-          ),
-        );
-        setSelectedGroup((g) => (g ? { ...g, items: g.items.map((it) => back.get(it.id) ?? it) } : g));
-        setThread((t) => {
-          const item = t && back.get(t.id);
-          return item ? { ...t, labelIds: item.labelIds } : t;
-        });
-        setSelectedThreadIds((prev) => new Set([...prev, ...ids]));
-        const message =
-          ids.length > 1
-            ? `Échec pour ${ids.length} emails sur ${mutations.length} : ils restent cochés.`
-            : mutations.length > 1
-              ? `Échec pour 1 email sur ${mutations.length} : il reste coché.`
-              : "Échec : l'email reste coché.";
-        setBulkFailure(message);
-        setLiveMessage(message);
+        const last = lastUndoableRef.current;
+        const rest = last && withoutThreads(last.entry, ids);
+        lastUndoableRef.current = last && rest ? { ...last, entry: rest } : null;
+        setUndoBanner((e) => e && withoutThreads(e, ids));
+        const failure =
+          mutations.length > 1 ? `Échec pour ${ids.length} email${ids.length > 1 ? "s" : ""} sur ${mutations.length}` : "Échec : Gmail a refusé";
+        setLiveMessage(failure);
+        if (putBack(before, ids)) {
+          setSelectedThreadIds((prev) => new Set([...prev, ...ids]));
+          setBulkFailure(`${failure}. ${ids.length > 1 ? "Ils restent cochés" : "Il reste coché"}.`);
+        } else {
+          toast({ title: failure, description: "Rien n'a changé pour ces emails.", variant: "danger" });
+        }
       };
       const { opIds, failed, refused } = await commitMutations(mutations);
       giveBack(failed);
       void refused.then(giveBack);
       return { opIds, failed };
     },
-    [cumItems, commitMutations, computeVisible, labelNames, selfAddresses, flatLabelIds, setRows, setCumItems, loadList, query],
+    [commitMutations, putBack, toast],
   );
 
   /** Pose ou retire un label (étoile et non-lu compris) ; les fils restent dans la boîte. */
@@ -1256,13 +1303,13 @@ export default function MailPage() {
       patchThreadLabels(new Map(after.map((it) => [it.id, it.labelIds])));
       void commitThreads(
         before.map((it) => ({ threadId: it.id, kind: "modifyLabels", ...change })),
-        before,
+        { ...snapshotOf([]), items: before },
       );
       if (undoText) {
-        showUndo({ kind: "label", items: after, labelId, on, text: undoText(before.length) });
+        showUndo({ kind: "label", items: after, labelId, on, text: undoText });
       }
     },
-    [clientId, itemsOf, patchThreadLabels, commitThreads, showUndo],
+    [clientId, itemsOf, patchThreadLabels, commitThreads, showUndo, snapshotOf],
   );
 
   const applyLabelTo = useCallback(
@@ -1310,26 +1357,28 @@ export default function MailPage() {
         setLiveMessage("Action annulée");
         return;
       }
-      const { targets, action } = entry;
-      const undoOne = async ({ id, opId, todoId }: UndoTarget) => {
+      const { targets, action, before } = entry;
+      const undoOne = async ({ id, opId, todoId, ops }: UndoTarget) => {
         // Le fil revient dans la boîte : la tâche qui le remplaçait ferait doublon.
         if (todoId) await trpcVanillaClient.entities.delete.mutate({ id: todoId });
+        if (action === "snooze") removeSnooze(id);
         if (opId && mirrorAvailable() && accountId) {
           await mirrorCancelOutbox([opId]);
-          const reverse: MirrorMutation =
-            action === "delete"
-              ? { threadId: id, kind: "untrash", addLabelIds: [INBOX_LABEL] }
-              : { threadId: id, kind: "modifyLabels", ...undoLabelOps(action) };
-          await mirrorApplyMutation(accountId, { ...reverse, enqueue: true });
-          if (action === "snooze") removeSnooze(id);
+          await mirrorApplyMutation(accountId, {
+            threadId: id,
+            kind: action === "delete" ? "untrash" : "modifyLabels",
+            ...ops,
+            enqueue: true,
+          });
         } else {
-          await undoTriage(clientId, id, action);
+          await undoTriage(clientId, id, action, ops);
         }
       };
       Promise.all(targets.map(undoOne))
         .then(() => {
           pushOutboxNow();
-          void loadList(query);
+          // Sans relire la vue sur Gmail : elle coûterait autant que l'ouvrir.
+          putBack(before, targets.map((t) => t.id));
           setLiveMessage("Triage annulé");
         })
         .catch((err) => {
@@ -1340,19 +1389,27 @@ export default function MailPage() {
           });
         });
     },
-    [clientId, accountId, toast, loadList, query, pushOutboxNow, setThreadsLabel],
+    [clientId, accountId, toast, pushOutboxNow, setThreadsLabel, putBack],
   );
 
-  /** Sort un fil du Spam ou de la Corbeille : c'est l'annulation du geste qui l'y a mis. */
+  /** Sort un fil du Spam ou de la Corbeille vers la boîte de réception. */
   const restoreThread = useCallback(
-    (item: ThreadListItem) =>
-      performUndo({
-        kind: "triage",
-        targets: [{ id: item.id, opId: null }],
-        action: item.labelIds.includes("SPAM") ? "spam" : "delete",
-        text: "",
-      }),
-    [performUndo],
+    (item: ThreadListItem) => {
+      if (!clientId) return;
+      const before = snapshotOf([item.id]);
+      const inTrash = item.labelIds.includes("TRASH");
+      const ops: LabelOps = { addLabelIds: [INBOX_LABEL], removeLabelIds: inTrash ? [] : ["SPAM"] };
+      dropThreadFromList(item.id);
+      commitMutation({ threadId: item.id, kind: inTrash ? "untrash" : "modifyLabels", ...ops }, () =>
+        undoTriage(clientId, item.id, inTrash ? "delete" : "spam", ops),
+      )
+        .then(() => setLiveMessage("Email remis dans la boîte de réception"))
+        .catch((err) => {
+          putBack(before, [item.id]);
+          toast({ title: "L'email n'a pas pu être sorti", description: err instanceof Error ? err.message : String(err), variant: "danger" });
+        });
+    },
+    [clientId, snapshotOf, dropThreadFromList, commitMutation, putBack, toast],
   );
 
   // « Fait » vide aussi la matrice : sinon le label todo survit à l'archivage et
@@ -1379,45 +1436,63 @@ export default function MailPage() {
   );
 
   // ── Triage : un seul cœur pour la liste, le groupe et le fil ouvert ─────────
+  /** Range des fils en un envoi ; `todoIds` = tâches créées à leur place, à retirer si on annule. */
+  const triageThreads = useCallback(
+    async (ids: string[], action: TriageAction, until?: number, todoIds?: ReadonlyMap<string, string>) => {
+      const before = snapshotOf(ids);
+      const todoLabels = todoLabelIdSet(todoLabelIds);
+      const undoOps = new Map<string, LabelOps>();
+      const changes = ids.map((id) => {
+        const labelIds = before.items.find((it) => it.id === id)?.labelIds ?? (thread?.id === id ? thread.labelIds : undefined);
+        const m = triageMutation(id, action);
+        // « Fait » vide aussi la matrice : sinon le label todo survit à l'archivage et
+        // le fil reste visible dans une vue par label (Gmail, Shortwave).
+        if (action === "archive") m.removeLabelIds = [...(m.removeLabelIds ?? []), ...(labelIds ?? []).filter((l) => todoLabels.has(l))];
+        // Rien que des labels présents : annuler ou refuser ne doit pas en ajouter un que le fil n'avait pas.
+        if (labelIds) m.removeLabelIds = m.removeLabelIds?.filter((l) => labelIds.includes(l));
+        undoOps.set(id, undoLabelOps(m, labelIds));
+        return m;
+      });
+      // Mail envoyé mis en tâche : rien à ranger, Gmail refuserait un changement vide.
+      const mutations = changes.filter((m) => m.kind === "trash" || m.addLabelIds?.length || m.removeLabelIds?.length);
+      if (action === "snooze") {
+        const due = until ?? DEFAULT_SNOOZE_PRESET.computeUntil(new Date());
+        const opened = thread && ids.includes(thread.id) ? thread.messages[0] : undefined;
+        for (const id of ids) {
+          const item = before.items.find((it) => it.id === id) ?? opened;
+          addSnooze(id, due, { subject: item?.subject, from: item ? item.from.name || item.from.email : undefined });
+        }
+      }
+      for (const m of mutations) dropThreadFromList(m.threadId);
+      unselect(ids);
+      bumpTriaged(ids.length);
+      const { opIds, failed } = await commitThreads(mutations, before, (back) => {
+        if (action === "snooze") back.forEach(removeSnooze);
+      });
+      offerUndo(
+        ids
+          .filter((id) => !failed.includes(id))
+          .map((id) => ({ id, todoId: todoIds?.get(id), opId: opIds.get(id) ?? null, ops: undoOps.get(id)! })),
+        action,
+        before,
+      );
+    },
+    [snapshotOf, todoLabelIds, thread, dropThreadFromList, unselect, commitThreads, offerUndo],
+  );
+
   const triageThread = useCallback(
     (id: string, action: TriageAction, until?: number) => {
-      if (!clientId) return;
+      const labelIds = labelsOf(id);
+      if (!clientId || inDrafts || (labelIds && !triageAllowed(action, labelIds))) return;
       // Geste manuel noté : trois archivages du même expéditeur feront une
       // proposition de règle (cf. mail-rules).
       if (action === "archive") {
         const item = cumItems.find((it) => it.id === id);
         if (item) recordAction(item.from.email, "archive");
-        stripTodoLabels(id);
       }
-      dropThreadFromList(id);
-      if (action === "snooze") {
-        const item = cumItems.find((it) => it.id === id) ?? (thread?.id === id ? thread.messages[0] : undefined);
-        addSnooze(id, until ?? DEFAULT_SNOOZE_PRESET.computeUntil(new Date()), {
-          subject: item?.subject,
-          from: item ? item.from.name || item.from.email : undefined,
-        });
-      }
-      bumpTriaged();
-      // Échec : le rechargement fait réapparaître le fil, c'est le retour visible.
-      commitMutation(triageMutation(id, action), () => applyTriage(clientId, id, action))
-        .then((opId) => offerUndo([{ id, opId: opId ?? null }], action))
-        .catch((err) => {
-          console.error(err);
-          if (action === "snooze") removeSnooze(id);
-          void loadList(query);
-        });
+      void triageThreads([id], action, until);
     },
-    [
-      clientId,
-      cumItems,
-      thread,
-      stripTodoLabels,
-      dropThreadFromList,
-      commitMutation,
-      offerUndo,
-      loadList,
-      query,
-    ],
+    [clientId, cumItems, labelsOf, inDrafts, triageAllowed, triageThreads],
   );
 
   const handleTriageRow = useCallback(
@@ -1446,8 +1521,11 @@ export default function MailPage() {
   const runBulkAction = useCallback(
     async (kind: TriageAction | "todo", ids: string[] = [...selectedThreadIds], until?: number) => {
       if (!clientId || ids.length === 0 || bulkBusy) return;
+      if (inDrafts || ids.some((id) => !triageAllowed(kind, labelsOf(id) ?? [INBOX_LABEL]))) {
+        setBulkFailure("Ce geste ne s'applique pas à tous ces emails.");
+        return;
+      }
       setBulkBusy(true);
-      const triage: TriageAction = kind === "todo" ? "archive" : kind;
       const todoIds = new Map<string, string>();
       const tasked: string[] = [];
       if (kind === "todo") {
@@ -1500,48 +1578,26 @@ export default function MailPage() {
           return;
         }
       }
-      const before = itemsOf(ids);
-      const todoLabels = todoLabelIdSet(todoLabelIds);
-      const mutations = ids.map((id) => {
-        const m = triageMutation(id, triage);
-        if (triage !== "archive") return m;
-        const labelIds = before.find((it) => it.id === id)?.labelIds ?? (thread?.id === id ? thread.labelIds : []);
-        return { ...m, removeLabelIds: [...(m.removeLabelIds ?? []), ...labelIds.filter((l) => todoLabels.has(l))] };
-      });
-      if (triage === "snooze") {
-        const due = until ?? DEFAULT_SNOOZE_PRESET.computeUntil(new Date());
-        for (const it of before) addSnooze(it.id, due, { subject: it.subject, from: it.from.name || it.from.email });
-      }
-      for (const id of ids) dropThreadFromList(id);
-      unselect(ids);
-      bumpTriaged(ids.length);
-      const { opIds, failed } = await commitThreads(mutations, before, (back) => {
-        if (triage === "snooze") back.forEach(removeSnooze);
-      });
-      offerUndo(
-        ids.filter((id) => !failed.includes(id)).map((id) => ({ id, todoId: todoIds.get(id), opId: opIds.get(id) ?? null })),
-        triage,
-      );
+      await triageThreads(ids, kind === "todo" ? "archive" : kind, until, todoIds);
       setBulkBusy(false);
     },
     [
       clientId,
       selectedThreadIds,
       bulkBusy,
-      todoLabelIds,
       thread,
-      itemsOf,
-      unselect,
-      dropThreadFromList,
-      commitThreads,
-      offerUndo,
       cumItems,
       toast,
+      inDrafts,
+      triageAllowed,
+      labelsOf,
+      triageThreads,
     ],
   );
 
   const triageGroup = useCallback(
     (group: GroupRow, kind: "archive" | "delete") => {
+      if (!group.items.every((it) => triageAllowed(kind, it.labelIds))) return;
       setSelectedGroup(null);
       setSelectedThreadId(null);
       setThread(null);
@@ -1550,7 +1606,7 @@ export default function MailPage() {
         group.items.map((it) => it.id),
       );
     },
-    [runBulkAction],
+    [runBulkAction, triageAllowed],
   );
 
   const markThreadsRead = useCallback(
@@ -2013,9 +2069,11 @@ export default function MailPage() {
               dropThread: true,
             },
       );
-      offerUndo([{ id, opId: null }], action);
+      const before = snapshotOf([id]);
+      const labelIds = labelsOf(id);
+      offerUndo([{ id, opId: null, ops: undoLabelOps(triageMutation(id, action), labelIds) }], action, before);
     },
-    [selectedThreadId, stripTodoLabels, offerUndo, patchMirror, dropThreadFromList, displayRows, isMobile, openThread],
+    [selectedThreadId, stripTodoLabels, offerUndo, patchMirror, dropThreadFromList, displayRows, isMobile, openThread, snapshotOf, labelsOf],
   );
 
   // Le fil a déjà enregistré le changement (mirror + outbox) et resynchronisé ses labels.
@@ -2154,6 +2212,7 @@ export default function MailPage() {
     (q: string) => {
       setMailTab("inbox");
       clearSelection();
+      setSelectedRowIndex(-1);
       submitSearch(q);
     },
     [clearSelection, submitSearch],
@@ -2197,29 +2256,36 @@ export default function MailPage() {
   // Groupe qui a la main au clavier ; null quand ← a rendu la main à la liste.
   const activeGroup = pane === "group" ? selectedGroup : null;
 
+  // Squelette, erreur, Todo, En attente, Tunnel : `displayRows` n'est pas à l'écran, rien ne doit la viser.
+  const listShown = !listLoading && !listError && !isTunnel && mailTab !== "todo" && mailTab !== "waiting";
+  const shownRows = listShown ? displayRows : NO_ROWS;
+  useEffect(() => {
+    if (!listShown && !selectedGroup) setSelectedThreadIds((prev) => (prev.size > 0 ? new Set() : prev));
+  }, [listShown, selectedGroup]);
+
   /** Fil visé par une action : le fil ouvert, sinon l'item sous le curseur. */
   const targetThreadId = useCallback((): string | null => {
     if (selectedThreadId) return selectedThreadId;
     if (activeGroup) return activeGroup.items[groupCursor]?.id ?? null;
-    const row = displayRows[selectedRowIndex];
+    const row = shownRows[selectedRowIndex];
     return row && row.kind === "single" ? row.item.id : null;
-  }, [selectedThreadId, activeGroup, groupCursor, displayRows, selectedRowIndex]);
+  }, [selectedThreadId, activeGroup, groupCursor, shownRows, selectedRowIndex]);
 
   /** Sujet du fil visé (pour les intitulés de menus). */
   const targetSubject = useCallback((): string => {
     if (selectedThreadId) return thread?.messages[0]?.subject ?? "";
     if (activeGroup) return activeGroup.items[groupCursor]?.subject ?? "";
-    const row = displayRows[selectedRowIndex];
+    const row = shownRows[selectedRowIndex];
     return row && row.kind === "single" ? row.item.subject : "";
-  }, [selectedThreadId, thread, activeGroup, groupCursor, displayRows, selectedRowIndex]);
+  }, [selectedThreadId, thread, activeGroup, groupCursor, shownRows, selectedRowIndex]);
 
   /** Labels courants du fil visé (étoile / non-lu depuis la liste). */
   const targetItem = useCallback((): ThreadListItem | null => {
     if (activeGroup && !selectedThreadId) return activeGroup.items[groupCursor] ?? null;
-    const row = displayRows[selectedRowIndex];
+    const row = shownRows[selectedRowIndex];
     if (!selectedThreadId && row && row.kind === "single") return row.item;
     return cumItems.find((it) => it.id === selectedThreadId) ?? null;
-  }, [activeGroup, selectedThreadId, groupCursor, displayRows, selectedRowIndex, cumItems]);
+  }, [activeGroup, selectedThreadId, groupCursor, shownRows, selectedRowIndex, cumItems]);
 
   /** Ouvre le fil visé puis exécute une action qui n'a de sens que fil ouvert. */
   const openThenIntent = useCallback(
@@ -2259,17 +2325,17 @@ export default function MailPage() {
       // Fil ouvert hors groupe : on feuillette les lignes `single` de la liste.
       if (selectedThreadId) {
         const singles: number[] = [];
-        for (let i = 0; i < displayRows.length; i++) {
-          if (displayRows[i]?.kind === "single") singles.push(i);
+        for (let i = 0; i < shownRows.length; i++) {
+          if (shownRows[i]?.kind === "single") singles.push(i);
         }
-        const openRowIndex = displayRows.findIndex(
+        const openRowIndex = shownRows.findIndex(
           (r) => r.kind === "single" && r.item.id === selectedThreadId,
         );
         const cur = singles.indexOf(openRowIndex);
         const pos = cur < 0 ? 0 : Math.min(Math.max(cur + delta, 0), singles.length - 1);
         const ri = singles[pos];
         if (ri == null) return;
-        const r = displayRows[ri];
+        const r = shownRows[ri];
         if (r && r.kind === "single") {
           setSelectedRowIndex(ri);
           void openThread(r.item.id);
@@ -2277,14 +2343,14 @@ export default function MailPage() {
         return;
       }
       setSelectedRowIndex((cur) =>
-        displayRows.length === 0
+        shownRows.length === 0
           ? -1
           : cur < 0
             ? 0
-            : Math.min(Math.max(cur + delta, 0), displayRows.length - 1),
+            : Math.min(Math.max(cur + delta, 0), shownRows.length - 1),
       );
     },
-    [activeGroup, groupCursor, selectedThreadId, displayRows, openThread],
+    [activeGroup, groupCursor, selectedThreadId, shownRows, openThread],
   );
 
   const keyboardHandlers = useMemo<Partial<Record<MailActionId, () => void>>>(() => {
@@ -2297,10 +2363,10 @@ export default function MailPage() {
       if (it) assignQuadrant(it.id, quadrant);
     };
     const triage = (action: TriageAction) => () => {
-      // La sélection cochée prime sur le curseur ; un fil ouvert garde `e`, `#` et `!` pour lui.
+      // Fil ouvert d'abord, puis la sélection cochée, puis le curseur ;
       // `e` sur une ligne-groupe archive le groupe (annulable par `z`).
-      if (selectedThreadIds.size > 0 && (!selectedThreadId || action === "snooze")) return void runBulkAction(action);
-      const row = selectedThreadId || activeGroup ? undefined : displayRows[selectedRowIndex];
+      if (selectedThreadIds.size > 0 && !selectedThreadId) return void runBulkAction(action);
+      const row = selectedThreadId || activeGroup ? undefined : shownRows[selectedRowIndex];
       if (action === "archive" && row?.kind === "group") return triageGroup(row, "archive");
       const id = targetThreadId();
       if (id) triageThread(id, action);
@@ -2314,7 +2380,7 @@ export default function MailPage() {
           if (it && it.id !== selectedThreadId) void openThread(it.id);
           return;
         }
-        const row = displayRows[selectedRowIndex];
+        const row = shownRows[selectedRowIndex];
         if (row && !(row.kind === "single" && row.item.id === selectedThreadId)) onPick(row);
       },
       close: () => {
@@ -2329,7 +2395,7 @@ export default function MailPage() {
       paneList: () => {
         if (!selectedGroup) return;
         setPane("list");
-        const i = displayRows.findIndex((r) => r.kind === "group" && r.key === selectedGroup.key);
+        const i = shownRows.findIndex((r) => r.kind === "group" && r.key === selectedGroup.key);
         if (i >= 0) setSelectedRowIndex(i);
       },
       goInbox: () => {
@@ -2340,15 +2406,16 @@ export default function MailPage() {
       goTodo: () => {
         setMailTab("todo");
         resetSelection();
+        clearSelection();
       },
       goStarred: () => submitSearch("is:starred"),
       archive: triage("archive"),
       snooze: triage("snooze"),
       delete: triage("delete"),
       snoozeMenu: () => {
-        if (selectedThreadIds.size > 0) return openBulkSnooze();
+        if (selectedThreadIds.size > 0 && !selectedThreadId) return openBulkSnooze();
         const id = targetThreadId();
-        if (id) setSnoozeTarget({ ids: [id], subject: targetSubject() });
+        if (id && triageAllowed("snooze", labelsOf(id) ?? [INBOX_LABEL])) setSnoozeTarget({ ids: [id], subject: targetSubject() });
       },
       markUnread: () => {
         if (selectedThreadId) {
@@ -2359,7 +2426,7 @@ export default function MailPage() {
         if (it) handleMarkRowRead({ kind: "single", item: it }, false);
       },
       star: () => {
-        if (selectedThreadIds.size > 0) return starSelection();
+        if (selectedThreadIds.size > 0 && !selectedThreadId) return starSelection();
         if (selectedThreadId) {
           threadRef.current?.toggleStar();
           return;
@@ -2368,7 +2435,7 @@ export default function MailPage() {
         if (it) toggleRowStar(it.id, it.labelIds);
       },
       label: () => {
-        if (selectedThreadIds.size > 0) openLabelPicker([...selectedThreadIds]);
+        if (selectedThreadIds.size > 0 && !selectedThreadId) openLabelPicker([...selectedThreadIds]);
         else openThenIntent("label");
       },
       todoDo: fileTodo("do"),
@@ -2377,11 +2444,11 @@ export default function MailPage() {
       todoEliminate: fileTodo("eliminate"),
       toTask: () => {
         const id = targetThreadId();
-        if (id) void runBulkAction("todo", [id]);
+        if (id && !inDrafts) void runBulkAction("todo", [id]);
       },
       mute: () => {
         const id = targetThreadId();
-        if (!id) return;
+        if (!id || !triageAllowed("archive", labelsOf(id) ?? [INBOX_LABEL])) return;
         muteThread(id);
         triageThread(id, "archive");
       },
@@ -2393,18 +2460,18 @@ export default function MailPage() {
           return;
         }
         if (selectedRowIndex < 0) {
-          const first = displayRows[0];
-          setSelectedRowIndex(displayRows.length === 0 ? -1 : 0);
+          const first = shownRows[0];
+          setSelectedRowIndex(shownRows.length === 0 ? -1 : 0);
           if (first) toggleRowSelected(first);
           return;
         }
-        const row = displayRows[selectedRowIndex];
+        const row = shownRows[selectedRowIndex];
         if (row) toggleRowSelected(row);
       },
       selectAll: () => {
         const items = activeGroup
           ? activeGroup.items
-          : displayRows.flatMap((r) => (r.kind === "single" ? [r.item] : r.items));
+          : shownRows.flatMap((r) => (r.kind === "single" ? [r.item] : r.items));
         setSelectedThreadIds((prev) =>
           prev.size >= items.length ? new Set() : new Set(items.map((it) => it.id)),
         );
@@ -2435,7 +2502,7 @@ export default function MailPage() {
     selectedGroup,
     activeGroup,
     groupCursor,
-    displayRows,
+    shownRows,
     selectedRowIndex,
     selectedThreadId,
     openThread,
@@ -2466,6 +2533,10 @@ export default function MailPage() {
     openBulkSnooze,
     starSelection,
     openLabelPicker,
+    clearSelection,
+    triageAllowed,
+    labelsOf,
+    inDrafts,
   ]);
 
   // Clavier actif sur desktop uniquement, et jamais par-dessus une modale.
@@ -2492,7 +2563,8 @@ export default function MailPage() {
       (entries) => {
         if (entries.some((e) => e.isIntersecting)) void loadMore(query);
       },
-      { root, rootMargin: "300px" },
+      // Sans marge d'avance : une page coûte ~1000 unités de quota, elle attend qu'on arrive en bas.
+      { root },
     );
     io.observe(el);
     return () => io.disconnect();
@@ -2520,6 +2592,7 @@ export default function MailPage() {
         failure={bulkFailure}
         busy={bulkBusy}
         mobile={isMobile}
+        can={(action) => itemsOf([...selectedThreadIds]).every((it) => triageAllowed(action, it.labelIds))}
         labelRef={bulkLabelRef}
         onClear={clearSelection}
         onLabel={() => openLabelPicker([...selectedThreadIds])}
@@ -2585,7 +2658,7 @@ export default function MailPage() {
           </Button>
         }
         items={[
-          { key: "inbox", label: "Boîte de réception", startContent: <Tray size={14} />, shortcut: shortcutKey("goInbox") },
+          { key: "inbox", label: "Boîte de réception", startContent: <Tray size={14} />, shortcut: isMobile ? undefined : shortcutKey("goInbox") },
           ...MAIL_FOLDERS.map((f) => {
             const Icon = FOLDER_ICONS[f.id];
             return { key: f.query, label: f.label, startContent: <Icon size={14} />, separator: f.id === "sent" };
@@ -3006,6 +3079,7 @@ export default function MailPage() {
                 onRestoreRow={(row) => row.kind === "single" && restoreThread(row.item)}
                 onConvertRowToTodo={handleConvertRow}
                 onTriageRow={handleTriageRow}
+                canTriage={triageAllowed}
                 onSnoozeRow={(row) => row.kind === "single" && setSnoozeTarget({ ids: [row.item.id], subject: row.item.subject })}
                 onTaskRow={(row) => row.kind === "single" && void runBulkAction("todo", [row.item.id])}
                 onRemindRow={(row) => row.kind === "single" && remindSilent(row.item.id)}
@@ -3106,12 +3180,13 @@ export default function MailPage() {
           onToggleRowSelection={toggleRowSelected}
           onConvertRowToTodo={handleConvertRow}
           onTriageRow={handleTriageRow}
+                canTriage={triageAllowed}
           onSnoozeRow={(row) => row.kind === "single" && setSnoozeTarget({ ids: [row.item.id], subject: row.item.subject })}
           onTaskRow={(row) => row.kind === "single" && void runBulkAction("todo", [row.item.id])}
                 onRemindRow={(row) => row.kind === "single" && remindSilent(row.item.id)}
           onMarkRowRead={handleMarkRowRead}
-          onDeleteAll={() => triageGroup(selectedGroup, "delete")}
-          onArchiveAll={() => triageGroup(selectedGroup, "archive")}
+          onDeleteAll={selectedGroup.items.every((it) => triageAllowed("delete", it.labelIds)) ? () => triageGroup(selectedGroup, "delete") : undefined}
+          onArchiveAll={selectedGroup.items.every((it) => triageAllowed("archive", it.labelIds)) ? () => triageGroup(selectedGroup, "archive") : undefined}
           onMarkAllRead={() => markThreadsRead(selectedGroup.items.map((it) => it.id))}
           deleteBusy={bulkBusy}
           summaries={listSummaries.summaries}
@@ -3284,6 +3359,7 @@ export default function MailPage() {
       enableShortcuts={false}
       onTriaged={handleTriaged}
       onTriage={handleThreadTriage}
+      canTriage={triageAllowed}
       commitMutation={commitMutation}
       onLabelsChanged={syncThreadLabels}
       onLabelCreated={addLabel}
@@ -3326,7 +3402,7 @@ export default function MailPage() {
           <div className="flex min-h-0 flex-1 overflow-hidden">
             <SwipeableRow
               onSwipe={handleSwipeThread}
-              disabled={!isMobile}
+              disabled={!isMobile || !triageAllowed("archive", thread.labelIds)}
               allowDelete={false}
               className="relative min-w-0 flex-1 overflow-hidden"
               innerClassName="h-full"
@@ -3444,6 +3520,7 @@ export default function MailPage() {
         onClose={() => setSheetItem(null)}
         onOpen={(id) => void openThread(id)}
         onTriage={(id, action) => triageThread(id, action)}
+        canTriage={triageAllowed}
         onTodo={(id) => void runBulkAction("todo", [id])}
         onRemind={remindSilent}
         subjects={[...labelNames].filter(([, n]) => n.startsWith(SUBJECT_PREFIX)).map(([id, n]) => ({ id, title: n.replace(SUBJECT_PREFIX, "") }))}
@@ -3539,12 +3616,12 @@ export default function MailPage() {
             onFocus={pauseUndoBanner}
             onBlur={armUndoBannerTimer}
           >
-            <span>{undoBanner.text}</span>
+            <span>{undoTextOf(undoBanner)}</span>
             <Button
               variant="ghost"
               size="sm"
               className="min-h-[32px] min-w-[32px]"
-              aria-label={`Annuler : ${undoBanner.text}`}
+              aria-label={`Annuler : ${undoTextOf(undoBanner)}`}
               onPress={() => performUndo(undoBanner)}
             >
               Annuler<span className="max-md:hidden">&nbsp;(z)</span>
@@ -3630,9 +3707,10 @@ export default function MailPage() {
                 onSwipeRow={selecting ? undefined : handleSwipeRow}
                 onLongPressRow={handleLongPressRow}
                 onTriageRow={handleTriageRow}
+                canTriage={triageAllowed}
                 onMarkRowRead={handleMarkRowRead}
-                onDeleteAll={() => triageGroup(selectedGroup, "delete")}
-          onArchiveAll={() => triageGroup(selectedGroup, "archive")}
+                onDeleteAll={selectedGroup.items.every((it) => triageAllowed("delete", it.labelIds)) ? () => triageGroup(selectedGroup, "delete") : undefined}
+          onArchiveAll={selectedGroup.items.every((it) => triageAllowed("archive", it.labelIds)) ? () => triageGroup(selectedGroup, "archive") : undefined}
                 onMarkAllRead={() => markThreadsRead(selectedGroup.items.map((it) => it.id))}
                 deleteBusy={bulkBusy}
                 summaries={listSummaries.summaries}

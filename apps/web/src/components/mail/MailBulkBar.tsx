@@ -4,6 +4,7 @@ import type { ReactNode, Ref } from "react";
 import { Button, Tooltip } from "@supernote/ui";
 import { CheckCircle, Clock, EnvelopeOpen, ListChecks, Star, Tag, Trash, UsersThree, WarningCircle, X } from "@phosphor-icons/react";
 import { shortcutKey } from "@/lib/mail-shortcuts";
+import type { TriageAction } from "@/lib/mail-triage";
 
 /** Actions sur les fils cochés : au-dessus de la liste sur ordinateur, à la place de la navigation du bas sur téléphone. */
 export function MailBulkBar({
@@ -12,6 +13,7 @@ export function MailBulkBar({
   failure,
   busy,
   mobile,
+  can,
   labelRef,
   onClear,
   onLabel,
@@ -29,6 +31,8 @@ export function MailBulkBar({
   failure: string | null;
   busy: boolean;
   mobile: boolean;
+  /** Geste valable pour TOUS les fils cochés ; sinon son bouton n'est pas proposé. */
+  can: (action: TriageAction | "todo") => boolean;
   labelRef: Ref<HTMLButtonElement>;
   onClear: () => void;
   onLabel: () => void;
@@ -82,12 +86,12 @@ export function MailBulkBar({
         </span>
         {action("Label", <Tag size={size} />, onLabel, shortcutKey("label"), labelRef)}
         {action(star, <Star size={size} weight={allStarred ? "fill" : "regular"} />, onStar, shortcutKey("star"))}
-        {action("Reporter", <Clock size={size} />, onSnooze, shortcutKey("snoozeMenu"))}
+        {can("snooze") && action("Reporter", <Clock size={size} />, onSnooze, shortcutKey("snoozeMenu"))}
         {!mobile && action("Marquer lu", <EnvelopeOpen size={size} />, onRead)}
         {!mobile && count > 1 && action("Réunir en un sujet : qui a répondu, qui manque", <UsersThree size={size} />, onGather)}
-        {!mobile && action("En tâches, puis ranger", <ListChecks size={size} />, onTask)}
-        {action("Fait", <CheckCircle size={size} weight="bold" />, onArchive, shortcutKey("archive"))}
-        {action("Supprimer", <Trash size={size} />, onDelete, shortcutKey("delete"))}
+        {!mobile && can("todo") && action("En tâches, puis ranger", <ListChecks size={size} />, onTask)}
+        {can("archive") && action("Fait", <CheckCircle size={size} weight="bold" />, onArchive, shortcutKey("archive"))}
+        {can("delete") && action("Supprimer", <Trash size={size} />, onDelete, shortcutKey("delete"))}
       </div>
     </div>
   );

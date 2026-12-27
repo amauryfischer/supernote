@@ -245,6 +245,8 @@ interface EmailThreadViewProps {
    * l'outbox (et gère elle-même retrait, report et « Annuler »).
    */
   onTriage?: (action: TriageAction, until?: number) => void;
+  /** Gestes permis sur ce fil là où il est ouvert ; absent → tous. */
+  canTriage?: (action: TriageAction | "todo", labelIds: readonly string[]) => boolean;
   /**
    * Chemin mirror + outbox de la page : fourni, les changements de labels
    * (lu, étoile, labels, todo) survivent au hors-ligne. Absent (bloc note),
@@ -317,6 +319,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
       cold = false,
       onTriaged,
       onTriage,
+      canTriage,
       commitMutation,
       onLabelsChanged,
       onLabelCreated,
@@ -379,6 +382,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
 
   // Triage depuis le menu « Plus » : via l'outbox de la page (hors ligne,
   // « Annuler ») quand elle est là ; appel Gmail direct dans un bloc de note.
+  const can = (action: TriageAction | "todo") => canTriage?.(action, labelIds) ?? true;
   const triageFromMenu = (action: "archive" | "spam") => {
     if (onTriage) {
       onTriage(action);
@@ -1374,7 +1378,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
               </Tooltip>
             )}
             {clientId && !tunnel && (
-              <TriageBar clientId={clientId} threadId={thread.id} onTriaged={onTriaged} onTriage={onTriage} />
+              <TriageBar clientId={clientId} threadId={thread.id} onTriaged={onTriaged} onTriage={onTriage} can={can} />
             )}
             {!embedded && (
               <Popover isOpen={moreOpen} onOpenChange={setMoreOpen}>
@@ -1448,7 +1452,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
                         </>
                       )}
                       <p className="sn-eyebrow sn-eyebrow--compact px-3 pb-0.5 pt-2" aria-hidden>Capturer</p>
-                      {onToTask && (
+                      {onToTask && can("todo") && (
                         <Button
                           variant="ghost"
                           className={MENU_ROW}
@@ -1620,7 +1624,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
                           />
                         </div>
                       )}
-                      {clientId && (
+                      {clientId && can("archive") && (
                         <Button
                           variant="ghost"
                           className={MENU_ROW}
@@ -1636,7 +1640,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
                           <kbd className="text-xs max-md:hidden" style={{ color: "var(--text-muted)" }}>{shortcutKey("mute")}</kbd>
                         </Button>
                       )}
-                      {clientId && !labelIds.includes("SPAM") && (
+                      {clientId && can("spam") && (
                         <Button
                           variant="ghost"
                           className={MENU_ROW}

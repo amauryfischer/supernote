@@ -196,7 +196,14 @@ export async function googleRequest(
   clientId: string,
   scope: string,
   url: string,
-  init: { method?: string; body?: string; json?: boolean; headers?: Record<string, string> } = {},
+  init: {
+    method?: string;
+    body?: string;
+    json?: boolean;
+    headers?: Record<string, string>;
+    /** Réponse 200 qui porte un 401 à l'intérieur (lot Gmail) : traitée comme un 401. */
+    isUnauthorized?: (res: Response) => Promise<boolean>;
+  } = {},
   label = "Google API",
 ): Promise<Response> {
   const family = scopeFamily(scope);
@@ -214,7 +221,7 @@ export async function googleRequest(
       },
       ...(init.body !== undefined ? { body: init.body } : {}),
     });
-    if (res.status === 401) {
+    if (res.status === 401 || (res.ok && (await init.isUnauthorized?.(res.clone())))) {
       forgetAccessToken(token);
       if (attempt === 0) continue;
       setScopeFailed(scope, true);

@@ -67,6 +67,7 @@ interface SharedRowProps {
   /** Relance les silencieux d'une demande à plusieurs, sans passer par la lecture du fil. */
   onRemindRow?: (row: OverlayRow) => void;
   onTriageRow?: (row: OverlayRow, action: TriageAction, until?: number) => void;
+  canTriage?: (action: TriageAction | "todo", labelIds: readonly string[]) => boolean;
   indexAttr: RowIndexAttr;
   hideLabelId?: string;
   /** threadId → mini-résumé IA. Remplace le snippet Gmail quand il existe. */
@@ -183,6 +184,7 @@ export function MailOverlayList({
   onToggleRowSelection,
   onConvertRowToTodo,
   onTriageRow,
+  canTriage,
   onSnoozeRow,
   onTaskRow,
   onRemindRow,
@@ -242,6 +244,7 @@ export function MailOverlayList({
   onConvertRowToTodo?: (row: OverlayRow, quadrant: EisenhowerQuadrant) => void;
   /** Clic droit : triage rapide d'une ligne single (`until` = échéance snooze). */
   onTriageRow?: (row: OverlayRow, action: TriageAction, until?: number) => void;
+  canTriage?: (action: TriageAction | "todo", labelIds: readonly string[]) => boolean;
   /** Bouton « Reporter » au survol : ouvre le SnoozeMenu de la page sur cette ligne. */
   onSnoozeRow?: (row: OverlayRow) => void;
   onTaskRow?: (row: OverlayRow) => void;
@@ -406,6 +409,7 @@ export function MailOverlayList({
     onTaskRow: useRelay(onTaskRow),
     onRemindRow: useRelay(onRemindRow),
     onTriageRow: useRelay(onTriageRow),
+    canTriage,
     indexAttr,
     hideLabelId,
     summaries,
@@ -489,6 +493,7 @@ export function MailOverlayList({
           onToggleStar={onToggleStar}
           onConvert={onConvertRowToTodo}
           onTriage={onTriageRow}
+          canTriage={canTriage}
           onMarkRead={onMarkRowRead}
           onApplyLabel={onApplyLabel}
           onRestore={onRestoreRow}
@@ -641,6 +646,7 @@ function MailRowView({ row, idx, shared }: { row: OverlayRow; idx: number; share
     onTaskRow,
     onRemindRow,
     onTriageRow,
+    canTriage,
     indexAttr,
     hideLabelId,
     summaries,
@@ -966,6 +972,7 @@ function MailRowView({ row, idx, shared }: { row: OverlayRow; idx: number; share
   // Gestes tactiles : uniquement sur une ligne `single` (une action de triage
   // sur un groupe entier serait ambiguë).
   const swipeEnabled = Boolean(onSwipeRow) && isSingle;
+  const can = (action: TriageAction | "todo") => !singleItem || (canTriage?.(action, singleItem.labelIds) ?? true);
 
   const body = (
     <div
@@ -1050,17 +1057,17 @@ function MailRowView({ row, idx, shared }: { row: OverlayRow; idx: number; share
               <ArrowBendUpLeft size={14} />
             </RowAction>
           )}
-          {onTaskRow && (
+          {onTaskRow && can("todo") && (
             <RowAction label="En tâche, puis ranger (p)" onPress={() => onTaskRow(row)}>
               <ListChecks size={14} />
             </RowAction>
           )}
-          {onSnoozeRow && (
+          {onSnoozeRow && can("snooze") && (
             <RowAction label="Reporter" onPress={() => onSnoozeRow(row)}>
               <Clock size={14} />
             </RowAction>
           )}
-          {onTriageRow && (
+          {onTriageRow && can("delete") && (
             <RowAction label="Supprimer" onPress={() => onTriageRow(row, "delete")}>
               <Trash size={14} />
             </RowAction>
@@ -1074,6 +1081,8 @@ function MailRowView({ row, idx, shared }: { row: OverlayRow; idx: number; share
   return (
     <SwipeableRow
       onSwipe={(action) => onSwipeRow?.(row, action)}
+      allowArchive={can("archive")}
+      allowDelete={can("delete")}
       {...(onLongPressRow ? { onLongPress: () => onLongPressRow(row) } : {})}
     >
       {body}
@@ -1113,6 +1122,7 @@ function MailRowContextMenu({
   onToggleStar,
   onConvert,
   onTriage,
+  canTriage,
   onMarkRead,
   onApplyLabel,
   onRestore,
@@ -1126,6 +1136,7 @@ function MailRowContextMenu({
   onToggleStar?: (threadId: string, labelIds: string[]) => void;
   onConvert?: (row: OverlayRow, quadrant: EisenhowerQuadrant) => void;
   onTriage?: (row: OverlayRow, action: TriageAction, until?: number) => void;
+  canTriage?: (action: TriageAction | "todo", labelIds: readonly string[]) => boolean;
   onMarkRead?: (row: OverlayRow, read: boolean) => void;
   onApplyLabel?: (threadId: string, labelId: string) => void;
   onRestore?: (row: OverlayRow) => void;
@@ -1177,6 +1188,7 @@ function MailRowContextMenu({
   const starred = rowHasStar(row);
   const inSpam = single?.labelIds.includes("SPAM") ?? false;
   const inTrash = single?.labelIds.includes("TRASH") ?? false;
+  const can = (action: TriageAction) => !single || (canTriage?.(action, single.labelIds) ?? true);
   const run = (fn: () => void) => {
     fn();
     onClose();
@@ -1243,26 +1255,30 @@ function MailRowContextMenu({
       )}
       {single && onTriage && (
         <>
-          <CtxSep />
-          <CtxItem label="Fait" onClick={() => run(() => onTriage(row, "archive"))} />
-          <CtxLabel text="Reporter" />
-          {SNOOZE_PRESETS.map((p) => (
-            <CtxItem
-              key={p.id}
-              label={p.label}
-              indent
-              onClick={() => run(() => onTriage(row, "snooze", p.computeUntil(new Date())))}
-            />
-          ))}
-          <CtxSep />
+          {can("archive") && (
+            <>
+              <CtxSep />
+              <CtxItem label="Fait" onClick={() => run(() => onTriage(row, "archive"))} />
+              <CtxLabel text="Reporter" />
+              {SNOOZE_PRESETS.map((p) => (
+                <CtxItem
+                  key={p.id}
+                  label={p.label}
+                  indent
+                  onClick={() => run(() => onTriage(row, "snooze", p.computeUntil(new Date())))}
+                />
+              ))}
+            </>
+          )}
+          {(can("spam") || can("delete")) && <CtxSep />}
           {onRestore && (inSpam || inTrash) && (
             <CtxItem
               label={inSpam ? "Ce n'est pas un spam" : "Sortir de la corbeille"}
               onClick={() => run(() => onRestore(row))}
             />
           )}
-          {!inSpam && <CtxItem label="Signaler comme spam" danger onClick={() => run(() => onTriage(row, "spam"))} />}
-          <CtxItem label="Supprimer" danger onClick={() => run(() => onTriage(row, "delete"))} />
+          {can("spam") && <CtxItem label="Signaler comme spam" danger onClick={() => run(() => onTriage(row, "spam"))} />}
+          {can("delete") && <CtxItem label="Supprimer" danger onClick={() => run(() => onTriage(row, "delete"))} />}
         </>
       )}
     </div>

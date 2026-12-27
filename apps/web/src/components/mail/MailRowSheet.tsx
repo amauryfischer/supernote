@@ -36,6 +36,7 @@ export interface MailRowSheetProps {
   onClose: () => void;
   onOpen: (threadId: string) => void;
   onTriage: (threadId: string, action: TriageAction) => void;
+  canTriage: (action: TriageAction | "todo", labelIds: readonly string[]) => boolean;
   onTodo: (threadId: string) => void;
   onRemind: (threadId: string) => void;
   onSnoozeMenu: (threadId: string, subject: string) => void;
@@ -83,6 +84,7 @@ export function MailRowSheet({
   onClose,
   onOpen,
   onTriage,
+  canTriage,
   onTodo,
   onRemind,
   onSnoozeMenu,
@@ -104,6 +106,7 @@ export function MailRowSheet({
 
   const silent = item ? subjectTally(item.id) : null;
 
+  const can = (action: TriageAction | "todo") => item !== null && canTriage(action, item.labelIds);
   const run = (fn: () => void) => () => {
     fn();
     onClose();
@@ -126,11 +129,13 @@ export function MailRowSheet({
             label="Ouvrir"
             onPress={run(() => onOpen(item.id))}
           />
-          <SheetAction
-            icon={<CheckCircle size={18} weight="bold" />}
-            label="Fait"
-            onPress={run(() => onTriage(item.id, "archive"))}
-          />
+          {can("archive") && (
+            <SheetAction
+              icon={<CheckCircle size={18} weight="bold" />}
+              label="Fait"
+              onPress={run(() => onTriage(item.id, "archive"))}
+            />
+          )}
           <SheetAction
             icon={<Tag size={18} />}
             label="Label"
@@ -155,11 +160,13 @@ export function MailRowSheet({
               onPress={run(() => onRemind(item.id))}
             />
           )}
-          <SheetAction
-            icon={<ListChecks size={18} />}
-            label="En tâche, puis ranger"
-            onPress={run(() => onTodo(item.id))}
-          />
+          {can("todo") && (
+            <SheetAction
+              icon={<ListChecks size={18} />}
+              label="En tâche, puis ranger"
+              onPress={run(() => onTodo(item.id))}
+            />
+          )}
           {subjects
             .filter((sub) => !item.labelIds.includes(sub.id))
             .slice(0, 3)
@@ -178,11 +185,13 @@ export function MailRowSheet({
               onPress={run(() => onNewSubject(item.id))}
             />
           )}
-          <SheetAction
-            icon={<Clock size={18} />}
-            label="Reporter à…"
-            onPress={run(() => onSnoozeMenu(item.id, item.subject))}
-          />
+          {can("snooze") && (
+            <SheetAction
+              icon={<Clock size={18} />}
+              label="Reporter à…"
+              onPress={run(() => onSnoozeMenu(item.id, item.subject))}
+            />
+          )}
           <SheetAction
             icon={unread ? <EnvelopeOpen size={18} /> : <Envelope size={18} />}
             label={unread ? "Marquer comme lu" : "Marquer comme non lu"}
@@ -193,13 +202,15 @@ export function MailRowSheet({
             label={starred ? "Retirer l'étoile" : "Mettre une étoile"}
             onPress={run(() => onToggleStar(item.id, item.labelIds))}
           />
-          <SheetAction
-            icon={<SpeakerSlash size={18} />}
-            label="Ignorer ce fil"
-            onPress={run(() => onMute(item.id))}
-          />
-          <div className="my-1 h-px" style={{ background: "var(--border-subtle)" }} />
-          {!inSpam && (
+          {can("archive") && (
+            <SheetAction
+              icon={<SpeakerSlash size={18} />}
+              label="Ignorer ce fil"
+              onPress={run(() => onMute(item.id))}
+            />
+          )}
+          {can("delete") && <div className="my-1 h-px" style={{ background: "var(--border-subtle)" }} />}
+          {can("spam") && (
             <SheetAction
               icon={<WarningOctagon size={18} />}
               label="Signaler comme spam"
@@ -207,12 +218,14 @@ export function MailRowSheet({
               onPress={run(() => onTriage(item.id, "spam"))}
             />
           )}
-          <SheetAction
-            icon={<Trash size={18} />}
-            label="Supprimer"
-            danger
-            onPress={run(() => onTriage(item.id, "delete"))}
-          />
+          {can("delete") && (
+            <SheetAction
+              icon={<Trash size={18} />}
+              label="Supprimer"
+              danger
+              onPress={run(() => onTriage(item.id, "delete"))}
+            />
+          )}
         </div>
       )}
     </MobileSheet>

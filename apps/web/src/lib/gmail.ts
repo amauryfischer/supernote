@@ -759,6 +759,12 @@ function parseGmailBatchResponse(text: string, boundary: string): Map<string, { 
   return out;
 }
 
+async function readGmailBatch(res: Response): Promise<Map<string, { status: number; body: string }>> {
+  const m = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(res.headers.get("content-type") ?? "");
+  const boundary = (m?.[1] ?? m?.[2])?.trim();
+  return boundary ? parseGmailBatchResponse(await res.text(), boundary) : new Map();
+}
+
 /** Un lot envoyé, ou `null` si la réponse n'est pas exploitable comme multipart. */
 async function gmailBatchFetchChunk<T>(
   clientId: string,
@@ -781,14 +787,15 @@ async function gmailBatchFetchChunkNow<T>(
     clientId,
     scope,
     GMAIL_BATCH_URL,
-    { method: "POST", body: buildGmailBatchBody(boundary, chunk), headers: { "Content-Type": `multipart/mixed; boundary=${boundary}` } },
+    {
+      method: "POST",
+      body: buildGmailBatchBody(boundary, chunk),
+      headers: { "Content-Type": `multipart/mixed; boundary=${boundary}` },
+      isUnauthorized: async (r) => [...(await readGmailBatch(r)).values()].some((sub) => sub.status === 401),
+    },
     "Gmail batch",
   );
-  const contentType = res.headers.get("content-type") ?? "";
-  const boundaryMatch = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(contentType);
-  const responseBoundary = (boundaryMatch?.[1] ?? boundaryMatch?.[2])?.trim();
-  if (!responseBoundary) return null;
-  const parts = parseGmailBatchResponse(await res.text(), responseBoundary);
+  const parts = await readGmailBatch(res);
   if (parts.size === 0) return null;
   const results = new Map<string, T | GoogleApiError>();
   for (const { id } of chunk) {
@@ -849,7 +856,9 @@ async function gmailBatch<T>(
         const res = await gmailRequest(clientId, scope, path, init, undefined, priority);
         return [id, (await res.json()) as T] as const;
       } catch (err) {
-        return [id, err instanceof GoogleApiError ? err : new GoogleApiError(0, String(err))] as const;
+        if (err instanceof GoogleAuthError) throw err;
+        // 503 : une coupure réseau est passagère, pas un refus de Gmail.
+        return [id, err instanceof GoogleApiError ? err : new GoogleApiError(503, String(err))] as const;
       }
     });
     for (const [id, v] of fallback) results.set(id, v);
@@ -1039,14 +1048,24 @@ export interface ThreadListPage {
 export async function listThreadSummariesPage(
   clientId: string,
   query: string,
-  opts: { maxResults?: number; pageToken?: string; priority?: GmailPriority } = {},
+  opts: {
+    maxResults?: number;
+    pageToken?: string;
+    priority?: GmailPriority;
+    /** Fils déjà copiés : repris sans relecture (40 unités) si leur `historyId` n'a pas bougé. */
+    known?: ReadonlyMap<string, ThreadListItem>;
+  } = {},
 ): Promise<ThreadListPage> {
   const page = await searchThreadsPage(clientId, query, opts);
-  const batch = await getThreadListItemsBatch(clientId, page.items.map((t) => t.id), opts.priority);
+  const copyOf = (t: { id: string; historyId?: string }) => {
+    const copy = opts.known?.get(t.id);
+    return copy && t.historyId && copy.historyId === t.historyId ? copy : undefined;
+  };
+  const batch = await getThreadListItemsBatch(clientId, page.items.filter((t) => !copyOf(t)).map((t) => t.id), opts.priority);
   const items: ThreadListItem[] = [];
   const failed: GoogleApiError[] = [];
   for (const t of page.items) {
-    const res = batch.get(t.id);
+    const res = copyOf(t) ?? batch.get(t.id);
     if (res === undefined) continue;
     if (res instanceof GoogleApiError) failed.push(res);
     else items.push(res);

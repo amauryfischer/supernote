@@ -40,6 +40,8 @@ export const DEFAULT_MAIL_QUERY = "in:inbox";
 
 /** Nombre de fils chargés par page (chargement initial + pagination). */
 export const MAIL_PAGE_SIZE = 50;
+/** Recherche et boîtes : ~40 unités de quota par fil, 25 fils tiennent dans un écran. */
+const SEARCH_PAGE_SIZE = 25;
 
 export interface UseMailListOptions {
   clientId: string;
@@ -217,6 +219,19 @@ export function useMailList({
     [clientId, accountId, applyListData],
   );
 
+  const fetchPage = useCallback(
+    async (q: string, pageToken?: string) =>
+      listThreadSummariesPage(clientId, q, {
+        maxResults: q === DEFAULT_MAIL_QUERY ? MAIL_PAGE_SIZE : SEARCH_PAGE_SIZE,
+        ...(pageToken ? { pageToken } : {}),
+        known:
+          mirrorAvailable() && accountId
+            ? new Map((await mirrorListThreads(accountId, { limit: 500 }).catch(() => [])).map((it) => [it.id, it]))
+            : undefined,
+      }),
+    [clientId, accountId],
+  );
+
   const loadList = useCallback(
     async (q: string) => {
       const reqId = ++loadReqRef.current;
@@ -265,7 +280,7 @@ export function useMailList({
       setListLoading(true);
       try {
         const [page, labels] = await Promise.all([
-          listThreadSummariesPage(clientId, q, { maxResults: MAIL_PAGE_SIZE }),
+          fetchPage(q),
           listLabels(clientId).catch(() => [] as GmailLabel[]),
         ]);
         if (reqId !== loadReqRef.current) return;
@@ -277,7 +292,7 @@ export function useMailList({
         if (reqId === loadReqRef.current) setListLoading(false);
       }
     },
-    [clientId, accountId, applyListData, onResetSelection, syncAndReread],
+    [clientId, accountId, applyListData, onResetSelection, syncAndReread, fetchPage],
   );
 
   const refresh = useCallback(async () => {
@@ -310,10 +325,7 @@ export function useMailList({
       setMoreLoading(true);
       setListError(null);
       try {
-        const page = await listThreadSummariesPage(clientId, q, {
-          pageToken: nextPageToken,
-          maxResults: MAIL_PAGE_SIZE,
-        });
+        const page = await fetchPage(q, nextPageToken);
         setCumItems((prev) => {
           const seen = new Set(prev.map((it) => it.id));
           const merged = [...prev, ...page.items.filter((it) => !seen.has(it.id))];
@@ -327,7 +339,7 @@ export function useMailList({
         setMoreLoading(false);
       }
     },
-    [clientId, nextPageToken, moreLoading, labelNames, selfAddresses, computeVisible, flatLabelIds],
+    [fetchPage, nextPageToken, moreLoading, labelNames, selfAddresses, computeVisible, flatLabelIds],
   );
 
   // Recherche locale : filtres analysés côté client, `label:` résolu en ids via
