@@ -1692,6 +1692,7 @@ export async function sendReply(
 export async function sendMessage(
   clientId: string,
   input: {
+    from?: string;
     to?: string | string[];
     cc?: string | string[];
     bcc?: string | string[];

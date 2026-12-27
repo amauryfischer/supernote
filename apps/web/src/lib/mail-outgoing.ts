@@ -14,16 +14,19 @@
  * l'échéance, et l'UI le dit.
  *
  * Les pièces jointes voyagent en base64 dans la file. Au-delà de
- * `MAX_QUEUED_BYTES`, on refuse la mise en file (`queueTooLarge`) et l'appelant
- * envoie immédiatement plutôt que de saturer le stockage du navigateur.
+ * `MAX_QUEUED_BYTES`, le contenu (corps et pièces) va dans IndexedDB et la file
+ * n'en garde que l'enveloppe (`stored`).
  */
 
-import type { OutgoingAttachment } from "./gmail";
+import { sendMessage, sendReply, type OutgoingAttachment } from "./gmail";
+import { swKvDelete, swKvGet, swKvSet } from "./sw-kv";
 
 const KEY = "supernote.mail.outgoing";
+// À part : un onglet resté sur l'ancienne version enverrait ces enveloppes sans leur contenu.
+const STORED_KEY = "supernote.mail.outgoing.stored";
 
-/** Au-delà, on n'écrit pas dans localStorage (quota ~5 Mo tous usages). */
-export const MAX_QUEUED_BYTES = 1_500_000;
+/** Au-delà, le contenu ne va pas dans localStorage (quota ~5 Mo tous usages). */
+const MAX_QUEUED_BYTES = 1_500_000;
 
 /** Nombre de tentatives réseau avant de marquer l'envoi en échec. */
 export const MAX_ATTEMPTS = 5;
@@ -48,6 +51,8 @@ export interface OutgoingMessage {
   inReplyTo?: string;
   references?: string;
   attachments?: OutgoingAttachment[];
+  /** Corps et pièces jointes dans IndexedDB (`body` vide ici) : `sendOutgoing` les relit. */
+  stored?: boolean;
   /** Date de départ réel (epoch ms). */
   sendAt: number;
   createdAt: number;
@@ -71,11 +76,18 @@ export function newOutgoingId(): string {
   return `out_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
 }
 
+type OutgoingPayload = Pick<OutgoingMessage, "body" | "html" | "attachments">;
+const payloadKey = (id: string) => `outgoing:${id}` as const;
+
 /** Lit la file. Tolérant : contenu illisible → file vide. */
 export function loadOutgoing(): OutgoingMessage[] {
+  return [...readQueue(KEY), ...readQueue(STORED_KEY)];
+}
+
+function readQueue(key: string): OutgoingMessage[] {
   if (typeof window === "undefined") return [];
   try {
-    const raw = window.localStorage.getItem(KEY);
+    const raw = window.localStorage.getItem(key);
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -93,47 +105,64 @@ export function loadOutgoing(): OutgoingMessage[] {
 
 function writeOutgoing(items: OutgoingMessage[]): boolean {
   if (typeof window === "undefined") return false;
+  let before: string | null = null;
   try {
-    window.localStorage.setItem(KEY, JSON.stringify(items));
+    before = window.localStorage.getItem(KEY);
+    window.localStorage.setItem(KEY, JSON.stringify(items.filter((m) => !m.stored)));
+    window.localStorage.setItem(STORED_KEY, JSON.stringify(items.filter((m) => m.stored)));
     emit();
     return true;
   } catch {
+    // Les deux écritures vont ensemble : dire « refusé » en laissant la première enverrait le message deux fois.
+    try {
+      if (before === null) window.localStorage.removeItem(KEY);
+      else window.localStorage.setItem(KEY, before);
+    } catch {
+      /* stockage interdit : rien n'a été écrit */
+    }
     return false;
   }
 }
 
-/** Taille approximative d'un envoi une fois sérialisé. PUR. */
-export function outgoingSize(msg: Omit<OutgoingMessage, "id" | "createdAt" | "attempts">): number {
-  try {
-    return JSON.stringify(msg).length;
-  } catch {
-    return Number.POSITIVE_INFINITY;
-  }
-}
-
-/** L'envoi est-il trop volumineux pour la file (→ envoi immédiat) ? PUR. */
-export function queueTooLarge(
-  msg: Omit<OutgoingMessage, "id" | "createdAt" | "attempts">,
-): boolean {
-  return outgoingSize(msg) > MAX_QUEUED_BYTES;
-}
-
 /**
- * Met un message en file. Renvoie son id, ou `null` si l'écriture a échoué
- * (quota) — l'appelant envoie alors immédiatement plutôt que de perdre le
- * message.
+ * Met un message en file. Renvoie son id, ou `null` si aucun stockage n'en veut
+ * (quota, navigation privée) : rien n'est alors en file, à l'appelant de décider.
  */
-export function enqueueOutgoing(
+export async function enqueueOutgoing(
   msg: Omit<OutgoingMessage, "id" | "createdAt" | "attempts">,
-): string | null {
+): Promise<string | null> {
   const entry: OutgoingMessage = {
     ...msg,
     id: newOutgoingId(),
     createdAt: Date.now(),
     attempts: 0,
   };
-  const ok = writeOutgoing([...loadOutgoing(), entry]);
-  return ok ? entry.id : null;
+  if (JSON.stringify(entry).length <= MAX_QUEUED_BYTES && writeOutgoing([...loadOutgoing(), entry])) return entry.id;
+  if (typeof indexedDB === "undefined") return null;
+  const { body, html, attachments, ...envelope } = entry;
+  try {
+    await swKvSet(payloadKey(entry.id), { body, html, attachments } satisfies OutgoingPayload);
+  } catch {
+    return null;
+  }
+  if (writeOutgoing([...loadOutgoing(), { ...envelope, body: "", stored: true }])) return entry.id;
+  void swKvDelete(payloadKey(entry.id)).catch(() => undefined);
+  return null;
+}
+
+/** Remet un message à Gmail, contenu relu d'IndexedDB s'il y est. Lève plutôt que d'envoyer sans lui. */
+export async function sendOutgoing(
+  clientId: string,
+  msg: Omit<OutgoingMessage, "id" | "createdAt" | "attempts" | "sendAt"> & { id?: string },
+): Promise<void> {
+  let full = msg;
+  if (msg.stored) {
+    const payload = msg.id ? await swKvGet<OutgoingPayload>(payloadKey(msg.id)) : undefined;
+    if (!payload) throw new Error("contenu du message effacé par le navigateur, rien n'est parti");
+    full = { ...msg, ...payload };
+  }
+  if (full.kind === "reply" && full.threadId) await sendReply(clientId, { ...full, threadId: full.threadId });
+  else await sendMessage(clientId, full);
 }
 
 /** Retire un envoi de la file (annulation). Vrai s'il y était encore. */
@@ -142,6 +171,7 @@ export function cancelOutgoing(id: string): boolean {
   const next = all.filter((m) => m.id !== id);
   if (next.length === all.length) return false;
   writeOutgoing(next);
+  if (all.some((m) => m.id === id && m.stored)) void swKvDelete(payloadKey(id)).catch(() => undefined);
   return true;
 }
 

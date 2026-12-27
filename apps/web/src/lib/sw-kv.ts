@@ -7,7 +7,7 @@
 const DB_NAME = "supernote-sw";
 const STORE = "kv";
 
-export type SwKvKey = "gmailToken" | "mailHistoryId" | "badgeCount" | "pushServer";
+export type SwKvKey = "gmailToken" | "mailHistoryId" | "badgeCount" | "pushServer" | `outgoing:${string}`;
 
 function open(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -23,9 +23,11 @@ async function run<T>(mode: IDBTransactionMode, op: (s: IDBObjectStore) => IDBRe
   const db = await open();
   try {
     return await new Promise<T | undefined>((resolve, reject) => {
-      const req = op(db.transaction(STORE, mode).objectStore(STORE));
-      req.onsuccess = () => resolve(req.result as T | undefined);
-      req.onerror = () => reject(req.error);
+      const tx = db.transaction(STORE, mode);
+      const req = op(tx.objectStore(STORE));
+      // Pas `req.onsuccess` : un quota dépassé n'échoue parfois qu'à la validation de la transaction.
+      tx.oncomplete = () => resolve(req.result as T | undefined);
+      tx.onabort = () => reject(tx.error ?? req.error);
     });
   } finally {
     db.close();

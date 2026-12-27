@@ -10,8 +10,10 @@
  *    l'annulation rend le message à l'édition (`onCancel`) ;
  *  - date explicite (`sendAt`) → mise en file jusqu'à cette date, visible et
  *    annulable dans `MailOutgoingBadge` ;
- *  - délai nul, ou charge trop lourde pour le stockage local (grosses pièces
- *    jointes) → envoi immédiat, confirmé par le bouton de l'appelant.
+ *  - délai nul → envoi immédiat, confirmé par le bouton de l'appelant.
+ *
+ * Stockage refusé : la fenêtre d'annulation laisse place à un envoi immédiat, mais
+ * une date explicite lève — ce message-là ne part pas avant l'heure.
  *
  * L'envoi réel est fait par `MailOutgoingRunner`, monté dans le shell : quitter
  * la page Mail n'annule rien.
@@ -20,11 +22,13 @@
 import { useCallback } from "react";
 import { useToast } from "@supernote/ui";
 import { useSettings } from "@/components/settings/SettingsContext";
-import { sendMessage, sendReply, type OutgoingAttachment } from "@/lib/gmail";
-import { enqueueOutgoing, cancelOutgoing, queueTooLarge, MAIL_SENT_EVENT } from "@/lib/mail-outgoing";
+import type { OutgoingAttachment } from "@/lib/gmail";
+import { enqueueOutgoing, cancelOutgoing, sendOutgoing, MAIL_SENT_EVENT } from "@/lib/mail-outgoing";
 
 export interface DeferredSendInput {
   kind: "message" | "reply";
+  /** Alias d'envoi ; absent = compte connecté. */
+  from?: string;
   to: string[];
   cc?: string[];
   bcc?: string[];
@@ -56,39 +60,15 @@ export function useDeferredSend() {
 
   const sendNow = useCallback(
     async (input: DeferredSendInput) => {
-      if (input.kind === "reply" && input.threadId) {
-        await sendReply(clientId, {
-          threadId: input.threadId,
-          to: input.to,
-          ...(input.cc?.length ? { cc: input.cc } : {}),
-          ...(input.bcc?.length ? { bcc: input.bcc } : {}),
-          subject: input.subject,
-          body: input.body,
-          ...(input.html ? { html: input.html } : {}),
-          ...(input.inReplyTo ? { inReplyTo: input.inReplyTo } : {}),
-          ...(input.references ? { references: input.references } : {}),
-          ...(input.attachments?.length ? { attachments: input.attachments } : {}),
-        });
-      } else {
-        await sendMessage(clientId, {
-          to: input.to,
-          ...(input.cc?.length ? { cc: input.cc } : {}),
-          ...(input.bcc?.length ? { bcc: input.bcc } : {}),
-          subject: input.subject,
-          body: input.body,
-          ...(input.html ? { html: input.html } : {}),
-          ...(input.attachments?.length ? { attachments: input.attachments } : {}),
-        });
-      }
+      await sendOutgoing(clientId, input);
       window.dispatchEvent(new CustomEvent(MAIL_SENT_EVENT, { detail: { threadId: input.threadId } }));
     },
     [clientId],
   );
 
   /**
-   * Programme (ou envoie) un message. Lève si l'envoi immédiat échoue ; la mise
-   * en file, elle, ne peut pas échouer silencieusement (retour `sent` si le
-   * stockage refuse, après un envoi direct).
+   * Programme (ou envoie) un message. Lève si l'envoi immédiat échoue, ou si une
+   * date explicite n'a pas pu être mise en file.
    */
   const scheduleSend = useCallback(
     async (input: DeferredSendInput, opts: DeferredSendOptions = {}): Promise<DeferredSendResult> => {
@@ -96,36 +76,17 @@ export function useDeferredSend() {
       const explicit = typeof opts.sendAt === "number";
       const delayMs = explicit ? Math.max(0, opts.sendAt! - Date.now()) : undoSeconds * 1000;
 
-      const entry = {
-        kind: input.kind,
-        to: input.to,
-        ...(input.cc?.length ? { cc: input.cc } : {}),
-        ...(input.bcc?.length ? { bcc: input.bcc } : {}),
-        subject: input.subject,
-        body: input.body,
-        ...(input.html ? { html: input.html } : {}),
-        ...(input.threadId ? { threadId: input.threadId } : {}),
-        ...(input.inReplyTo ? { inReplyTo: input.inReplyTo } : {}),
-        ...(input.references ? { references: input.references } : {}),
-        ...(input.attachments?.length ? { attachments: input.attachments } : {}),
-        sendAt: Date.now() + delayMs,
-      };
-
       if (delayMs <= 0) {
         await sendNow(input);
         return "sent";
       }
 
-      // Charge trop lourde pour la file locale : mieux vaut un envoi non
-      // annulable qu'un message perdu au rechargement.
-      if (queueTooLarge(entry)) {
-        await sendNow(input);
-        return "sent";
-      }
-
-      const id = enqueueOutgoing(entry);
+      const id = await enqueueOutgoing({ ...input, sendAt: Date.now() + delayMs });
       if (!id) {
-        // Stockage indisponible (quota, navigation privée) → envoi direct.
+        // ⚠️ Un envoi programmé ne part jamais avant l'heure ; seule la fenêtre d'annulation peut s'en passer.
+        if (explicit) {
+          throw new Error("stockage du navigateur plein, rien n'est programmé. Allège les pièces jointes ou envoie maintenant.");
+        }
         await sendNow(input);
         return "sent";
       }
