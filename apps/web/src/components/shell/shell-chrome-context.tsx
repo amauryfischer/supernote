@@ -5,6 +5,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -102,6 +103,12 @@ export interface MailQuickRepliesChrome {
   onDismiss: () => void;
 }
 
+export interface PagePanelChrome {
+  open: boolean;
+  /** Identité stable attendue. */
+  toggle: () => void;
+}
+
 export interface ColumnEditorState {
   base: EntityType;
   view: View;
@@ -172,6 +179,15 @@ interface ShellChromeContextValue {
   /** Nœud rendu par `MobileShell` à la place de la nav, cible d'un portal. */
   mobileBottomSlot: HTMLElement | null;
   setMobileBottomSlot: (el: HTMLElement | null) => void;
+  /** Même principe pour la barre du haut : l'emplacement remplace titre et actions, le retour reste. */
+  mobileTopBar: boolean;
+  setMobileTopBar: (active: boolean) => void;
+  mobileTopSlot: HTMLElement | null;
+  setMobileTopSlot: (el: HTMLElement | null) => void;
+
+  /** Panneau de droite tenu par la page : le panneau général s'efface et son bouton pilote celui-ci. */
+  pagePanel: PagePanelChrome | null;
+  setPagePanel: (next: PagePanelChrome | null) => void;
 
   /** Column editor sidebar — quand non-null, la sidebar s'affiche à droite. */
   columnEditor: ColumnEditorState | null;
@@ -268,6 +284,11 @@ export function ShellChromeProvider({ children }: { children: React.ReactNode })
   const [mobileBack, setMobileBackState] = useState<(() => void) | null>(null);
   const [mobileBottomBar, setMobileBottomBar] = useState(false);
   const [mobileBottomSlot, setMobileBottomSlot] = useState<HTMLElement | null>(null);
+  const [mobileTopBar, setMobileTopBar] = useState(false);
+  const [mobileTopSlot, setMobileTopSlot] = useState<HTMLElement | null>(null);
+  const [pagePanel, setPagePanel] = useState<PagePanelChrome | null>(null);
+  const pagePanelRef = useRef(pagePanel);
+  pagePanelRef.current = pagePanel;
   // Forme fonction du setter : un handler passé nu serait appelé comme updater.
   const setMobileBack = useCallback(
     (handler: (() => void) | null) => setMobileBackState(() => handler),
@@ -315,6 +336,7 @@ export function ShellChromeProvider({ children }: { children: React.ReactNode })
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onToggle = () => {
+      if (pagePanelRef.current) return pagePanelRef.current.toggle();
       setRightPanelVisibleState((v) => {
         const next = !v;
         writeRightPanelPreference(next);
@@ -469,6 +491,12 @@ export function ShellChromeProvider({ children }: { children: React.ReactNode })
       setMobileBottomBar,
       mobileBottomSlot,
       setMobileBottomSlot,
+      mobileTopBar,
+      setMobileTopBar,
+      mobileTopSlot,
+      setMobileTopSlot,
+      pagePanel,
+      setPagePanel,
       columnEditor,
       openColumnEditor,
       closeColumnEditor,
@@ -507,6 +535,12 @@ export function ShellChromeProvider({ children }: { children: React.ReactNode })
       setMobileBottomBar,
       mobileBottomSlot,
       setMobileBottomSlot,
+      mobileTopBar,
+      setMobileTopBar,
+      mobileTopSlot,
+      setMobileTopSlot,
+      pagePanel,
+      setPagePanel,
       columnEditor,
       openColumnEditor,
       closeColumnEditor,
@@ -684,6 +718,39 @@ export function useMobileBottomBar(active: boolean): HTMLElement | null {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
   return active ? (ctx?.mobileBottomSlot ?? null) : null;
+}
+
+/** Réclame la barre du haut mobile (retour conservé), comme `useMobileBottomBar` celle du bas. */
+export function useMobileTopBar(active: boolean): HTMLElement | null {
+  const ctx = useContext(ShellChromeContext);
+  useEffect(() => {
+    if (!active) return;
+    if (!ctx) return warnMissingProvider("useMobileTopBar");
+    ctx.setMobileTopBar(true);
+    return () => ctx.setMobileTopBar(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active]);
+  return active ? (ctx?.mobileTopSlot ?? null) : null;
+}
+
+/** Remplace le panneau général par celui de la page ; `open === null` : la page n'en tient pas. */
+export function usePagePanel(open: boolean | null, toggle: () => void): void {
+  const ctx = useContext(ShellChromeContext);
+  const toggleRef = useRef(toggle);
+  toggleRef.current = toggle;
+  // Avant la peinture : sinon le panneau général s'affiche un instant à l'ouverture.
+  useLayoutEffect(() => {
+    if (open === null || !ctx) return undefined;
+    ctx.setPagePanel({ open, toggle: () => toggleRef.current() });
+    return undefined;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+  const held = open !== null;
+  useLayoutEffect(() => {
+    if (!held || !ctx) return undefined;
+    return () => ctx.setPagePanel(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [held]);
 }
 
 /**

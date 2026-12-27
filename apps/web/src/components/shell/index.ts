@@ -12,6 +12,8 @@ export {
   useMobileHeaderActions,
   useMobileBack,
   useMobileBottomBar,
+  useMobileTopBar,
+  usePagePanel,
   type MobileFabConfig,
   type MobileHeaderAction,
   type ColumnEditorState,

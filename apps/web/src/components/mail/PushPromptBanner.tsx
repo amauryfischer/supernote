@@ -76,11 +76,11 @@ export function PushPromptBanner({ onOpenSync }: { onOpenSync: () => void }) {
     <div
       role="region"
       aria-label="Notifications"
-      className="mx-4 my-2 flex items-center gap-3 rounded-lg border px-3 py-2 text-sm md:mx-2"
+      className="mx-4 my-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border px-3 py-2 text-sm md:mx-2"
       style={{ borderColor: "var(--border)" }}
     >
       <BellRinging size={18} aria-hidden />
-      <p className="min-w-0 flex-1">{fb.error ?? COPY[mode]}</p>
+      <p className="min-w-0 flex-1 basis-48">{fb.error ?? COPY[mode]}</p>
       {(mode === "ask" || mode === "grant") && (
         <Button size="sm" isDisabled={fb.isPending} onPress={activate}>
           <FeedbackIcon state={fb.state} error={fb.error} size={14} idle={null} />

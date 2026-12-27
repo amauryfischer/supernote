@@ -217,7 +217,9 @@ function ThemeToggleButton() {
 export const TOPBAR_SEARCH_SLOT = "sn-topbar-search-slot";
 
 export const TopBar = memo(function TopBar() {
-  const { toggleRightPanel, rightPanelVisible } = useShellChrome();
+  const chrome = useShellChrome();
+  const toggleRightPanel = chrome.pagePanel?.toggle ?? chrome.toggleRightPanel;
+  const rightPanelVisible = chrome.pagePanel?.open ?? chrome.rightPanelVisible;
   const handleNewNote = useNewInboxNote();
   // Sur /mail, l'action « créer » du shell est un message, pas une note.
   const onMail = usePathname()?.startsWith("/mail") ?? false;

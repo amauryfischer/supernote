@@ -18,12 +18,14 @@ export function MailTickets({
   thread,
   subject,
   onArchive,
+  narrow = false,
 }: {
   accountId: string;
   thread: EmailThread;
   subject: string;
   /** Range le mail ; absent quand il l'est déjà. */
   onArchive?: (() => void) | undefined;
+  narrow?: boolean;
 }) {
   const { enabled, status } = useNumerisk();
   const links = useLinksOf(accountId, thread.id);
@@ -45,10 +47,10 @@ export function MailTickets({
     <section
       aria-label="Tickets Numérisk"
       className="flex flex-col gap-0.5 rounded-lg border px-1.5 py-1"
-      style={{ borderColor: "var(--border-subtle)", background: "var(--surface-1)" }}
+      style={{ borderColor: "var(--border-subtle)", background: narrow ? "var(--surface-0)" : "var(--surface-1)" }}
     >
       {links.map((l) => (
-        <LinkedTicket key={l.key} link={l} />
+        <LinkedTicket key={l.key} link={l} narrow={narrow} />
       ))}
       {links.length > 0 && !allDone && status === "connected" && <DoneNotice />}
       {links.length > 0 && status === "expired" && <ConnectNotice compact />}
@@ -56,7 +58,7 @@ export function MailTickets({
         <div key={t.key} className="flex min-w-0 items-center gap-2 py-0.5 pl-2 pr-1 text-[13px]">
           <LinkSimple size={14} aria-hidden className="shrink-0" style={{ color: "var(--text-muted)" }} />
           <TicketKey>{t.key}</TicketKey>
-          <span className="min-w-0 flex-1 truncate" style={{ color: "var(--text-secondary)" }}>{t.title}</span>
+          <span className={`min-w-0 flex-1 ${narrow ? "" : "truncate"}`} style={{ color: "var(--text-secondary)" }}>{t.title}</span>
           <Button
             size="sm"
             variant="ghost"

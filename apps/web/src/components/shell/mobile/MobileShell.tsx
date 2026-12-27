@@ -92,8 +92,8 @@ export const MobileShell = memo(function MobileShell({
           // rangée pleine largeur — le « Nouveau dossier » en pied d'arbre — le
           // centre de la ligne appartenait au FAB, et deux actions « créer »
           // différentes se disputaient le même pixel. On réserve exactement sa
-          // saillie : rien dans `main` ne passe plus sous le FAB.
-          paddingBottom: 20,
+          // saillie : rien dans `main` ne passe plus sous le FAB (absent quand la page tient la barre).
+          paddingBottom: mobileBottomBar ? 0 : 20,
         }}
       >
         {children}

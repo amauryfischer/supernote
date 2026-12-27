@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Button,
@@ -42,11 +42,14 @@ export function EmailToEventButton({
   message,
   variant = "ghost",
   size = "sm",
+  children,
 }: {
   message: EmailMessage;
   /** Variante HeroUI du bouton déclencheur (défaut `ghost`, discret en bulle). */
   variant?: ButtonProps["variant"];
-  size?: "sm" | "md";
+  size?: ButtonProps["size"];
+  /** Remplace « Créer un évènement » (icône seule, libellé court). */
+  children?: ReactNode;
 }) {
   const fb = useActionFeedback();
   const isMobile = useIsMobile();
@@ -152,9 +155,9 @@ export function EmailToEventButton({
             state={fb.state}
             error={fb.error}
             size={16}
-            idle={<CalendarPlus size={16} />}
+            idle={<CalendarPlus size={16} style={{ width: 16, height: 16 }} />}
           />
-          <span>{fb.state === "error" ? fb.error : "Créer un évènement"}</span>
+          {children ?? <span>{fb.state === "error" ? fb.error : "Créer un évènement"}</span>}
         </Button>
       }
       items={items}
