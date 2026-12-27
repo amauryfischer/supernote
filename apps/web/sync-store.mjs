@@ -151,6 +151,7 @@ const PG_DATES = {
 // ⚠️ Sans ces bornes, un inconnu remplit la mémoire du serveur : seuls comptent les salons qui ont prouvé un compte Gmail.
 const MAX_RETURNS = 1000; // par salon et par sens (à venir, retirées), les plus récentes ; au-delà, l'app ouverte s'en charge
 const MAX_RETURN_CHARS = 20_000;
+const MAX_RETURNS_READ = 2000; // tous salons confondus, à tour de rôle : aucun n'évince les autres
 const mailReturnsSql = (table) =>
   `SELECT o.vault, o.seq, o.opid, o.clientid, o.kind, o.entityid, o.ts, o.payload
      FROM (SELECT seq, ROW_NUMBER() OVER (PARTITION BY vault, kind ORDER BY ts DESC, seq DESC) AS place
@@ -159,7 +160,8 @@ const mailReturnsSql = (table) =>
             WHERE rn = 1) AS latest
      JOIN ${table} o ON o.seq = latest.seq
     WHERE place <= ${MAX_RETURNS}
-      AND LENGTH(o.opid) + LENGTH(o.clientid) + LENGTH(o.entityid) + LENGTH(COALESCE(o.payload, '')) <= ${MAX_RETURN_CHARS}`;
+      AND LENGTH(o.opid) + LENGTH(o.clientid) + LENGTH(o.entityid) + LENGTH(COALESCE(o.payload, '')) <= ${MAX_RETURN_CHARS}
+    ORDER BY place LIMIT ${MAX_RETURNS_READ}`;
 const rowToMailReturn = (r) => ({ ...rowToStoredOp(r), vault: r.vault });
 
 // ── SQLite engine ─────────────────────────────────────────────────────────────
