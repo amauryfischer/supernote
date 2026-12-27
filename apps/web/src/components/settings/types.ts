@@ -11,6 +11,7 @@ export type SettingsTab =
   | "google-drive"
   | "gmail"
   | "coda"
+  | "numerisk"
   | "about";
 
 export interface GeneralSettings {

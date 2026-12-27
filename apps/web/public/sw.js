@@ -129,6 +129,8 @@ self.addEventListener("fetch", (event) => {
 
   // /admin : jamais en cache (liste des espaces) et prompt Basic Auth natif.
   if (url.pathname.startsWith("/api/") || url.pathname === "/admin" || url.pathname.startsWith("/s/")) return;
+  // Retour de connexion Numérisk : l'adresse porte un code à usage unique.
+  if (url.pathname === "/numerisk/callback") return;
   // Defense-in-depth: never touch Vite dev server modules. If a stale install
   // ever races with `pnpm dev` on the same origin, we must not cache or serve
   // these — they only exist while the dev server is running.

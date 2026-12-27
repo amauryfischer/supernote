@@ -95,7 +95,8 @@ export function TrpcProvider({ children }: TrpcProviderProps) {
       queryClient.resetQueries({
         predicate: (q) => q.state.status === "error",
       });
-      void queryClient.invalidateQueries();
+      // Numérisk ne dépend pas du coffre, et ses lectures sont comptées.
+      void queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] !== "numerisk" });
     };
     // Cover the race where the worker emitted VAULT_READY BEFORE the
     // Provider mounted its listener (single full-page VAULT_READY arrives
