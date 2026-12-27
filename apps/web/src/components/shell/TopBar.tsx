@@ -30,6 +30,7 @@ const ROUTE_LABELS: Record<string, string> = {
   notes: "Notes",
   mail: "Mail",
   agenda: "Agenda",
+  projets: "Projets",
   carte: "Carte des liens",
   archive: "Archive",
   todos: "Todos",

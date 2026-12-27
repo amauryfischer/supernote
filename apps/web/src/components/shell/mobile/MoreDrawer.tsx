@@ -1,5 +1,6 @@
 "use client";
 
+import { useNumerisk } from "@/lib/numerisk/session";
 import {
   Bell,
   CaretRight,
@@ -196,8 +197,10 @@ export const MoreDrawer = memo(function MoreDrawer({
           ? "Cloud · hors ligne"
           : "Cloud";
 
+  const numeriskEnabled = useNumerisk().enabled;
   const gateEnabled: Record<NavGate, boolean> = {
     routines: routinesEnabled,
+    numerisk: numeriskEnabled,
   };
   const isItemVisible = (item: NavItem) => (item.gate ? gateEnabled[item.gate] : true);
   // Groupes du drawer dérivés du catalogue : on retire les routes déjà

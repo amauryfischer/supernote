@@ -10,6 +10,7 @@ import { useShortcut, useShortcuts } from "@/lib/keyboard/hooks";
 import { useShortcutContext, type Shortcut } from "@/lib/keyboard";
 import { moveListCursor } from "@/lib/keyboard/list-cursor";
 import { NAV_ITEMS, NAV_SETTINGS } from "@/lib/navigation/catalog";
+import { useNumerisk } from "@/lib/numerisk/session";
 import { getPreviousNoteId } from "@/lib/recent-notes";
 import { useRegisterCommands } from "@/lib/commands/hooks";
 import { buildSeedCommands } from "@/lib/commands/seed";
@@ -84,6 +85,7 @@ export function CommandSurface() {
   useRegisterCommands(commands);
 
   const t = useTranslations();
+  const numerisk = useNumerisk().enabled;
   const { listShortcuts } = useShortcutContext();
   const [helpShortcuts, setHelpShortcuts] = useState<Shortcut[] | null>(null);
   const openHelp = useCallback(() => setHelpShortcuts(listShortcuts()), [listShortcuts]);
@@ -97,7 +99,7 @@ export function CommandSurface() {
   );
 
   useShortcuts([
-    ...NAV_ITEMS.filter((item) => item.shortcut).map((item) => ({
+    ...NAV_ITEMS.filter((item) => item.shortcut && (item.gate !== "numerisk" || numerisk)).map((item) => ({
       id: `nav.go${item.href}`,
       keys: item.shortcut ?? "",
       description: `Aller à : ${t(item.labelKey)}`,
