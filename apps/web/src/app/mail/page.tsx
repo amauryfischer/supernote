@@ -113,6 +113,8 @@ import type { PendingAttachment } from "@/lib/mail-attachments";
 import {
   removeSnooze,
   addSnooze,
+  loadSnoozed,
+  type SnoozeEntry,
   MAIL_SNOOZE_EVENT,
   applyTriage,
   undoTriage,
@@ -212,7 +214,8 @@ const TRIAGE_DONE_LABEL: Record<TriageAction, string> = {
 
 /** Fils tels qu'ils étaient avant un geste, et la vue où ils se trouvaient. */
 type Snapshot = { items: ThreadListItem[]; listed: ReadonlySet<string>; view: string };
-type UndoTarget = { id: string; opId: string | null; ops: LabelOps; todoId?: string };
+/** `snoozed` : le report que le fil portait avant le geste. */
+type UndoTarget = { id: string; opId: string | null; ops: LabelOps; todoId?: string; snoozed?: SnoozeEntry };
 type UndoEntry =
   | { kind: "triage"; targets: UndoTarget[]; action: TriageAction; before: Snapshot; next?: string }
   | { kind: "label"; items: ThreadListItem[]; labelId: string; on: boolean; text: (count: number) => string };
@@ -247,6 +250,8 @@ const undoLabelOf = (targets: readonly UndoTarget[], action: TriageAction) => {
 };
 
 const undoTextOf = (e: UndoEntry) => (e.kind === "triage" ? undoLabelOf(e.targets, e.action) : e.text(e.items.length));
+const restoreSnooze = ({ threadId, until, subject, from }: SnoozeEntry) => addSnooze(threadId, until, { subject, from });
+
 /** L'annulation sans les fils que Gmail a refusés : eux ont déjà repris leur état. */
 const withoutThreads = (e: UndoEntry, ids: readonly string[]): UndoEntry | null => {
   if (e.kind === "triage") {
@@ -1393,10 +1398,11 @@ export default function MailPage() {
         return;
       }
       const { targets, action, before, next } = entry;
-      const undoOne = async ({ id, opId, todoId, ops }: UndoTarget) => {
+      const undoOne = async ({ id, opId, todoId, ops, snoozed }: UndoTarget) => {
         // Le fil revient dans la boîte : la tâche qui le remplaçait ferait doublon.
         if (todoId) await trpcVanillaClient.entities.delete.mutate({ id: todoId });
-        if (action === "snooze") removeSnooze(id);
+        if (snoozed) restoreSnooze(snoozed);
+        else if (action === "snooze") removeSnooze(id);
         if (opId && mirrorAvailable() && accountId) {
           await mirrorCancelOutbox([opId]);
           await mirrorApplyMutation(accountId, {
@@ -1469,6 +1475,7 @@ export default function MailPage() {
       });
       // Mail envoyé mis en tâche : rien à ranger, Gmail refuserait un changement vide.
       const mutations = changes.filter((m) => m.kind === "trash" || m.addLabelIds?.length || m.removeLabelIds?.length);
+      const snoozed = new Map(loadSnoozed().map((e) => [e.threadId, e]));
       if (action === "snooze") {
         const due = until ?? DEFAULT_SNOOZE_PRESET.computeUntil(new Date());
         const opened = thread && ids.includes(thread.id) ? thread.messages[0] : undefined;
@@ -1476,17 +1483,25 @@ export default function MailPage() {
           const item = before.items.find((it) => it.id === id) ?? opened;
           addSnooze(id, due, { subject: item?.subject, from: item ? item.from.name || item.from.email : undefined });
         }
+      } else if (action === "archive") {
+        // Fil revenu avant l'heure puis rangé : son report le ramènerait par erreur. À la corbeille ou en spam, il est sans effet.
+        for (const id of ids) removeSnooze(id);
       }
       for (const m of mutations) dropThreadFromList(m.threadId);
       unselect(ids);
       bumpTriaged(ids.length);
       const { opIds, failed } = await commitThreads(mutations, before, (back) => {
-        if (action === "snooze") back.forEach(removeSnooze);
+        if (action === "delete" || action === "spam") return;
+        for (const id of back) {
+          const was = snoozed.get(id);
+          if (was) restoreSnooze(was);
+          else removeSnooze(id);
+        }
       });
       offerUndo(
         ids
           .filter((id) => !failed.includes(id))
-          .map((id) => ({ id, todoId: todoIds?.get(id), opId: opIds.get(id) ?? null, ops: undoOps.get(id)! })),
+          .map((id) => ({ id, todoId: todoIds?.get(id), opId: opIds.get(id) ?? null, ops: undoOps.get(id)!, snoozed: snoozed.get(id) })),
         action,
         before,
         next,

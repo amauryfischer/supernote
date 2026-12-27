@@ -22,7 +22,7 @@
 import { openDatabase, clearOpfsDb as clearOpfsDbViaPool, type Database } from "./sqlite-adapter";
 import { SCHEMA_SQL } from "./db-schema";
 import { saveDbToFsa, hydrateOpfsFromFsaIfNeeded, deleteFsaMirror } from "./db-persistence";
-import { seedDefaults } from "./seed-default-types";
+import { MAIL_RETURN_TYPE_ID, seedDefaults } from "./seed-default-types";
 import { buildRouter, RouteHandler, type RouterLifecycleHooks } from "./worker-router";
 import { migrateCanvasesToExcalidraw } from "./migration-canvas-excalidraw";
 import {
@@ -384,9 +384,9 @@ function emitEntityChange(
   entityId?: string,
   sourceVaultId: string | null = null,
   deletedTypeId?: string,
+  ts = Date.now(),
 ): void {
   try {
-    const ts = Date.now();
     if (kind === "delete") {
       if (!entityId) return;
       // DELETE ops carry no payload (the row is gone), so the deleted entity's
@@ -423,7 +423,8 @@ function emitEntityChange(
         clientId: "",
         kind: "upsert",
         entityId: e.id,
-        ts,
+        // Échéance : le serveur départage par `ts`, les appareils par `updatedAt`. Même gagnant des deux côtés.
+        ts: e.typeId === MAIL_RETURN_TYPE_ID ? Math.max(ts, Date.parse(e.updatedAt ?? "") || 0) : ts,
         payload: {
           id: e.id,
           typeId: e.typeId ?? "",
@@ -1024,6 +1025,7 @@ async function handleInitVault(
           typeId: string;
           fields: Record<string, unknown>;
           sourceVaultId?: string | null;
+          updatedAt?: string;
         } | null;
         if (p?.typeId === ROUTINE_TYPE_ID) automationEngine?.unregisterAutomation(id);
         if (p?.typeId === TODO_TYPE_ID) unregisterTodoReminderEntity(id);
@@ -1031,7 +1033,10 @@ async function handleInitVault(
         // `previous` is the row snapshot captured BEFORE the DELETE ran (router
         // `entitiesDelete` reads it via `entitiesGet`), so its provenance is the
         // authoritative source for routing the delete op to the right room.
-        emitEntityChange("delete", null, id, p?.sourceVaultId ?? null, p?.typeId);
+        // Une échéance datée du futur (appareil en avance) survivrait ailleurs à une suppression datée de maintenant.
+        const known = p?.typeId === MAIL_RETURN_TYPE_ID ? Date.parse(p.updatedAt ?? "") || 0 : 0;
+        const deletedAt = Math.max(Date.now(), known + 1);
+        emitEntityChange("delete", null, id, p?.sourceVaultId ?? null, p?.typeId, deletedAt);
       },
     };
 

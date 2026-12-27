@@ -275,9 +275,9 @@ export function OnlineSyncProvider({ children }: { children: React.ReactNode }) 
         // Les entités montées (provenance ≠ null) ne vont JAMAIS dans le salon
         // du père — le MountSyncManager les route vers leur salon d'origine.
         if (m.sourceVaultId) return;
-        // Le cache mail (objets, expéditeurs, extraits, résumés IA) ne part que
+        // Le cache mail et les reports (objets, expéditeurs, extraits, résumés IA) ne partent que
         // dans un salon protégé : un salon libre se lit avec son seul nom.
-        if (m.op?.entityId.startsWith("eac_") && !config.token.trim()) return;
+        if (/^(eac|mrt)_/.test(m.op?.entityId ?? "") && !config.token.trim()) return;
         if (!m.op) return;
         client.enqueue([m.op]);
         const upload = attachmentUpload(m.op);

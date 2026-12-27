@@ -13,14 +13,17 @@
  * écrit. Simple, sans faux négatif qui compte (Gmail ne perd pas de messages),
  * et lisible à la relecture.
  *
- * Store local (localStorage) : aucun contenu d'email n'y est écrit, juste des
- * identifiants de fil, un objet et une échéance.
+ * L'échéance vit dans le coffre (`mail-returns`), comme celle d'un report ; le
+ * localStorage n'est que la file d'attente vers lui. Aucun contenu d'email, juste
+ * des identifiants de fil, un objet et une échéance.
  */
+
+import { clearVaultReturn, RETURN_EVENTS, vaultReturns } from "./mail-returns";
 
 const KEY = "supernote.mail.followups";
 
 /** Émis à chaque changement (badge, listes). */
-export const MAIL_FOLLOWUP_EVENT = "supernote:mail-followup";
+export const MAIL_FOLLOWUP_EVENT = RETURN_EVENTS.followup;
 
 export interface FollowupEntry {
   threadId: string;
@@ -51,8 +54,20 @@ function isEntry(v: unknown): v is FollowupEntry {
   );
 }
 
-/** Lit les rappels posés. Tolérant aux données cassées. */
+/** Rappels posés : ceux du coffre, plus ceux de cet appareil qui n'y sont pas encore. */
 export function loadFollowups(): FollowupEntry[] {
+  const local = localFollowups();
+  const mine = new Set(local.map((e) => e.threadId));
+  return [
+    ...local,
+    ...vaultReturns("followup")
+      .filter((r) => !mine.has(r.threadId))
+      .map(({ threadId, subject, messageCount, until, at }) => ({ threadId, subject, messageCount, dueAt: until, createdAt: at })),
+  ];
+}
+
+/** Rappels pas encore versés au coffre. Tolérant aux données cassées. */
+export function localFollowups(): FollowupEntry[] {
   if (typeof window === "undefined") return [];
   try {
     const raw = window.localStorage.getItem(KEY);
@@ -64,7 +79,7 @@ export function loadFollowups(): FollowupEntry[] {
   }
 }
 
-function write(entries: FollowupEntry[]): void {
+export function saveFollowups(entries: FollowupEntry[]): void {
   if (typeof window === "undefined") return;
   try {
     window.localStorage.setItem(KEY, JSON.stringify(entries));
@@ -76,17 +91,17 @@ function write(entries: FollowupEntry[]): void {
 
 /** Pose (ou remplace) un rappel sur un fil. */
 export function addFollowup(entry: Omit<FollowupEntry, "createdAt">): void {
-  write([
-    ...loadFollowups().filter((e) => e.threadId !== entry.threadId),
+  saveFollowups([
+    ...localFollowups().filter((e) => e.threadId !== entry.threadId),
     { ...entry, createdAt: Date.now() },
   ]);
 }
 
 /** Retire le rappel d'un fil (no-op s'il n'y en a pas). */
 export function removeFollowup(threadId: string): void {
-  const all = loadFollowups();
-  const next = all.filter((e) => e.threadId !== threadId);
-  if (next.length !== all.length) write(next);
+  if (!getFollowup(threadId)) return;
+  clearVaultReturn("followup", threadId);
+  saveFollowups(localFollowups().filter((e) => e.threadId !== threadId));
 }
 
 /** Rappel posé sur un fil, ou null. PUR (lecture du store). */

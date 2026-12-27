@@ -8,8 +8,8 @@
 import type { Database } from "./sqlite-adapter";
 import type { RouteHandler, RouterLifecycleHooks } from "./worker-router";
 import { row, rows, runInTransaction, type SqlRow } from "./sql";
-import { COOLING_MARK_TYPE_ID, EMAIL_AI_CACHE_TYPE_ID, MAIL_ANNOTATION_TYPE_ID, MAIL_COMMITMENT_TYPE_ID, MAIL_TICKET_TYPE_ID } from "./seed-default-types";
-import { now, tombstoneAdd } from "./entity-helpers";
+import { COOLING_MARK_TYPE_ID, EMAIL_AI_CACHE_TYPE_ID, MAIL_ANNOTATION_TYPE_ID, MAIL_COMMITMENT_TYPE_ID, MAIL_TICKET_TYPE_ID, MAIL_RETURN_TYPE_ID } from "./seed-default-types";
+import { nextTs, now, tombstoneAdd } from "./entity-helpers";
 
 /** Helpers du miroir mail dont `sync.applyOps` a besoin pour répercuter les ops reçues. */
 export interface MailMirror {
@@ -461,14 +461,19 @@ export function buildMailRoutes(
     }
   };
 
-  const deleteEmailAiCacheEntity = (accountId: string, threadId: string): void => {
-    const entityId = emailAiCacheEntityId(accountId, threadId);
-    const existing = row(db.exec(`SELECT fields FROM entity WHERE id = ?`, [entityId]));
+  // Échéance venue d'un salon monté : la changer se dit à ce salon, dont le serveur ramènera le fil.
+  const returnSource = (typeId: string, existing: SqlRow | null): string | null =>
+    typeId === MAIL_RETURN_TYPE_ID ? ((existing?.["sourceVaultId"] as string | null | undefined) ?? null) : null;
+
+  const deleteSystemEntity = (typeId: string, entityId: string): void => {
+    const existing = row(db.exec(`SELECT fields, sourceVaultId, updatedAt FROM entity WHERE id = ?`, [entityId]));
     if (!existing) return;
+    const sourceVaultId = returnSource(typeId, existing);
+    const deletedAt = typeId === MAIL_RETURN_TYPE_ID ? nextTs(db, entityId, sourceVaultId) : now();
     db.run(`DELETE FROM entity WHERE id = ?`, [entityId]);
-    tombstoneAdd(db, entityId);
-    const previous = { id: entityId, typeId: EMAIL_AI_CACHE_TYPE_ID, fields: parseFields(existing["fields"]), sourceVaultId: null };
-    try { hooks.onEntityDeleted?.(entityId, previous); } catch (e) { console.warn("[hook] onEntityDeleted (email_ai_cache)", e); }
+    tombstoneAdd(db, entityId, sourceVaultId, deletedAt);
+    const previous = { id: entityId, typeId, fields: parseFields(existing["fields"]), sourceVaultId, updatedAt: existing["updatedAt"] };
+    try { hooks.onEntityDeleted?.(entityId, previous); } catch (e) { console.warn(`[hook] onEntityDeleted (${typeId})`, e); }
   };
 
   const upsertSystemEntity = (
@@ -476,8 +481,9 @@ export function buildMailRoutes(
     patch: Record<string, unknown>,
   ): void => {
     const { typeId, entityId, filePath, base } = target;
-    const existing = row(db.exec(`SELECT id, fields FROM entity WHERE id = ?`, [entityId]));
-    const ts = now();
+    const existing = row(db.exec(`SELECT id, fields, filePath, sourceVaultId FROM entity WHERE id = ?`, [entityId]));
+    const sourceVaultId = returnSource(typeId, existing);
+    const ts = typeId === MAIL_RETURN_TYPE_ID ? nextTs(db, entityId, sourceVaultId) : now();
     if (existing) {
       const oldFields: Record<string, unknown> = (() => {
         try { return JSON.parse((existing["fields"] as string) || "{}"); } catch { return {}; }
@@ -491,7 +497,10 @@ export function buildMailRoutes(
         [JSON.stringify(merged), ts, entityId],
       );
       // filePath voyage dans l'op sync : absent, le récepteur l'écraserait par "".
-      const full = { id: entityId, typeId, typeName: typeId, fields: merged, filePath, updatedAt: ts };
+      const full = {
+        id: entityId, typeId, typeName: typeId, fields: merged, updatedAt: ts, sourceVaultId,
+        filePath: sourceVaultId ? (existing["filePath"] as string) : filePath,
+      };
       try { hooks.onEntityUpdated?.(full, { ...full, fields: oldFields }); } catch (e) { console.warn(`[hook] onEntityUpdated (${typeId})`, e); }
     } else {
       const fields: Record<string, unknown> = { ...base, ...patch };
@@ -618,6 +627,31 @@ export function buildMailRoutes(
         base: { mt_thread_id: threadId, mt_account_email: accountId, mt_key: key, mt_at: Date.now() },
       },
       patch,
+    );
+    return { ok: true };
+  };
+
+  const mailSetReturn = async (input: unknown): Promise<unknown> => {
+    const { accountId, kind, threadId, until, subject = "", from = "", messageCount = 0 } = input as {
+      accountId: string; kind: "snooze" | "followup"; threadId: string; until: number | null;
+      subject?: string; from?: string; messageCount?: number;
+    };
+    if (!accountId || !threadId) return { ok: false };
+    // Préfixe `mrt_` : c'est par lui que le serveur trouve les échéances dans l'op-log.
+    const entityId = `mrt_${kind}_${accountId.replace(/[^a-zA-Z0-9]/g, "_")}_${threadId}`;
+    if (until === null) {
+      deleteSystemEntity(MAIL_RETURN_TYPE_ID, entityId);
+      return { ok: true };
+    }
+    upsertSystemEntity(
+      {
+        typeId: MAIL_RETURN_TYPE_ID,
+        entityId,
+        filePath: `@system/mail-returns/${kind}-${threadId}`,
+        base: { mr_thread_id: threadId, mr_account_email: accountId, mr_kind: kind },
+      },
+      // Le serveur ignore une échéance trop lourde.
+      { mr_until: until, mr_subject: subject.slice(0, 500), mr_from: from.slice(0, 200), mr_message_count: messageCount, mr_at: Date.now() },
     );
     return { ok: true };
   };
@@ -841,7 +875,7 @@ export function buildMailRoutes(
           eac_thread_history_id: t.historyId ?? "",
         });
       }
-      for (const id of removeThreadIds ?? []) deleteEmailAiCacheEntity(accountId, id);
+      for (const id of removeThreadIds ?? []) deleteSystemEntity(EMAIL_AI_CACHE_TYPE_ID, emailAiCacheEntityId(accountId, id));
       const state: Record<string, unknown> = {};
       if (historyId) state["eac_history_id"] = historyId;
       if (markFullSync) state["eac_full_sync_at"] = Date.now();
@@ -1016,6 +1050,7 @@ export function buildMailRoutes(
       "mail.setCommitments": mailSetCommitments,
       "mail.setAnnotation": mailSetAnnotation,
       "mail.setTicketLink": mailSetTicketLink,
+      "mail.setReturn": mailSetReturn,
       "mail.setCoolingMarks": mailSetCoolingMarks,
       "mail.getAiCache": mailGetAiCache,
       "mail.syncUpsert": mailSyncUpsert,

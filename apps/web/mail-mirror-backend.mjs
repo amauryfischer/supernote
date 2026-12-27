@@ -14,7 +14,7 @@
 
 import { randomUUID } from "node:crypto";
 
-const CLIENT_ID = "server-mail";
+export const CLIENT_ID = "server-mail";
 const TYPE_ID = "email_ai_cache";
 const STATE_THREAD_ID = "__state";
 const THREAD_QS = "format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date";
@@ -27,9 +27,9 @@ const QUOTA_PAUSE_MS = 5 * 60_000;
 const isId = (v) => typeof v === "string" && /^\d+$/.test(v);
 const atLeast = (a, b) => isId(a) && isId(b) && BigInt(a) >= BigInt(b);
 
-const entityIdOf = (email, threadId) => `eac_${email.replace(/[^a-zA-Z0-9]/g, "_")}_${threadId}`;
-const fieldsOf = (op) => (op?.kind === "upsert" ? (op.payload?.fields ?? {}) : {});
-const inInbox = (op) => String(fieldsOf(op).eac_label_ids ?? "").includes('"INBOX"');
+export const entityIdOf = (email, threadId) => `eac_${email.replace(/[^a-zA-Z0-9]/g, "_")}_${threadId}`;
+export const fieldsOf = (op) => (op?.kind === "upsert" ? (op.payload?.fields ?? {}) : {});
+export const inInbox = (op) => String(fieldsOf(op).eac_label_ids ?? "").includes('"INBOX"');
 
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0" };
 

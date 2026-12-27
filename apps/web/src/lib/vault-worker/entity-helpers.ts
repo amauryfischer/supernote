@@ -9,7 +9,7 @@ import type { Database } from "./sqlite-adapter";
 import { row, rows, runInTransaction, type SqlRow } from "./sql";
 import { generateId } from "./fsa-file-io";
 import { derivePath } from "./path-utils";
-import { COOLING_MARK_TYPE_ID, EMAIL_AI_CACHE_TYPE_ID, MAIL_ANNOTATION_TYPE_ID, MAIL_COMMITMENT_TYPE_ID, MAIL_TICKET_TYPE_ID } from "./seed-default-types";
+import { COOLING_MARK_TYPE_ID, EMAIL_AI_CACHE_TYPE_ID, MAIL_ANNOTATION_TYPE_ID, MAIL_COMMITMENT_TYPE_ID, MAIL_TICKET_TYPE_ID, MAIL_RETURN_TYPE_ID } from "./seed-default-types";
 
 export interface EntityDoc {
   id: string;
@@ -143,18 +143,40 @@ export function ftsRemove(db: Database, id: string): void {
  * Entity-deletion tombstones — see the `deleted_entity` table in db-schema.ts.
  * Mark on delete, clear on (re)create/upsert, and check in the reindex so an
  * orphan .md (one whose disk removal failed during a delete) can't resurrect a
- * deleted entity on the next boot.
+ * deleted entity on the next boot. `deletedAt` also lets `sync.applyOps` ignore
+ * an upsert older than the deletion.
  */
-export function tombstoneAdd(db: Database, id: string): void {
+export function tombstoneAdd(db: Database, id: string, provenance: string | null = null, deletedAt = now()): void {
   db.run(
     `INSERT INTO deleted_entity (id, deletedAt) VALUES (?, ?)
-     ON CONFLICT(id) DO UPDATE SET deletedAt = excluded.deletedAt`,
-    [id, now()],
+     ON CONFLICT(id) DO UPDATE SET deletedAt = MAX(deletedAt, excluded.deletedAt)`,
+    [tombstoneKey(id, provenance), deletedAt],
   );
 }
 
-export function tombstoneClear(db: Database, id: string): void {
-  db.run(`DELETE FROM deleted_entity WHERE id = ?`, [id]);
+export function tombstoneClear(db: Database, id: string, provenance: string | null = null): void {
+  db.run(`DELETE FROM deleted_entity WHERE id = ?`, [tombstoneKey(id, provenance)]);
+}
+
+/** Date de suppression en ms, 0 si l'entité n'est pas supprimée. */
+export function tombstoneTs(db: Database, id: string, provenance: string | null): number {
+  const r = row(db.exec(`SELECT deletedAt FROM deleted_entity WHERE id = ?`, [tombstoneKey(id, provenance)]));
+  return r ? Date.parse(r["deletedAt"] as string) || 0 : 0;
+}
+
+/**
+ * Date d'une écriture locale : maintenant, mais toujours après l'état connu. Une version ou une suppression venue d'un
+ * appareil en avance rendrait sinon l'écriture perdante partout ailleurs.
+ */
+export function nextTs(db: Database, id: string, provenance: string | null = null): string {
+  const r = row(db.exec(`SELECT updatedAt FROM entity WHERE id = ?`, [id]));
+  const known = Math.max(r ? Date.parse(r["updatedAt"] as string) || 0 : 0, tombstoneTs(db, id, provenance));
+  return new Date(Math.max(Date.now(), known + 1)).toISOString();
+}
+
+// Un même id peut vivre dans deux salons : une suppression dans un coffre monté ne doit pas bloquer la note native.
+function tombstoneKey(id: string, provenance: string | null): string {
+  return provenance ? `${provenance}:${id}` : id;
 }
 
 export function isTombstoned(db: Database, id: string): boolean {
@@ -174,9 +196,9 @@ export function ftsRebuild(db: Database, vaultId: string): void {
        FROM entity e
        LEFT JOIN entity_tag et ON et.entityId = e.id
        LEFT JOIN tag t ON t.id = et.tagId
-       WHERE e.vaultId = ? AND e.typeId NOT IN (?, ?, ?, ?, ?)
+       WHERE e.vaultId = ? AND e.typeId NOT IN (?, ?, ?, ?, ?, ?)
        GROUP BY e.id`,
-      [vaultId, EMAIL_AI_CACHE_TYPE_ID, MAIL_COMMITMENT_TYPE_ID, MAIL_ANNOTATION_TYPE_ID, MAIL_TICKET_TYPE_ID, COOLING_MARK_TYPE_ID],
+      [vaultId, EMAIL_AI_CACHE_TYPE_ID, MAIL_COMMITMENT_TYPE_ID, MAIL_ANNOTATION_TYPE_ID, MAIL_TICKET_TYPE_ID, MAIL_RETURN_TYPE_ID, COOLING_MARK_TYPE_ID],
     ),
   );
   // Une seule transaction : sinon chaque ligne coûte un commit OPFS, plusieurs secondes au démarrage.

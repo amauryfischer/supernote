@@ -326,6 +326,25 @@ export type SetTicketLinkInput = z.infer<typeof SetTicketLinkInput>;
 export const SetTicketLinkOutput = z.object({ ok: z.boolean() });
 export type SetTicketLinkOutput = z.infer<typeof SetTicketLinkOutput>;
 
+// ── mail.setReturn ─────────────────────────────────────────────────────────
+// Report ou relance d'un fil : entité mail_return, lue par les autres appareils et par le serveur.
+
+export const SetReturnInput = z.object({
+  accountId: z.string(),
+  kind: z.enum(["snooze", "followup"]),
+  threadId: z.string(),
+  /** Échéance (epoch ms) ; `null` = plus d'échéance. */
+  until: z.number().nullable(),
+  subject: z.string().optional(),
+  from: z.string().optional(),
+  /** Relance : nombre de messages du fil à la pose. */
+  messageCount: z.number().optional(),
+});
+export type SetReturnInput = z.infer<typeof SetReturnInput>;
+
+export const SetReturnOutput = z.object({ ok: z.boolean() });
+export type SetReturnOutput = z.infer<typeof SetReturnOutput>;
+
 // ── mail.setCoolingMarks ───────────────────────────────────────────────────
 // Dates de rallumage / mise en cendres / dernier feu de camp : entités cooling_mark, synchronisées.
 

@@ -2,6 +2,7 @@ import { googleRequest } from "@/lib/google-api";
 import { GMAIL_MODIFY_SCOPE } from "@/lib/gmail";
 import { hasValidToken, requestAccessToken, requestOfflineCode } from "@/lib/google-drive";
 import { loadOnlineSyncConfig, type OnlineSyncConfig } from "@/lib/online-sync/config-storage";
+import { mirrorAvailable } from "@/lib/mail-mirror";
 import { fetchPushConfig, pushAvailability } from "@/lib/push/push-client";
 
 const RENEWED_KEY = "supernote.mailWatch.renewedAt";
@@ -46,6 +47,24 @@ export function mailGrantEmail(): string {
     return localStorage.getItem(GRANTED_KEY) ?? "";
   } catch {
     return "";
+  }
+}
+
+/** Qui remet en boîte un fil reporté : `server` même app fermée, sinon `app` (`grantable` : l'accès peut être accordé). */
+export type MailReturnMode = "server" | "grantable" | "app";
+
+export async function mailReturnMode(email: string, config: OnlineSyncConfig = loadOnlineSyncConfig()): Promise<MailReturnMode> {
+  if (!email || !config.enabled || !config.vaultKey || !config.token || !mirrorAvailable()) return "app";
+  const query = `vault=${encodeURIComponent(config.vaultKey)}&email=${encodeURIComponent(email)}`;
+  try {
+    const res = await fetch(`${config.serverUrl.replace(/\/+$/, "")}/api/push/mail-grant?${query}`, {
+      headers: { "x-sync-token": config.token },
+    });
+    // Sans backend push, le serveur statique peut renvoyer l'index HTML en 200.
+    const json = res.ok ? ((await res.json()) as { granted?: unknown; available?: unknown }) : null;
+    return json?.granted === true ? "server" : json?.available === true ? "grantable" : "app";
+  } catch {
+    return "app";
   }
 }
 

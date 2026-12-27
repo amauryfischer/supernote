@@ -1,5 +1,5 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { createMailMirror } from "./mail-mirror-backend.mjs";
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { CLIENT_ID, createMailMirror, entityIdOf, fieldsOf, inInbox } from "./mail-mirror-backend.mjs";
 import { createPushStore } from "./push-store.mjs";
 
 const CATEGORIES = ["reminder", "event", "followup", "snooze", "habit", "campfire"];
@@ -14,6 +14,10 @@ const TTL_S = 15 * 60;
 const MAIL_TTL_S = 6 * 60 * 60;
 const RECENT_MS = 6 * 60 * 60 * 1000;
 const MAIL_ITEMS = 5;
+const RETURN_RETRY_MAX_MS = 15 * 60 * 1000;
+// Fil encore en boîte à l'échéance : l'appareil revenu en ligne n'a peut-être pas encore vidé son retrait d'INBOX.
+const RETURN_RECHECK_MS = 2 * 60 * 1000;
+const GOOGLE_TIMEOUT_MS = 30_000;
 const LATER_KINDS = /^(reminder|event|followup|snooze|habit|mail):/;
 
 export const DEFAULT_PREFS = Object.freeze({
@@ -144,6 +148,16 @@ async function readJson(req) {
   }
 }
 
+/** Report ou relance publié par un appareil (entité `mail_return`), ou `null` si rien n'est exploitable. */
+function parseReturn(op) {
+  if (op.kind !== "upsert") return null;
+  const { mr_kind: kind, mr_thread_id: threadId, mr_account_email: account, mr_until: until, mr_at: at, mr_subject: subject, mr_message_count: count } = fieldsOf(op);
+  if (kind !== "snooze" && kind !== "followup") return null;
+  if (typeof threadId !== "string" || !/^[\w-]{1,64}$/.test(threadId) || typeof account !== "string" || !account) return null;
+  if (!Number.isSafeInteger(until) || !Number.isSafeInteger(at) || (kind === "followup" && !Number.isSafeInteger(count))) return null;
+  return { kind, threadId, account, email: account.toLowerCase(), until, at, count, subject: typeof subject === "string" ? subject : "" };
+}
+
 const GMAIL_MODIFY_SCOPE = "https://www.googleapis.com/auth/gmail.modify";
 
 function sealer(keyB64) {
@@ -174,6 +188,7 @@ async function googleOAuthToken(params) {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams(params),
+    signal: AbortSignal.timeout(GOOGLE_TIMEOUT_MS),
   });
   const json = await res.json().catch(() => null);
   if (!res.ok) throw Object.assign(new Error(`google token ${res.status}`), { code: json?.error, detail: json?.error_description });
@@ -183,6 +198,7 @@ async function googleOAuthToken(params) {
 async function gmailApi(token, path, init = {}) {
   const res = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, {
     ...init,
+    signal: AbortSignal.timeout(GOOGLE_TIMEOUT_MS),
     headers: { Authorization: `Bearer ${token}`, ...(init.body ? { "Content-Type": "application/json" } : {}) },
   });
   if (!res.ok) throw Object.assign(new Error(`gmail ${res.status}`), { status: res.status });
@@ -191,7 +207,7 @@ async function gmailApi(token, path, init = {}) {
 
 const senderName = (from) => (from.match(/^\s*"?([^"<]+?)"?\s*</)?.[1] ?? from).trim();
 
-export async function createPushBackend({ vaultAuthed, vaultProtected, latestOp, publishOps }) {
+export async function createPushBackend({ vaultAuthed, vaultProtected, latestOp, mailReturns, publishOps }) {
   const publicKey = process.env.VAPID_PUBLIC_KEY ?? "";
   const privateKey = process.env.VAPID_PRIVATE_KEY ?? "";
   const subject = process.env.VAPID_SUBJECT ?? "";
@@ -482,27 +498,154 @@ export async function createPushBackend({ vaultAuthed, vaultProtected, latestOp,
     if (typeof entry.timer.unref === "function") entry.timer.unref();
   }
 
+  async function announce(row) {
+    // « Dans X » ne revient que sur l'appareil qui l'a demandé.
+    const subs = (await store.listSubscriptions(row.vault)).filter((sub) =>
+      row.category === "later" ? sub.deviceid === row.deviceid : categoryOn(parsePrefs(sub.prefs), row.category),
+    );
+    await Promise.all(subs.map((sub) => deliver(sub, JSON.stringify({
+      title: row.title,
+      body: row.body,
+      url: row.url,
+      tag: row.key,
+      joinUrl: row.joinurl,
+      at: Number(row.fireat),
+      silent: inQuiet(parsePrefs(sub.prefs)),
+    }), topicOf(row.key))));
+    console.log(`[push] ${row.category} → ${subs.length} abonnement(s)`);
+  }
+
+  /** Le serveur remet-il lui-même en boîte les fils de ce compte ? Seulement si le salon a prouvé qu'il le possède. */
+  async function returnsMail(vault, email) {
+    return Boolean(
+      tokenSeal && (await store.getMailGrant(email)) &&
+        (await store.listMailWatchVaults(email)).includes(vault) && (await vaultProtected(vault)),
+    );
+  }
+
+  async function gmailAs(email, path, init) {
+    const call = async () => {
+      const grant = await store.getMailGrant(email);
+      if (!grant) throw new Error("autorisation Gmail absente");
+      return gmailApi((await grantToken(grant)).token, path, init);
+    };
+    return call().catch((err) => {
+      if (err?.status !== 401) throw err;
+      // Accès retiré avant la fin du jeton en cache : le renouvellement tranche entre jeton périmé et autorisation révoquée.
+      accessTokens.delete(email);
+      return call();
+    });
+  }
+
+  const returnWaits = new Map(); // `${vault}\n${entityId}` → { at, tries, inboxSeen }
+
+  /** Traite un report ou une relance. « wait » : à revoir plus tard ; « done » : sans objet ; « back » : remis en boîte. */
+  async function settleReturn(op, r, due, wait) {
+    const path = `threads/${encodeURIComponent(r.threadId)}`;
+    let thread;
+    try {
+      thread = await gmailAs(r.email, `${path}?format=minimal`);
+    } catch (err) {
+      if (err?.status === 404) return "done";
+      throw err;
+    }
+    // Un brouillon commencé n'est pas une réponse.
+    const messages = (thread.messages ?? []).filter((m) => !m.labelIds?.includes("DRAFT"));
+    if (messages.length > 0 && messages.every((m) => m.labelIds?.includes("TRASH") || m.labelIds?.includes("SPAM"))) return "done";
+    if (r.kind === "followup" && messages.length > r.count) return "done";
+    const inbox = messages.some((m) => m.labelIds?.includes("INBOX"));
+    if (!due) {
+      return inbox && messages.some((m) => !m.labelIds?.includes("SENT") && Number(m.internalDate) > r.at) ? "done" : "wait";
+    }
+    if (r.kind === "snooze" && inbox && !wait.inboxSeen) {
+      wait.inboxSeen = true;
+      return "wait";
+    }
+    // Annulé ou déplacé pendant la lecture de Gmail.
+    if ((await latestOp(op.vault, op.entityId))?.opId !== op.opId) return "wait";
+    if (!inbox) await gmailAs(r.email, `${path}/modify`, { method: "POST", body: JSON.stringify({ addLabelIds: ["INBOX"] }) });
+    return "back";
+  }
+
+  /** Remet en boîte les fils arrivés à échéance. Rien n'est abandonné pour cause de retard : l'entité reste jusqu'au succès. */
+  async function returnMails(ops, now) {
+    const live = new Set(ops.filter((op) => op.kind === "upsert").map((op) => `${op.vault}\n${op.entityId}`));
+    for (const key of returnWaits.keys()) if (!live.has(key)) returnWaits.delete(key);
+    const touched = new Set();
+    const managed = new Map(); // `${vault}\n${email}` → boolean, relu à chaque tour
+    for (const op of ops) {
+      const r = parseReturn(op);
+      if (!r) continue;
+      const account = `${op.vault}\n${r.email}`;
+      if (!managed.has(account)) managed.set(account, await returnsMail(op.vault, r.email));
+      if (!managed.get(account)) continue;
+      const key = `${op.vault}\n${op.entityId}`;
+      const wait = returnWaits.get(key) ?? { at: 0, tries: 0, inboxSeen: false };
+      if (wait.at > now) continue;
+      const due = r.until <= now;
+      if (!due) {
+        if (r.kind !== "snooze") continue;
+        // Une réponse a déjà ramené le fil : le report n'a plus d'objet, sinon il défairait un archivage fait ensuite.
+        const mirrored = await latestOp(op.vault, entityIdOf(r.account, r.threadId));
+        if (!inInbox(mirrored) || !(Number(fieldsOf(mirrored).eac_internal_date) > r.at)) continue;
+      }
+      returnWaits.set(key, wait);
+      try {
+        const outcome = await settleReturn(op, r, due, wait);
+        if (outcome === "wait") {
+          wait.at = now + RETURN_RECHECK_MS;
+          continue;
+        }
+        const ts = Math.max(Date.now(), op.ts + 1, (Date.parse(op.payload.updatedAt) || 0) + 1);
+        // opId tiré de l'échéance : de deux serveurs qui se chevauchent pendant un déploiement, un seul la retire et notifie.
+        const mine = await publishOps(op.vault, [{ opId: `fait-${op.opId}`, clientId: CLIENT_ID, entityId: op.entityId, ts, kind: "delete" }]);
+        returnWaits.delete(key);
+        if (outcome !== "back" || !mine) continue;
+        touched.add(r.email);
+        await announce({
+          vault: op.vault,
+          category: r.kind,
+          key: `${r.kind}:${r.threadId}`,
+          title: r.kind === "snooze" ? "De retour" : "Pas de réponse",
+          body: r.subject.slice(0, 240) || (r.kind === "snooze" ? "Fil reporté" : ""),
+          url: `/mail?thread=${encodeURIComponent(r.threadId)}`,
+          joinurl: "",
+          fireat: r.until,
+        });
+      } catch (err) {
+        wait.at = now + Math.min(TICK_MS * 2 ** wait.tries++, RETURN_RETRY_MAX_MS);
+        console.warn(`[push] retour en boîte échoué (${err?.message ?? err}), essai ${wait.tries}`);
+      }
+    }
+    for (const email of touched) void mailMirror.update(email);
+  }
+
+  /** Échéance envoyée par un appareil mais dépassée par le salon : annulée, déplacée, ou prise en charge par `returnMails`. */
+  async function supersededReturn(row, ops) {
+    if (row.category !== "snooze" && row.category !== "followup") return false;
+    const threadId = row.key.slice(row.category.length + 1);
+    const op = ops.find((o) => o.vault === row.vault && o.entityId.startsWith(`mrt_${row.category}_`) && o.entityId.endsWith(`_${threadId}`));
+    if (!op) return false;
+    const fireAt = Number(row.fireat);
+    if (op.kind === "delete") return op.clientId === CLIENT_ID || op.ts < fireAt;
+    const r = parseReturn(op);
+    return Boolean(r) && (r.until !== fireAt || (await returnsMail(row.vault, r.email)));
+  }
+
+  let returning = false;
   async function tick() {
     try {
       const now = Date.now();
-      const subsByVault = new Map();
+      const returns = await mailReturns();
+      if (!returning) {
+        returning = true;
+        await returnMails(returns, now).finally(() => {
+          returning = false;
+        });
+      }
       for (const row of await store.claimDue(now)) {
-        if (now - Number(row.fireat) > MISSED_MS) continue;
-        if (!subsByVault.has(row.vault)) subsByVault.set(row.vault, await store.listSubscriptions(row.vault));
-        // « Dans X » ne revient que sur l'appareil qui l'a demandé.
-        const subs = subsByVault.get(row.vault).filter((sub) =>
-          row.category === "later" ? sub.deviceid === row.deviceid : categoryOn(parsePrefs(sub.prefs), row.category),
-        );
-        await Promise.all(subs.map((sub) => deliver(sub, JSON.stringify({
-          title: row.title,
-          body: row.body,
-          url: row.url,
-          tag: row.key,
-          joinUrl: row.joinurl,
-          at: Number(row.fireat),
-          silent: inQuiet(parsePrefs(sub.prefs), now),
-        }), topicOf(row.key))));
-        console.log(`[push] ${row.category} → ${subs.length} abonnement(s)`);
+        if (now - Number(row.fireat) > MISSED_MS || (await supersededReturn(row, returns))) continue;
+        await announce(row);
       }
       await store.purgeSent(now - HORIZON_MS);
       await store.purgeMailWatch(now - MAIL_WATCH_TTL_MS);
@@ -670,6 +813,11 @@ export async function createPushBackend({ vaultAuthed, vaultProtected, latestOp,
       }
       await store.upsertMailWatch({ email, vault });
       sendJson(res, 200, { ok: true, email });
+      return true;
+    }
+
+    if (path === "/api/push/mail-grant" && req.method === "GET") {
+      sendJson(res, 200, { available: Boolean(tokenSeal), granted: await returnsMail(vault, (url.searchParams.get("email") ?? "").toLowerCase()) });
       return true;
     }
 

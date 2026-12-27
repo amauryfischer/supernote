@@ -9,16 +9,13 @@
  *  - "Archive" : sémantiquement identique côté Gmail (retrait d'`INBOX`). On
  *                garde l'action séparée parce qu'elle a une intention UX
  *                différente (« je range » vs « c'est fini »).
- *  - "Snooze"  : on retire le thread de l'inbox MAINTENANT et on note localement
- *                une échéance `{threadId, until}`. La logique de ré-affichage à
- *                l'échéance est laissée à l'appelant (`listDue(now)` lui donne la
- *                liste des threads à faire réapparaître).
+ *  - "Snooze"  : on retire le thread de l'inbox MAINTENANT et on note une
+ *                échéance `{threadId, until}`.
  *
- * Pourquoi un store local pour le snooze :
- *   Gmail n'expose pas de primitive « snooze » dans l'API REST publique (c'est
- *   une feature client). On émule donc l'échéance côté Supernote. C'est un store
- *   best-effort (localStorage), volontairement simple et testable : aucune
- *   dépendance React, aucun effet de bord réseau ici.
+ * Gmail n'expose pas de primitive « snooze » : l'échéance vit dans le coffre
+ * (`mail-returns`), partagée entre les appareils et avec le serveur, qui remet le
+ * fil en boîte app fermée. Le localStorage n'est que la file d'attente vers le
+ * coffre, et le seul stockage quand il n'y en a pas.
  *
  * Les mutations réseau (appel Gmail) vivent dans `applyTriage`, qui délègue à
  * `modifyThreadLabels` importé de `@/lib/gmail`. Le mapping action → labels est
@@ -26,6 +23,7 @@
  */
 
 import { modifyThreadLabels, trashThread, untrashThread } from "./gmail";
+import { clearVaultReturn, RETURN_EVENTS, vaultReturns } from "./mail-returns";
 
 /** Actions de triage exposées par la barre d'actions du thread. */
 export type TriageAction = "archive" | "snooze" | "spam" | "delete";
@@ -80,7 +78,7 @@ export interface SnoozeEntry {
 /** Clé localStorage du store snooze. */
 export const SNOOZE_STORAGE_KEY = "supernote.mail.snooze";
 /** Émis à chaque changement du store snooze (report, réveil, annulation). */
-export const MAIL_SNOOZE_EVENT = "supernote:mail-snooze";
+export const MAIL_SNOOZE_EVENT = RETURN_EVENTS.snooze;
 
 /** Garde de type runtime : `v` est une `SnoozeEntry` exploitable. */
 function isSnoozeEntry(v: unknown): v is SnoozeEntry {
@@ -89,12 +87,23 @@ function isSnoozeEntry(v: unknown): v is SnoozeEntry {
   return typeof o.threadId === "string" && o.threadId.length > 0 && typeof o.until === "number" && Number.isFinite(o.until);
 }
 
-/**
- * Lit le store snooze depuis localStorage. Tolérant : JSON invalide, valeur
- * absente, entrées malformées → renvoie un tableau (filtré). Jamais d'exception.
- * PUR vis-à-vis de l'appelant (lecture seule de localStorage).
- */
+/** Fils reportés : ceux du coffre, plus ceux de cet appareil qui n'y sont pas encore. */
 export function loadSnoozed(): SnoozeEntry[] {
+  const local = localSnoozed();
+  const mine = new Set(local.map((e) => e.threadId));
+  return [
+    ...local,
+    ...vaultReturns("snooze")
+      .filter((r) => !mine.has(r.threadId))
+      .map(({ threadId, until, subject, from }) => ({ threadId, until, subject, from })),
+  ];
+}
+
+/**
+ * Reports pas encore versés au coffre. Tolérant : JSON invalide, valeur
+ * absente, entrées malformées → renvoie un tableau (filtré). Jamais d'exception.
+ */
+export function localSnoozed(): SnoozeEntry[] {
   if (typeof window === "undefined") return [];
   let raw: string | null;
   try {
@@ -113,7 +122,7 @@ export function loadSnoozed(): SnoozeEntry[] {
 }
 
 /**
- * Écrit l'ensemble du store snooze. Best-effort (quota / storage désactivé →
+ * Écrit les reports de cet appareil. Best-effort (quota / storage désactivé →
  * silencieux). On dédoublonne par `threadId` (la dernière entrée gagne) afin
  * qu'un re-snooze écrase l'échéance précédente.
  */
@@ -131,25 +140,20 @@ export function saveSnoozed(entries: SnoozeEntry[]): void {
   window.dispatchEvent(new CustomEvent(MAIL_SNOOZE_EVENT));
 }
 
-/**
- * Ajoute (ou remplace) une échéance de snooze pour un thread, puis persiste.
- * Renvoie la liste mise à jour (utile pour les tests / l'état optimiste).
- */
+/** Ajoute (ou remplace) une échéance de snooze pour un thread, puis persiste. */
 export function addSnooze(
   threadId: string,
   until: number,
   meta: { subject?: string; from?: string } = {},
-): SnoozeEntry[] {
-  const next = [...loadSnoozed().filter((e) => e.threadId !== threadId), { threadId, until, ...meta }];
-  saveSnoozed(next);
-  return next;
+): void {
+  saveSnoozed([...localSnoozed().filter((e) => e.threadId !== threadId), { threadId, until, ...meta }]);
 }
 
 /** Retire l'échéance de snooze d'un thread (no-op si absent), puis persiste. */
-export function removeSnooze(threadId: string): SnoozeEntry[] {
-  const next = loadSnoozed().filter((e) => e.threadId !== threadId);
-  saveSnoozed(next);
-  return next;
+export function removeSnooze(threadId: string): void {
+  if (!loadSnoozed().some((e) => e.threadId === threadId)) return;
+  clearVaultReturn("snooze", threadId);
+  saveSnoozed(localSnoozed().filter((e) => e.threadId !== threadId));
 }
 
 /**
