@@ -6,18 +6,21 @@
  * ils ne font que traverser et n'entrent jamais dans un journal.
  */
 
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+
 const BODY_MAX = 64 * 1024;
 const REPLY_MAX = 8 * 1024 * 1024;
 const CALL_TIMEOUT_MS = 20_000;
 const TOKEN_TIMEOUT_MS = 10_000;
 const WINDOW_MS = 60_000;
-const MAX_IPS = 2_000;
+const MAX_KEYS = 2_000;
 const CALLBACK_PATH = "/numerisk/callback";
 
 const text = (max) => (v) => typeof v === "string" && v.length <= max;
 const id = (v) => typeof v === "string" && /^[0-9a-f-]{36}$/i.test(v);
 const key = (v) => typeof v === "string" && /^[A-Z][A-Z0-9]{0,9}-\d{1,6}(-\d{1,6})?$/.test(v);
 const day = (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
+const secretLike = (v) => typeof v === "string" && /^[\w-]{20,512}$/.test(v);
 const oneOf = (...values) => (v) => values.includes(v);
 
 /** Outils permis et arguments permis. Ni suppression, ni temps, ni charge, ni crise. */
@@ -42,31 +45,32 @@ const TOOLS = {
 };
 
 class RelayError extends Error {
-  constructor(status, kind, message = "") {
+  constructor(status, kind, message = "", retryAfter = 0) {
     super(message || kind);
+    this.retryAfter = retryAfter;
     this.status = status;
     this.kind = kind;
   }
 }
 
+/** Refuse au-delà de `perKey` appels par clé et de `total` en tout, par minute. */
 function limiter(perKey, total) {
   const hits = new Map();
   let all = { count: 0, resetAt: 0 };
-  return (ip) => {
+  return (key) => {
     const now = Date.now();
     if (all.resetAt <= now) all = { count: 0, resetAt: now + WINDOW_MS };
-    let entry = hits.get(ip);
+    let entry = hits.get(key);
     if (!entry || entry.resetAt <= now) {
-      hits.delete(ip);
-      if (hits.size >= MAX_IPS) hits.delete(hits.keys().next().value);
+      hits.delete(key);
+      if (hits.size >= MAX_KEYS) hits.delete(hits.keys().next().value);
       entry = { count: 0, resetAt: now + WINDOW_MS };
-      hits.set(ip, entry);
+      hits.set(key, entry);
     }
-    if (entry.count >= perKey) return Math.ceil((entry.resetAt - now) / 1000);
-    if (all.count >= total) return Math.ceil((all.resetAt - now) / 1000);
+    const full = entry.count >= perKey ? entry : all.count >= total ? all : null;
+    if (full) throw new RelayError(429, "rate", "Trop de demandes d'affilée.", Math.ceil((full.resetAt - now) / 1000));
     entry.count += 1;
     all.count += 1;
-    return 0;
   };
 }
 
@@ -167,9 +171,31 @@ function fixedOrigin(raw) {
 export function createNumeriskBackend(env = process.env) {
   const clientId = (env.NUMERISK_OAUTH_CLIENT_ID ?? "").trim();
   const base = fixedOrigin(env.NUMERISK_URL);
-  // Numérisk compte 20 jetons/min et 600 appels/min par IP : la nôtre est partagée par tous.
-  const tokenLimit = limiter(6, 15);
+  /**
+   * Numérisk compte 20 jetons/min et 600 appels/min par IP, et la nôtre est partagée par tous. Un jeton rendu
+   * par ce relais porte donc sa marque : un inconnu ne peut entamer que la part des nouvelles connexions.
+   */
+  const secret = env.SHARE_SECRET || randomBytes(32);
+  const newLimit = limiter(4, 8);
+  const refreshLimit = limiter(3, 10);
   const callLimit = limiter(110, 500);
+  const mark = (value) => createHmac("sha256", secret).update(`numerisk:${value}`).digest("base64url");
+  const seal = (value) => `${value}.${mark(value)}`;
+  /** Le jeton de Numérisk si la marque est la nôtre, sinon null. */
+  function unseal(sealed) {
+    const at = String(sealed).lastIndexOf(".");
+    const value = String(sealed).slice(0, at);
+    const given = Buffer.from(String(sealed).slice(at + 1));
+    const wanted = Buffer.from(mark(value));
+    return at > 0 && given.length === wanted.length && timingSafeEqual(given, wanted) ? value : null;
+  }
+  /** Jeton de rafraîchissement, compté sur sa part ; sans marque valable (secret changé), sur celle des inconnus. */
+  function counted(req, given) {
+    const known = unseal(given);
+    if (known) refreshLimit(known);
+    else newLimit(clientIp(req));
+    return known ?? String(given).split(".")[0];
+  }
 
   function reply(res, status, body, headers = {}) {
     if (res.writableEnded) return;
@@ -189,11 +215,11 @@ export function createNumeriskBackend(env = process.env) {
 
   async function token(req) {
     const { code, verifier, refreshToken } = await readJson(req);
-    const short = text(512);
     let params;
-    if (refreshToken && short(refreshToken)) {
-      params = { grant_type: "refresh_token", refresh_token: refreshToken };
-    } else if (code && short(code) && verifier && short(verifier)) {
+    if (typeof refreshToken === "string" && secretLike(refreshToken.split(".")[0])) {
+      params = { grant_type: "refresh_token", refresh_token: counted(req, refreshToken) };
+    } else if (secretLike(code) && secretLike(verifier)) {
+      newLimit(clientIp(req));
       params = { grant_type: "authorization_code", code, code_verifier: verifier, redirect_uri: `${new URL(req.headers.origin).origin}${CALLBACK_PATH}` };
     } else throw new RelayError(400, "invalid");
     const up = await oauth("/oauth/token", params);
@@ -208,23 +234,24 @@ export function createNumeriskBackend(env = process.env) {
     if (up.status !== 200 || typeof data?.access_token !== "string" || typeof data.refresh_token !== "string") {
       throw new RelayError(502, "server", "Réponse inattendue de Numérisk.");
     }
-    return { accessToken: data.access_token, refreshToken: data.refresh_token, expiresIn: Number(data.expires_in) || 3600 };
+    return { accessToken: seal(data.access_token), refreshToken: seal(data.refresh_token), expiresIn: Number(data.expires_in) || 3600 };
   }
 
   async function revoke(req) {
     const { token: value } = await readJson(req);
-    if (!value || !text(512)(value)) throw new RelayError(400, "invalid");
-    const up = await oauth("/oauth/revoke", { token: value });
+    if (typeof value !== "string" || !secretLike(value.split(".")[0])) throw new RelayError(400, "invalid");
+    const up = await oauth("/oauth/revoke", { token: counted(req, value) });
     if (up.status !== 200) throw new RelayError(up.status === 429 ? 429 : 502, up.status === 429 ? "rate" : "server");
     return { ok: true };
   }
 
   async function call(req, log) {
-    const bearer = /^Bearer ([\w.~+/=-]{10,512})$/.exec(req.headers.authorization ?? "")?.[1];
+    const bearer = unseal(/^Bearer ([\w.-]{10,600})$/.exec(req.headers.authorization ?? "")?.[1]);
     if (!bearer) throw new RelayError(401, "auth");
     const { tool, args } = await readJson(req);
     const checked = checkedArgs(tool, args);
     log.tool = tool;
+    callLimit(bearer);
     const up = await post(
       `${base}/mcp`,
       { "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: `Bearer ${bearer}` },
@@ -262,16 +289,11 @@ export function createNumeriskBackend(env = process.env) {
       if (req.method !== "POST") throw new RelayError(405, "invalid");
       if (!sameOrigin(req) || !req.headers.origin) throw new RelayError(403, "invalid");
       if (!clientId) throw new RelayError(404, "disabled", "Le lien avec Numérisk n'est pas activé sur ce serveur.");
-      const wait = (action === "call" ? callLimit : tokenLimit)(clientIp(req));
-      if (wait) {
-        reply(res, 429, { error: { kind: "rate", message: "Trop de demandes d'affilée." } }, { "Retry-After": String(wait) });
-        return true;
-      }
       reply(res, 200, await { token, revoke, call }[action](req, log));
     } catch (err) {
       const known = err instanceof RelayError ? err : new RelayError(500, "server");
       if (known.status >= 500) console.warn(`[numerisk] ${log.tool} ${known.status} ${known.kind}`);
-      reply(res, known.status, { error: { kind: known.kind, message: known.message === known.kind ? "" : known.message } });
+      reply(res, known.status, { error: { kind: known.kind, message: known.message === known.kind ? "" : known.message } }, known.retryAfter ? { "Retry-After": String(known.retryAfter) } : {});
     }
     return true;
   }
