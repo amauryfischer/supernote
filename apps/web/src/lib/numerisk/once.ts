@@ -1,4 +1,5 @@
-import { NumeriskError, sessionStatus } from "./session";
+import { useEffect, useState } from "react";
+import { CHANGED, NumeriskError, sessionStatus, store, subscribe } from "./session";
 
 /**
  * Numérisk ne dédoublonne pas ses créations. Chaque envoi laisse donc une trace sur l'appareil, avec ce qui
@@ -31,9 +32,15 @@ function load(slot: string): Send | null {
   }
 }
 
-const save = (slot: string, send: Send) => localStorage.setItem(PREFIX + slot, JSON.stringify(send));
-/** Trace effacée par une déconnexion pendant l'envoi : ne pas la réécrire. */
-const update = (slot: string, send: Send) => load(slot) && save(slot, send);
+/** Le ticket existe déjà : ni une trace effacée entre-temps (déconnexion, abandon) ni un stockage plein ne doivent l'arrêter. */
+function update(slot: string, send: Send) {
+  if (!load(slot)) return;
+  try {
+    store(PREFIX + slot, send);
+  } catch {
+    if (send.doneAt) localStorage.removeItem(PREFIX + slot);
+  }
+}
 
 /** Envoi parti dont on ignore l'issue, ou créé mais pas fini. */
 export function pendingSend(slot: string): Send | null {
@@ -43,7 +50,7 @@ export function pendingSend(slot: string): Send | null {
 
 export function finishSend(slot: string) {
   const send = load(slot);
-  if (send) save(slot, { ...send, doneAt: Date.now() });
+  if (send) update(slot, { ...send, doneAt: Date.now() });
   for (const k of Object.keys(localStorage)) {
     if (!k.startsWith(PREFIX)) continue;
     const doneAt = load(k.slice(PREFIX.length))?.doneAt;
@@ -51,9 +58,28 @@ export function finishSend(slot: string) {
   }
 }
 
+const tell = () => window.dispatchEvent(new Event(CHANGED));
+
+/** Oublie un envoi sans savoir s'il est arrivé : à dire à la personne. */
+export function dropSend(slot: string) {
+  localStorage.removeItem(PREFIX + slot);
+  tell();
+}
+
+/** Envoi en suspens, à signaler hors du formulaire. */
+export function usePendingSend(slot: string): Send | null {
+  const [send, setSend] = useState<Send | null>(null);
+  useEffect(() => {
+    const read = () => setSend(pendingSend(slot));
+    read();
+    return subscribe(read);
+  }, [slot]);
+  return send;
+}
+
 /** Un seul envoi à la fois par mail ou par ticket, tous onglets confondus. */
 export const sendLock = <T>(slot: string, fn: () => Promise<T>): Promise<T> =>
-  navigator.locks.request(`${PREFIX}${slot}`, fn) as Promise<T>;
+  (navigator.locks.request(`${PREFIX}${slot}`, fn) as Promise<T>).finally(tell);
 
 /** Un autre ticket porte déjà ce titre : à la personne de dire si c'est le même. */
 export class TwinError extends Error {
@@ -107,7 +133,7 @@ export async function sendOnce({
   if (refuseTwin && known.length) throw new TwinError(known.at(-1)!);
   if (sessionStatus() !== "connected") throw new NumeriskError("auth");
   const sent: Send = { at: Date.now(), text, scope, known };
-  save(slot, sent);
+  store(PREFIX + slot, sent);
   let key: string | null;
   try {
     key = await send();

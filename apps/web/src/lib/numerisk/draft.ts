@@ -1,5 +1,5 @@
 import type { Priority } from "./api";
-import { sessionStatus } from "./session";
+import { sessionStatus, store } from "./session";
 
 /** Saisie d'un nouveau ticket, gardée sur l'appareil jusqu'à ce que Numérisk confirme. */
 export interface TicketDraft {
@@ -47,7 +47,11 @@ export function blankDraft(): TicketDraft {
 export function rememberChoices(d: TicketDraft) {
   if (sessionStatus() !== "connected") return;
   const last: Last = { epicId: d.epicId, epicKey: d.epicKey, parentId: d.parentId, priority: d.priority };
-  localStorage.setItem(LAST_KEY, JSON.stringify(last));
+  try {
+    store(LAST_KEY, last);
+  } catch {
+    /* stockage plein : le prochain formulaire s'ouvrira vide */
+  }
 }
 
 export function loadDraft(id: string): TicketDraft | null {
@@ -55,13 +59,18 @@ export function loadDraft(id: string): TicketDraft | null {
   return raw ? { ...blankDraft(), ...raw } : null;
 }
 
+/** Lève si le stockage est plein : un envoi ne part pas sans son brouillon. */
 export function saveDraft(id: string, draft: TicketDraft | null) {
-  if (draft) localStorage.setItem(PREFIX + id, JSON.stringify(draft));
+  if (draft) store(PREFIX + id, draft);
   else localStorage.removeItem(PREFIX + id);
 }
 
 export const loadText = (id: string) => localStorage.getItem(`${PREFIX}text.${id}`) ?? "";
 export function saveText(id: string, text: string) {
-  if (text) localStorage.setItem(`${PREFIX}text.${id}`, text);
-  else localStorage.removeItem(`${PREFIX}text.${id}`);
+  if (!text) return localStorage.removeItem(`${PREFIX}text.${id}`);
+  try {
+    localStorage.setItem(`${PREFIX}text.${id}`, text);
+  } catch {
+    /* stockage plein : le texte reste à l'écran, et l'envoi le dira */
+  }
 }

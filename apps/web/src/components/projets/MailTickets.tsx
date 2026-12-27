@@ -1,11 +1,13 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { CheckCircle, LinkSimple } from "@phosphor-icons/react";
+import { CheckCircle, LinkSimple, WarningCircle } from "@phosphor-icons/react";
 import { Button, Kbd } from "@supernote/ui";
 import { FeedbackIcon, useActionFeedback } from "@/lib/action-feedback";
 import type { EmailThread } from "@/lib/gmail";
 import { linkTicket, useLinksOf } from "@/lib/numerisk/links";
+import { usePendingSend } from "@/lib/numerisk/once";
+import { openTicketPanel } from "@/lib/numerisk/panel";
 import { useNumerisk } from "@/lib/numerisk/session";
 import { shortcutKey } from "@/lib/mail-shortcuts";
 import { ConnectNotice, DoneNotice, TicketKey } from "./bits";
@@ -32,6 +34,7 @@ export function MailTickets({
     [enabled, subject, thread.messages],
   );
   const cited = useCitedTickets(text).filter((t) => !links.some((l) => l.key === t.key));
+  const stuck = usePendingSend(`ticket.${thread.id}`);
   const linking = useActionFeedback();
   const allDone = links.length > 0 && links.every((l) => l.category === "TERMINE");
   // Ranger ne se propose qu'à celui qui vient de terminer ici, pas à chaque relecture du mail.
@@ -40,7 +43,7 @@ export function MailTickets({
   useEffect(() => {
     if (links.length > 0 && !allDone) setWasOpen(true);
   }, [links.length, allDone]);
-  if (!enabled || (!links.length && !cited.length)) return null;
+  if (!enabled || (!links.length && !cited.length && !stuck)) return null;
   return (
     <section
       aria-label="Tickets Numérisk"
@@ -50,6 +53,22 @@ export function MailTickets({
       {links.map((l) => (
         <LinkedTicket key={l.key} link={l} />
       ))}
+      {stuck && (
+        <div className="flex min-w-0 items-center gap-2 py-0.5 pl-2 pr-1 text-[13px]">
+          <WarningCircle size={14} aria-hidden className="shrink-0" style={{ color: "var(--color-danger)" }} />
+          <span className="min-w-0 flex-1 truncate" style={{ color: "var(--text-secondary)" }}>
+            {stuck.key ? `${stuck.key} créé, il reste une étape` : "Ticket parti sans réponse"} : {stuck.text}
+          </span>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="shrink-0 px-2.5"
+            onPress={() => openTicketPanel({ thread: { accountId, threadId: thread.id, subject } })}
+          >
+            Reprendre
+          </Button>
+        </div>
+      )}
       {links.length > 0 && !allDone && status === "connected" && <DoneNotice />}
       {links.length > 0 && status === "expired" && <ConnectNotice compact />}
       {cited.map((t) => (
