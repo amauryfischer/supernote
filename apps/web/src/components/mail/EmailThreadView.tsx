@@ -56,7 +56,8 @@ import {
   MAX_ATTACHMENTS_BYTES,
   type PendingAttachment,
 } from "@/lib/mail-attachments";
-import { buildReplyParams, pickReplyAll, buildQuotedBody, replyHeaders } from "@/lib/mail-reply";
+import { buildReplyParams, ccKnown, pickReplyAll, buildQuotedBody, replyHeaders } from "@/lib/mail-reply";
+import { ensureThread } from "@/lib/mail-sync";
 import { rememberSubjectTally, tourDeTable, type TourDeTable as TourDeTableData } from "@/lib/mail-tour";
 import { TourDeTable } from "./TourDeTable";
 import {
@@ -444,11 +445,39 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   const replyParams = useMemo(() => buildReplyParams(thread, selfEmail), [thread, selfEmail]);
   const forwardsById = useMemo(() => forwardMarks(thread.messages), [thread.messages]);
   // « Répondre à tous » : tous les participants du fil sauf soi (Cc inclus à l'envoi).
-  const replyAll = useMemo(() => pickReplyAll(thread, selfEmail), [thread, selfEmail]);
+  // Un fil d'un ancien miroir n'a pas ses copies : relu une fois chez Gmail, il sert ici sans remonter le fil affiché.
+  const [completed, setCompleted] = useState<EmailThread | null>(null);
+  const [ccFailedId, setCcFailedId] = useState<string | null>(null);
+  const full = completed?.id === thread.id && !ccKnown(thread) ? completed : thread;
+  const allCcKnown = ccKnown(full);
+  const completeCc = async (): Promise<EmailThread | null> => {
+    if (allCcKnown) return full;
+    setCcFailedId(null);
+    const fresh = await ensureThread(clientId, selfEmail ?? "", thread.id, { withCc: true }).catch(() => null);
+    if (fresh && ccKnown(fresh)) {
+      setCompleted(fresh);
+      return fresh;
+    }
+    setCcFailedId(thread.id);
+    return null;
+  };
+  useEffect(() => {
+    if (embedded || !clientId || allCcKnown) return undefined;
+    // Passer d'un fil à l'autre au clavier ne doit pas relire chacun (40 unités de quota pièce).
+    const id = setTimeout(() => void completeCc(), 600);
+    return () => clearTimeout(id);
+  }, [thread.id, allCcKnown, embedded, clientId]);
+  const replyAll = useMemo(
+    () => pickReplyAll(full, selfEmail, settings.gmail.aliases),
+    [full, selfEmail, settings.gmail.aliases],
+  );
   const [replyBody, setReplyBody] = useState("");
   const replySendFb = useActionFeedback();
   const replyDraftFb = useActionFeedback();
-  const replyBusy = replySendFb.isPending || replyDraftFb.isPending;
+  // Envoi « à tous » en attente des copies manquantes : repris dès qu'elles sont connues.
+  const [afterCc, setAfterCc] = useState<{ mode: "send" | "draft"; sendAt?: number | undefined } | null>(null);
+  const [ccArmed, setCcArmed] = useState(false);
+  const replyBusy = replySendFb.isPending || replyDraftFb.isPending || afterCc !== null;
   const [replyNotice, setReplyNotice] = useState<{ tone: "danger" | "warning"; text: string } | null>(null);
   // Mobile : le composeur reste une ligne tant qu'on n'y a pas touché — déplié
   // d'office, il mangeait un tiers de l'écran au-dessus du fil.
@@ -465,7 +494,11 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   const replyToId = useId();
   const replyCcId = useId();
   const fromChoices = dedupeEmails([settings.gmail.connectedEmail || selfEmail || "", ...settings.gmail.aliases]);
+  // Destinataires choisis (expéditeur seul, relance) ou retrouvés avec un brouillon : les copies découvertes après coup ne s'y ajoutent pas.
+  const chosenRef = useRef<"user" | "draft" | null>(null);
   const applyReplyAll = () => {
+    chosenRef.current = null;
+    if (!allCcKnown) void completeCc();
     setReplyTo((prev) => dedupeEmails([...prev, replyAll.to]));
     setReplyCc((prev) => dedupeEmails([...prev, ...replyAll.cc]));
   };
@@ -474,6 +507,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   // Une réponse déjà entamée garde les destinataires choisis.
   const replySenderOnly = () => {
     if (!replyBody.trim()) {
+      chosenRef.current = "user";
       setReplyTo(replyAll.to ? [replyAll.to] : []);
       setReplyCc([]);
     }
@@ -569,6 +603,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
       if (!(e instanceof CustomEvent) || e.detail !== thread.id) return;
       const saved = loadAutoDraft(threadDraftKey(thread.id));
       if (!saved) return;
+      chosenRef.current = "user";
       setReplyBody(saved.body);
       if (saved.to?.length) setReplyTo(saved.to);
       setReplyCc(saved.cc ?? []);
@@ -587,16 +622,19 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
     const saved = loaded?.body.trim() ? loaded : null;
     setReplyBody(saved?.body ?? "");
     // Les destinataires reviennent avec le texte : une relance retrouvée ne repart pas vers le dernier expéditeur.
+    const prev = recipientDefaultsRef.current;
+    // Même fil relu : l'enregistrement auto porte la liste d'avant, peut-être incomplète.
+    const kept = prev?.id === thread.id ? null : saved;
     const recipients = {
       id: thread.id,
-      to: saved?.to?.length ? saved.to : replyAll.to ? [replyAll.to] : [],
-      cc: saved?.cc ?? replyAll.cc,
+      to: kept?.to?.length ? kept.to : replyAll.to ? [replyAll.to] : [],
+      cc: kept?.cc ?? replyAll.cc,
     };
     // Une version plus fraîche du même fil ne remplace que des destinataires restés tels quels (« Répondre » = expéditeur seul tient).
-    const prev = recipientDefaultsRef.current;
-    const chosen = prev?.id === thread.id && (prev.to.join() !== replyTo.join() || prev.cc.join() !== replyCc.join());
+    const chosen = prev?.id === thread.id && (chosenRef.current !== null || prev.to.join() !== replyTo.join() || prev.cc.join() !== replyCc.join());
     recipientDefaultsRef.current = recipients;
     if (!chosen) {
+      chosenRef.current = kept ? "draft" : null;
       setReplyTo(recipients.to);
       setReplyCc(recipients.cc);
     }
@@ -612,7 +650,32 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
     setGridHidden(false);
     setFollowed(new Set());
     gridUsedRef.current = false;
+    setAfterCc(null);
+    setCcArmed(false);
   }, [thread]);
+
+  useEffect(() => {
+    const base = recipientDefaultsRef.current;
+    if (full === thread || base?.id !== thread.id) return;
+    const known = new Set([...base.to, ...base.cc, ...replyTo, ...replyCc].map((e) => e.toLowerCase()));
+    const found = [replyAll.to, ...replyAll.cc].filter((e) => e && !known.has(e.toLowerCase()));
+    base.cc = replyAll.cc;
+    const added = chosenRef.current ? [] : found;
+    if (added.length > 0) setReplyCc((prev) => dedupeEmails([...prev, ...added]));
+    if (chosenRef.current === "draft" && found.length > 0) {
+      setReplyNotice({ tone: "warning", text: `En copie dans ce fil, absents de ton brouillon : ${found.join(", ")}.` });
+    }
+    if (!afterCc) return;
+    setAfterCc(null);
+    if (added.length === 0) {
+      void submitReply(afterCc.mode, afterCc.sendAt);
+      return;
+    }
+    setReplyNotice({
+      tone: "warning",
+      text: `Ajouté en copie : ${added.join(", ")}. Vérifie la liste, puis envoie de nouveau.`,
+    });
+  }, [full]);
 
   // Sauvegarde automatique de la réponse en cours (débattue).
   useEffect(() => {
@@ -696,7 +759,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   const [gridArmed, setGridArmed] = useState(false);
   useEffect(() => setGridArmed(false), [replyBody]);
   // Participants du fil seulement : un oubli de « répondre à tous » est le cas visé, et pas de chargement en plus.
-  const threadPeople = useMemo(() => thread.messages.flatMap((m) => [m.from, ...m.to, ...(m.cc ?? [])]), [thread.messages]);
+  const threadPeople = useMemo(() => full.messages.flatMap((m) => [m.from, ...m.to, ...(m.cc ?? [])]), [full.messages]);
   const [presendArmed, setPresendArmed] = useState(false);
   const presendNotice = useRef<string | null>(null);
   useEffect(() => {
@@ -883,6 +946,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   const clearReply = () => {
     clearAutoDraft(threadDraftKey(thread.id));
     setReplyBody("");
+    chosenRef.current = null;
     setReplyCc(replyAll.cc);
     setReplyCcInput("");
     setReplyTo(replyAll.to ? [replyAll.to] : []);
@@ -902,6 +966,18 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
     if (!to.length) {
       setReplyFieldsOpen(true);
       setReplyNotice({ tone: "warning", text: "Ajoute au moins un destinataire." });
+      return;
+    }
+    if (!allCcKnown && !chosenRef.current && !ccArmed) {
+      setReplyNotice(null);
+      setAfterCc({ mode, sendAt });
+      if (await completeCc()) return;
+      setAfterCc(null);
+      setCcArmed(true);
+      setReplyNotice({
+        tone: "warning",
+        text: "Personnes en copie non vérifiées : Gmail ne répond pas. Envoyer de nouveau pour partir avec la liste affichée.",
+      });
       return;
     }
     const from = replyFrom || undefined;
@@ -1178,6 +1254,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   // callbacks qu'il expose (closures à jour), et AVANT le garde « fil vide » —
   // un hook ne doit jamais se trouver après un `return` conditionnel.
   const remind = (emails: string[]) => {
+    chosenRef.current = "user";
     setReplyTo(emails);
     setReplyCc([]);
     setReplyBody((prev) =>
@@ -1260,7 +1337,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   const addrGroups = [
     { label: "De", list: [headerMsg.from] },
     { label: "À", list: headerMsg.to },
-    { label: "Cc", list: headerMsg.cc ?? [] },
+    { label: "Cc", list: full.messages.find((m) => m.id === headerMsg.id)?.cc ?? [] },
   ].filter((g) => g.list.some((a) => a.email));
 
   return (
@@ -1941,7 +2018,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
               <ComposeAction label="Répondre" shortcut={shortcutKey("reply")} onPress={replyToSender}>
                 <ArrowBendUpLeft size={14} aria-hidden />
               </ComposeAction>
-              {hasCc && (
+              {(hasCc || !allCcKnown) && (
                 <ComposeAction
                   label="Répondre à tous"
                   shortcut={shortcutKey("replyAll")}
@@ -2226,6 +2303,28 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
                   </span>
                 </Button>
               )}
+              {!allCcKnown && (
+                <span role="status" className="flex shrink-0 items-center gap-1" style={{ color: "var(--color-warning-700)" }}>
+                  {ccFailedId === thread.id ? (
+                    <>
+                      Copies non vérifiées
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="sn-hit h-6 min-h-6 px-1.5 text-xs"
+                        onPress={() => void completeCc()}
+                      >
+                        Réessayer
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <Spinner size="sm" />
+                      Recherche des personnes en copie…
+                    </>
+                  )}
+                </span>
+              )}
               <span className="hidden shrink-0 md:inline">⌘/Ctrl+↵ pour envoyer</span>
             </div>
             {replyFieldsOpen && (
@@ -2253,7 +2352,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
                   </label>
                   <ReplyCcField
                     id={replyToId}
-                    messages={thread.messages}
+                    messages={full.messages}
                     value={replyTo}
                     onChange={setReplyTo}
                     input={replyToInput}
@@ -2266,7 +2365,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
                   </label>
                 <ReplyCcField
                   id={replyCcId}
-                  messages={thread.messages}
+                  messages={full.messages}
                   value={replyCc}
                   onChange={setReplyCc}
                   input={replyCcInput}

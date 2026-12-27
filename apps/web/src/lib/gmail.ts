@@ -150,7 +150,7 @@ export interface EmailMessage {
   subject: string;
   from: EmailAddress;
   to: EmailAddress[];
-  /** Absent des fils relus depuis le miroir local (colonne non stockée) : seule la lecture live le porte. */
+  /** Absent : message mirrorré avant que les copies soient gardées (cf. `ccKnown`). */
   cc?: EmailAddress[];
   date: string; // ISO, "" si non parsable
   snippet: string;

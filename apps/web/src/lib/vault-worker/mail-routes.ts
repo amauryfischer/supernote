@@ -223,37 +223,32 @@ export function buildMailRoutes(
     );
     if (!t) return { thread: null };
     const msgRes = db.exec(
-      `SELECT id, threadId, subject, fromName, fromEmail, toJson, date, snippet,
+      `SELECT id, threadId, subject, fromName, fromEmail, toJson, ccJson, date, snippet,
               bodyText, bodyHtml, attachmentsJson, messageId, refs, webLink, labelIds
          FROM mail_message WHERE accountId = ? AND threadId = ?
         ORDER BY internalDate ASC`,
       [accountId, threadId],
     );
+    const parseArr = (raw: unknown): unknown[] => {
+      try {
+        const v: unknown = JSON.parse((raw as string) || "[]");
+        return Array.isArray(v) ? v : [];
+      } catch {
+        return [];
+      }
+    };
     const messages = rows(msgRes).map((r) => ({
       id: r["id"] as string,
       threadId: r["threadId"] as string,
       subject: (r["subject"] as string) ?? "",
       from: { name: (r["fromName"] as string) ?? "", email: (r["fromEmail"] as string) ?? "" },
-      to: (() => {
-        try {
-          const v: unknown = JSON.parse((r["toJson"] as string) || "[]");
-          return Array.isArray(v) ? v : [];
-        } catch {
-          return [];
-        }
-      })(),
+      to: parseArr(r["toJson"]),
+      ...(r["ccJson"] == null ? {} : { cc: parseArr(r["ccJson"]) }),
       date: (r["date"] as string) ?? "",
       snippet: (r["snippet"] as string) ?? "",
       bodyText: (r["bodyText"] as string) ?? "",
       bodyHtml: (r["bodyHtml"] as string) ?? undefined,
-      attachments: (() => {
-        try {
-          const v: unknown = JSON.parse((r["attachmentsJson"] as string) || "[]");
-          return Array.isArray(v) ? v : [];
-        } catch {
-          return [];
-        }
-      })(),
+      attachments: parseArr(r["attachmentsJson"]),
       messageId: (r["messageId"] as string) ?? undefined,
       references: (r["refs"] as string) ?? undefined,
       webLink: (r["webLink"] as string) ?? "",
@@ -669,7 +664,7 @@ export function buildMailRoutes(
       }>;
       messages?: Array<{
         threadId: string;
-        labelIds: string[];
+        labelIds?: string[];
         items: Array<Record<string, unknown>>;
       }>;
       labels?: Array<{ id: string; name?: string; color?: { textColor: string; backgroundColor: string }; type?: string }>;
@@ -738,9 +733,9 @@ export function buildMailRoutes(
       for (const m of group.items) {
         db.run(
           `INSERT INTO mail_message
-             (accountId, id, threadId, subject, fromName, fromEmail, toJson, date, internalDate,
+             (accountId, id, threadId, subject, fromName, fromEmail, toJson, ccJson, date, internalDate,
               snippet, bodyText, bodyHtml, attachmentsJson, messageId, refs, webLink, labelIds, updatedAt)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             accountId,
             m["id"] as string,
@@ -749,6 +744,7 @@ export function buildMailRoutes(
             ((m["from"] as { name?: string } | undefined)?.name) ?? "",
             ((m["from"] as { email?: string } | undefined)?.email) ?? "",
             JSON.stringify(m["to"] ?? []),
+            m["cc"] ? JSON.stringify(m["cc"]) : null,
             (m["date"] as string) ?? "",
             (m["internalDate"] as number) ?? 0,
             (m["snippet"] as string) ?? "",
@@ -766,9 +762,9 @@ export function buildMailRoutes(
       }
       // Mark the thread fully mirrored + refresh its union labels.
       db.run(
-        `UPDATE mail_thread SET messagesLoaded = 1, labelIds = ?, updatedAt = ?
+        `UPDATE mail_thread SET messagesLoaded = 1, labelIds = COALESCE(?, labelIds), updatedAt = ?
            WHERE accountId = ? AND id = ?`,
-        [JSON.stringify(group.labelIds), ts, accountId, group.threadId],
+        [group.labelIds ? JSON.stringify(group.labelIds) : null, ts, accountId, group.threadId],
       );
     }
 

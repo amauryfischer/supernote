@@ -260,6 +260,8 @@ CREATE TABLE IF NOT EXISTS "mail_message" (
     "fromName" TEXT NOT NULL DEFAULT '',
     "fromEmail" TEXT NOT NULL DEFAULT '',
     "toJson" TEXT NOT NULL DEFAULT '[]',
+    -- NULL : message mirrorré avant cette colonne, ses copies restent à relire.
+    "ccJson" TEXT,
     "date" TEXT NOT NULL DEFAULT '',
     "internalDate" INTEGER NOT NULL DEFAULT 0,
     "snippet" TEXT NOT NULL DEFAULT '',

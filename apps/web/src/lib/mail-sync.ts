@@ -45,6 +45,7 @@ import {
   MAIL_SYNC_STATE_EVENT,
 } from "@/lib/mail-mirror";
 import { onlineSyncCaughtUp } from "@/lib/online-sync/OnlineSyncProvider";
+import { ccKnown } from "@/lib/mail-reply";
 import { swKvSet } from "@/lib/sw-kv";
 import { GoogleApiError, GoogleAuthError, googleQuotaBlockedUntil } from "@/lib/google-api";
 
@@ -273,18 +274,21 @@ const threadFetchInFlight = new Map<string, Promise<EmailThread>>();
  * complet (sauf `opts.refresh`). Sinon fetch Gmail (dédupliqué) et renvoie
  * immédiatement — la persistance mirror part en tâche de fond, l'affichage n'attend
  * pas l'écriture worker. En mode dégradé (pas de mirror), fetch Gmail direct.
+ *
+ * `withCc` relit aussi un fil complet dont les copies manquent (`ccKnown`). À réserver
+ * au fil qu'on lit : en tâche de fond, tout l'ancien miroir serait relu (quota).
  */
 export async function ensureThread(
   clientId: string,
   accountId: string,
   threadId: string,
-  opts: { refresh?: boolean; priority?: GmailPriority } = {},
+  opts: { refresh?: boolean; withCc?: boolean; priority?: GmailPriority } = {},
 ): Promise<EmailThread> {
   const canMirror = mirrorAvailable() && !!accountId;
   let cached: { thread: EmailThread; complete: boolean } | null = null;
   if (canMirror) {
     cached = await mirrorGetThread(accountId, threadId).catch(() => null);
-    if (cached?.complete && !opts.refresh) return cached.thread;
+    if (cached?.complete && !opts.refresh && !(opts.withCc && !ccKnown(cached.thread))) return cached.thread;
   }
 
   // Priorité dans la clé : un clic ne doit pas hériter de l'attente d'une lecture de fond.
@@ -303,13 +307,15 @@ export async function ensureThread(
   // à mettre à jour côté worker → les messages écrits resteraient orphelins,
   // jamais relus ni purgés (mailGetThread renvoie null pour un fil sans résumé).
   if (canMirror && cached !== null) {
+    const labelIds = opts.withCc && cached.complete ? undefined : t.labelIds;
     trpcVanillaClient.mail.syncUpsert
       .mutate({
         accountId,
         messages: [
           {
             threadId,
-            labelIds: t.labelIds,
+            // Compléter les copies ne doit pas ramener « non lu » d'une lecture partie avant l'ouverture.
+            ...(labelIds ? { labelIds } : {}),
             items: t.messages.map((m) => ({
               ...m,
               // EmailMessage carries no per-message labels; fill with the thread

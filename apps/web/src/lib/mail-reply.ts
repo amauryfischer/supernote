@@ -60,8 +60,16 @@ export function pickReplyTo(thread: EmailThread, selfEmail?: string): string {
 }
 
 /**
- * « Répondre à tous » : agrège TOUS les participants (From + To) de TOUT le fil,
- * sauf soi-même, dédupliqués (insensible à la casse). Le destinataire principal
+ * Les copies de tous les messages sont-elles connues ? Sinon la liste « à tous »
+ * est incomplète : le fil vient d'un miroir écrit avant que `cc` y soit gardé.
+ */
+export function ccKnown(thread: EmailThread): boolean {
+  return thread.messages.every((m) => m.cc !== undefined);
+}
+
+/**
+ * « Répondre à tous » : agrège TOUS les participants (From + To + Cc) de TOUT le
+ * fil, sauf soi-même (alias compris), dédupliqués (insensible à la casse). Le destinataire principal
  * (`to`) est celui de la réponse simple (`pickReplyTo`) ; tous les autres
  * participants passent en copie (`cc`). Si `pickReplyTo` est vide (fil sans
  * adresse exploitable), `to` reste "" et `cc` reprend tous les participants.
@@ -70,8 +78,9 @@ export function pickReplyTo(thread: EmailThread, selfEmail?: string): string {
 export function pickReplyAll(
   thread: EmailThread,
   selfEmail?: string,
+  aliases: readonly string[] = [],
 ): { to: string; cc: string[] } {
-  const self = (selfEmail ?? "").toLowerCase();
+  const self = new Set([selfEmail ?? "", ...aliases].map((e) => e.trim().toLowerCase()));
   const primary = pickReplyTo(thread, selfEmail);
   const primaryKey = primary.toLowerCase();
   // Collecte de toutes les adresses From/To/Cc du fil, dans l'ordre d'apparition.
@@ -83,7 +92,7 @@ export function pickReplyAll(
   }
   const everyone = dedupeEmails(all.map((a) => a.email)).filter((e) => {
     const k = e.toLowerCase();
-    return k !== self && k !== primaryKey;
+    return !self.has(k) && k !== primaryKey;
   });
   return { to: primary, cc: everyone };
 }
