@@ -23,6 +23,8 @@ export interface AutoDraft {
   to?: string[];
   cc?: string[];
   bcc?: string[];
+  /** Alias d'envoi choisi ; absent = compte connecté. */
+  from?: string;
   /** Horodatage de la dernière frappe (epoch ms). */
   savedAt: number;
 }

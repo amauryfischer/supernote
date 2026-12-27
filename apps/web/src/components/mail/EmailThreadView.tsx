@@ -7,7 +7,7 @@ import { ThreadAnnotations, ThreadHighlights, type AnnotationEditing } from "./T
 import { useMailAnnotations } from "./useMailAnnotations";
 import { Spinner, Popover } from "@heroui/react";
 import { AttachmentPreviewModal } from "./AttachmentPreviewModal";
-import { useToast, Tooltip, Badge, Button, Input, ContextMenu, useContextMenu, Select } from "@supernote/ui";
+import { useToast, Tooltip, Badge, Button, Input, ContextMenu, useContextMenu } from "@supernote/ui";
 import { useActionFeedback, FeedbackIcon } from "@/lib/action-feedback";
 import { useSettings } from "@/components/settings/SettingsContext";
 import { ShareDialog } from "@/components/share/ShareDialog";
@@ -82,6 +82,7 @@ import { markdownToHtml, hasMarkup } from "@/lib/mail-markdown";
 import { withSignature } from "@/lib/mail-signature";
 import { loadAutoDraft, saveAutoDraft, clearAutoDraft, threadDraftKey } from "@/lib/mail-draft-store";
 import { dedupeEmails, parseRecipientInput } from "@/lib/mail-recipients";
+import { FromSelect } from "./FromSelect";
 import { RecipientField, useRecipientSuggestions } from "./ComposeModal";
 import { TriageBar } from "./TriageBar";
 import { EnrichContactFromEmail } from "./EnrichContactFromEmail";
@@ -153,6 +154,11 @@ function moveMenuFocus(e: React.KeyboardEvent<HTMLElement>) {
 // Ligne de menu pour une action SIMPLE (Button direct) : pleine largeur, alignée
 // à gauche, padding tactile (~36px de haut ≥ cible 32px mobile).
 const REPLY_RESTORE_EVENT = "supernote:mail-reply-restore";
+/** Les pièces jointes ne passent pas par le brouillon enregistré (texte seul). */
+interface ReplyRestore {
+  threadId: string;
+  attachments: PendingAttachment[];
+}
 const EMAIL_NAME = /^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/;
 
 const MENU_ROW =
@@ -600,13 +606,16 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   // recharge la liste) : seule l'instance vivante de CE fil relit le brouillon sauvé.
   useEffect(() => {
     const restore = (e: Event) => {
-      if (!(e instanceof CustomEvent) || e.detail !== thread.id) return;
+      const detail = (e as CustomEvent<ReplyRestore>).detail;
+      if (detail.threadId !== thread.id) return;
       const saved = loadAutoDraft(threadDraftKey(thread.id));
       if (!saved) return;
       chosenRef.current = "user";
       setReplyBody(saved.body);
       if (saved.to?.length) setReplyTo(saved.to);
       setReplyCc(saved.cc ?? []);
+      setReplyFrom(saved.from ?? "");
+      setReplyAttachments(detail.attachments);
       setReplyFieldsOpen(Boolean(saved.cc?.length));
       setReplyOpen(true);
     };
@@ -640,7 +649,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
     }
     setReplyCcInput("");
     setReplyToInput("");
-    setReplyFrom("");
+    setReplyFrom(saved?.from ?? "");
     setReplyFieldsOpen(Boolean(saved?.cc?.length));
     setReplyOpen(false);
     setReplyAttachments([]);
@@ -680,10 +689,10 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   // Sauvegarde automatique de la réponse en cours (débattue).
   useEffect(() => {
     const id = setTimeout(() => {
-      saveAutoDraft({ key: threadDraftKey(thread.id), body: replyBody, to: replyTo, cc: replyCc });
+      saveAutoDraft({ key: threadDraftKey(thread.id), body: replyBody, to: replyTo, cc: replyCc, from: replyFrom });
     }, 500);
     return () => clearTimeout(id);
-  }, [thread.id, replyBody, replyTo, replyCc]);
+  }, [thread.id, replyBody, replyTo, replyCc, replyFrom]);
 
   /**
    * Insère une image DANS la réponse : pièce jointe inline (Content-ID) +
@@ -951,6 +960,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
     setReplyCcInput("");
     setReplyTo(replyAll.to ? [replyAll.to] : []);
     setReplyToInput("");
+    setReplyFrom("");
     setReplyFieldsOpen(false);
     setReplyAttachments([]);
     setFollowed(new Set());
@@ -1050,8 +1060,8 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
               label: toFollow.length ? `Réponse envoyée · ${toFollow.length} promesse${plural} suivie${plural}` : "Réponse envoyée",
               onCancel: () => {
                 void following.done?.then((f) => (f ? unfollowPromises(followTarget, f) : undefined));
-                saveAutoDraft({ key: threadDraftKey(thread.id), body: typed, to: replyTo, cc });
-                window.dispatchEvent(new CustomEvent(REPLY_RESTORE_EVENT, { detail: thread.id }));
+                saveAutoDraft({ key: threadDraftKey(thread.id), body: typed, to: replyTo, cc, from: replyFrom });
+                window.dispatchEvent(new CustomEvent<ReplyRestore>(REPLY_RESTORE_EVENT, { detail: { threadId: thread.id, attachments: replyAttachments } }));
               },
             },
           ),
@@ -2298,7 +2308,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
                   }}
                 >
                   <span className="truncate">
-                    À : {replyTo.join(", ") || "—"}
+                    {replyFrom && `De : ${replyFrom} · `}À : {replyTo.join(", ") || "—"}
                     {replyCc.length > 0 && ` · Cc : ${replyCc.join(", ")}`}
                   </span>
                 </Button>
@@ -2331,20 +2341,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
               <div className="flex basis-full flex-col">
                 <div className="flex items-center gap-2 border-b border-[var(--border-subtle)] py-0.5">
                   <span className="w-6 shrink-0 text-xs text-[var(--text-muted)]">De</span>
-                  {fromChoices.length > 1 ? (
-                    <Select
-                      aria-label="Adresse d'envoi"
-                      options={fromChoices.map((e) => ({ key: e, label: e }))}
-                      selectedKey={replyFrom || fromChoices[0]}
-                      onSelectionChange={(k) => setReplyFrom(k === fromChoices[0] ? "" : k)}
-                      className="min-w-0 flex-1"
-                      triggerClassName="h-8 border-0 bg-transparent px-0 font-mono text-xs shadow-none"
-                    />
-                  ) : (
-                    <span className="font-mono text-xs" style={{ color: "var(--text-secondary)" }}>
-                      {fromChoices[0]}
-                    </span>
-                  )}
+                  <FromSelect choices={fromChoices} value={replyFrom} onChange={setReplyFrom} />
                 </div>
                 <div className="sn-motion-colors flex items-start gap-2 border-b border-[var(--border-subtle)] focus-within:border-[var(--border-focus)]">
                   <label htmlFor={replyToId} className="w-6 shrink-0 pt-2 text-xs text-[var(--text-muted)]">

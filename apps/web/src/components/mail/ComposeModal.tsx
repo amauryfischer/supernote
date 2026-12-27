@@ -32,6 +32,7 @@ import { useCreateDraft } from "@/components/notes/useCreateDraft";
 import { useDeferredSend } from "./useDeferredSend";
 import { useSettings } from "@/components/settings/SettingsContext";
 import { ComposerToolbar } from "./ComposerToolbar";
+import { FromSelect } from "./FromSelect";
 import { SendLaterButton } from "./SendLaterButton";
 import { useSnippetAutocomplete, SnippetPopup } from "./SnippetAutocomplete";
 import { firstName } from "@/lib/mail-snippets";
@@ -66,6 +67,7 @@ import { OrgRecipientPicker } from "./OrgRecipientPicker";
 const SUCCESS_BEFORE_CLOSE_MS = 600;
 
 export interface ComposeRestore {
+  from?: string;
   to: string[];
   cc: string[];
   bcc: string[];
@@ -113,6 +115,8 @@ export function ComposeModal({
   const { scheduleSend, undoSeconds } = useDeferredSend();
   const { templates, upsert, remove } = useMailTemplates();
 
+  const fromChoices = dedupeEmails([settings.gmail.connectedEmail, ...settings.gmail.aliases]);
+  const [from, setFrom] = useState("");
   const [recipients, setRecipients] = useState<string[]>(() => parseRecipientInput(initialTo));
   const [toInput, setToInput] = useState("");
   const [ccList, setCcList] = useState<string[]>([]);
@@ -152,6 +156,7 @@ export function ComposeModal({
     if (!isOpen) return;
     const prefilled = Boolean(restore || initialTo || initialSubject || initialBody);
     const draft = prefilled ? null : loadAutoDraft(COMPOSE_DRAFT_KEY);
+    setFrom((restore ?? draft)?.from ?? "");
     if (restore) {
       setRecipients(restore.to);
       setCcList(restore.cc);
@@ -200,10 +205,11 @@ export function ComposeModal({
         to: recipients,
         cc: ccList,
         bcc: bccList,
+        from,
       });
     }, 500);
     return () => clearTimeout(id);
-  }, [isOpen, subject, body, recipients, ccList, bccList]);
+  }, [isOpen, subject, body, recipients, ccList, bccList, from]);
 
   useEffect(() => {
     setConfirmArmed(false);
@@ -317,6 +323,7 @@ export function ComposeModal({
         const text = finalBody();
         const html = finalHtml(text);
         const res = await createDraft({
+          ...(from ? { from } : {}),
           to: allTo.length ? allTo : undefined,
           ...(cc.length ? { cc } : {}),
           ...(bcc.length ? { bcc } : {}),
@@ -379,6 +386,7 @@ export function ComposeModal({
           {
             kind: thread ? "reply" : "message",
             ...thread,
+            ...(from ? { from } : {}),
             to: allTo,
             ...(cc.length ? { cc } : {}),
             ...(bcc.length ? { bcc } : {}),
@@ -391,8 +399,8 @@ export function ComposeModal({
             ...(sendAt !== undefined ? { sendAt } : {}),
             onCancel: () => {
               // Texte aussi sur disque : si /mail a été quitté, le prochain composeur le retrouve.
-              saveAutoDraft({ key: COMPOSE_DRAFT_KEY, subject, body, to: allTo, cc, bcc });
-              onSendCancelled?.({ to: allTo, cc, bcc, subject, body, attachments, ...(thread ? { thread } : {}) });
+              saveAutoDraft({ key: COMPOSE_DRAFT_KEY, subject, body, to: allTo, cc, bcc, from });
+              onSendCancelled?.({ from, to: allTo, cc, bcc, subject, body, attachments, ...(thread ? { thread } : {}) });
             },
           },
         );
@@ -488,6 +496,7 @@ export function ComposeModal({
                         className="ml-auto h-7 min-h-7 px-2 text-xs"
                         onPress={() => {
                           clearAutoDraft(COMPOSE_DRAFT_KEY);
+                          setFrom("");
                           setRecipients([]);
                           setSubject("");
                           setBody(withSignature("", signature));
@@ -531,6 +540,13 @@ export function ComposeModal({
                     >
                       <WarningCircle size={13} weight="bold" aria-hidden />
                       Envoi immédiat, sans annulation possible : appuie de nouveau sur Envoyer.
+                    </div>
+                  )}
+
+                  {fromChoices.length > 1 && (
+                    <div className={`${fieldRow} items-center`}>
+                      <span className={fieldLabel}>De</span>
+                      <FromSelect choices={fromChoices} value={from} onChange={setFrom} />
                     </div>
                   )}
 
