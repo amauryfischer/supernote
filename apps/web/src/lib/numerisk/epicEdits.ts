@@ -4,7 +4,7 @@ import { formatDateFull } from "@/lib/dateFormat";
 import { EPIC_STATUS, fetchEpic, patchEpic, priorityLabel, type EpicDetail, type EpicField, type EpicItem, type Person } from "./api";
 import { sendLock } from "./once";
 import { patchEpicCache } from "./queries";
-import { NumeriskError } from "./session";
+import { NumeriskError, sessionStamp } from "./session";
 import { URGENCIES } from "./tableau";
 
 /** Une modification d'epic : relue avant d'écrire, refusée si un collègue est passé, annulable. */
@@ -117,17 +117,24 @@ class ChangedError extends Error {
 
 async function run(client: QueryClient, change: Change, undone: boolean): Promise<boolean> {
   const id = cellId(change.epicKey, change.field);
+  const stamp = sessionStamp();
   set({ last: null });
   setCell(id, { state: "saving", message: "", patch: patchFor(change.field, change.to) });
   try {
     await sendLock(`epic.${change.epicKey}`, () => send(change));
     await patchEpicCache(client, change.epicKey, patchFor(change.field, change.to));
+    if (sessionStamp() !== stamp) return false;
     const saved: CellState = { state: "saved", message: "" };
     setCell(id, saved);
     set({ last: { change, undone, error: "" } });
     setTimeout(() => store.cells.get(id) === saved && setCell(id, null), SAVED_MS);
     return true;
   } catch (err) {
+    // Déconnecté pendant l'envoi : l'écran vient d'être effacé, ne rien y remettre.
+    if (sessionStamp() !== stamp) {
+      setCell(id, null);
+      return false;
+    }
     if (err instanceof ChangedError) {
       await patchEpicCache(client, change.epicKey, err.patch);
       set({ history: store.history.filter((h) => h.epicKey !== change.epicKey || h.field !== change.field) });
