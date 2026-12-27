@@ -18,6 +18,8 @@ interface DriveSyncDeps {
   remove(input: unknown): Promise<unknown>;
   /** Écrit un fichier pièce jointe et l'adopte comme note (comme le fait le reindex) ; renvoie id et chemin final. */
   adoptFile(filePath: string, content: string): Promise<{ entityId: string; filePath: string }>;
+  /** Se résout quand aucun déplacement de dossier n'est en cours, même si l'appel qui l'a lancé a expiré. */
+  afterFolderMove(): Promise<void>;
 }
 
 const isMarkdown = (p: string) => /\.(md|markdown)$/i.test(p);
@@ -54,6 +56,7 @@ export function buildDriveSyncRoutes(db: Database, vaultId: string, deps: DriveS
   return {
     "driveSync.localFiles": async (input) => {
       const { prefix } = input as { prefix: string };
+      await deps.afterFolderMove();
       const found = inFolder(prefix).filter((r) => isMarkdown(r["filePath"] as string));
       // Une lecture ratée lève et annule la passe : une note absente de la liste serait prise pour supprimée.
       const out: DriveSyncLocalFile[] = [];
@@ -63,6 +66,7 @@ export function buildDriveSyncRoutes(db: Database, vaultId: string, deps: DriveS
 
     "driveSync.localPointers": async (input) => {
       const { prefix } = input as { prefix: string };
+      await deps.afterFolderMove();
       return inFolder(prefix)
         .filter((r) => isGooglePointer(r["filePath"] as string))
         .map((r) => ({ entityId: r["id"] as string, filePath: r["filePath"] as string }));

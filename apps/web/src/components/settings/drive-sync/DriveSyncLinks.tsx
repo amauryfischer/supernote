@@ -36,6 +36,10 @@ function LinkRow({ vaultId, clientId, link }: { vaultId: string; clientId: strin
   const sync = useActionFeedback();
   const paused = link.lastError === "pause";
   const syncNow = () => sync.run(() => syncLinkNow(clientId, vaultId, link.id));
+  const toggle = (enabled: boolean) => {
+    const refused = enabled ? linkConflict(vaultId, link.vaultFolder, link.driveFolderId, link.id) : null;
+    patchLink(vaultId, link.id, refused ? { lastError: refused } : { enabled });
+  };
   const remove = async () => {
     writeLinks(vaultId, readLinks(vaultId).filter((l) => l.id !== link.id));
     await trpcVanillaClient.driveSync.stateClearLink.mutate({ linkId: link.id });
@@ -54,7 +58,8 @@ function LinkRow({ vaultId, clientId, link }: { vaultId: string; clientId: strin
       <div className="flex items-center gap-1">
         <Switch
           isSelected={link.enabled}
-          onChange={(enabled: boolean) => patchLink(vaultId, link.id, { enabled })}
+          isDisabled={!!link.moving}
+          onChange={toggle}
           aria-label="Synchro active"
         />
         <Tooltip content={paused ? "Reprendre" : "Synchroniser maintenant"}>

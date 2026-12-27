@@ -272,8 +272,7 @@ export function useRenameFolder() {
 
   const renameFolder = useCallback(
     async (oldPath: string, newPath: string): Promise<void> => {
-      await mutation.mutateAsync({ oldPath, newPath });
-      followFolderRename(oldPath, newPath);
+      await followFolderRename(oldPath, newPath, () => mutation.mutateAsync({ oldPath, newPath }));
       // Refetch BEFORE returning so callers (which may navigate to the new
       // path) see fresh data immediately, mirroring the pattern in
       // useCreateFolder above.
@@ -1078,8 +1077,7 @@ export function useMoveFolder() {
 
   const moveFolder = useCallback(
     async (oldPath: string, newPath: string): Promise<void> => {
-      await mutation.mutateAsync({ oldPath, newPath });
-      followFolderRename(oldPath, newPath);
+      await followFolderRename(oldPath, newPath, () => mutation.mutateAsync({ oldPath, newPath }));
       await utils.vault.folders.list.refetch();
     },
     [mutation, utils],

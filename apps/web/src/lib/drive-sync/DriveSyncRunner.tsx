@@ -6,7 +6,7 @@ import { useSettings } from "@/components/settings/SettingsContext";
 import { DRIVE_FULL_SCOPE, GOOGLE_TOKEN_EVENT, hasValidToken } from "@/lib/google-drive";
 import { hasWorkerBackend } from "@/lib/trpc/client";
 import { getLastVaultReady, isWorkerReady, onWorkerMessage } from "@/lib/trpc/browser-link";
-import { DRIVE_SYNC_DONE_EVENT, DRIVE_SYNC_REQUEST_EVENT, patchLink, readLinks, type DriveSyncDone, type DriveSyncLink } from "./links";
+import { DRIVE_SYNC_DONE_EVENT, DRIVE_SYNC_REQUEST_EVENT, patchLink, readLinks, resumeMoves, type DriveSyncDone, type DriveSyncLink } from "./links";
 import { onlineSyncCaughtUp } from "@/lib/online-sync/OnlineSyncProvider";
 import { PassInterrupted, syncLink } from "./engine";
 
@@ -33,6 +33,7 @@ export function DriveSyncRunner() {
     const run = async (onlyLinkId?: string): Promise<void> => {
       const vaultId = getLastVaultReady()?.vaultId;
       if (!vaultId || !isWorkerReady()) return;
+      resumeMoves(vaultId);
       if (running) {
         again = true;
         return;
