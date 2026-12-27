@@ -33,6 +33,7 @@ export const EmailAttachmentSchema = z.object({
 /** Participants, nombre et début d'attente d'un fil (cf. `lib/mail-digest.ts` de l'app). */
 export const MailThreadDigestSchema = z.object({
   at: z.number(),
+  order: z.number().optional(),
   count: z.number(),
   people: z.array(EmailAddressSchema.extend({ fresh: z.literal(true).optional() })),
   turnAt: z.number(),

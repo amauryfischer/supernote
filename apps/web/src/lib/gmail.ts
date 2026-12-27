@@ -178,6 +178,7 @@ export interface GmailRawMessage {
   threadId: string;
   snippet?: string;
   labelIds?: string[];
+  internalDate?: string;
   payload?: GmailPart;
 }
 
@@ -915,6 +916,7 @@ function buildThreadListItem(
         return {
           from: p.from,
           at: Date.parse(p.date) || 0,
+          order: Number(m.internalDate) || 0,
           mine: !!m.labelIds?.includes("SENT"),
           unread: !!m.labelIds?.includes("UNREAD"),
           // ponytail: en `metadata` Gmail tait les noms de fichiers ; le type du message suffit à la ligne, le corps lu tranche ensuite.

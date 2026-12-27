@@ -4,6 +4,8 @@ import type { EmailAddress } from "@/lib/gmail";
 export interface ThreadDigest {
   /** Date du dernier message résumé : un onglet d'avant avance le fil sans toucher au condensé. */
   at: number;
+  /** Date d'arrivée chez Gmail, qui range sa liste ; celle de l'en-tête suit l'horloge de l'expéditeur. */
+  order?: number;
   count: number;
   /** Dans l'ordre de leur premier message ; `fresh` : un message non lu vient d'elle. */
   people: Array<EmailAddress & { fresh?: true }>;
@@ -15,6 +17,7 @@ export interface ThreadDigest {
 export interface DigestMessage {
   from: EmailAddress;
   at: number;
+  order?: number;
   mine: boolean;
   unread: boolean;
   file: boolean;
@@ -38,6 +41,7 @@ export function digestOf(messages: readonly DigestMessage[]): ThreadDigest | und
   const turn = messages[messages.findLastIndex((m) => m.mine !== last.mine) + 1]!;
   return {
     at: last.at,
+    ...(last.order ? { order: last.order } : {}),
     count: messages.length,
     people: [...people.values()],
     turnAt: turn.at,

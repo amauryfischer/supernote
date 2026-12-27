@@ -55,6 +55,7 @@ function digestOf(messages) {
     return {
       from: parseAddress(header("from")),
       at: Date.parse(header("date")) || 0,
+      order: Number(m.internalDate) || 0,
       mine: !!m.labelIds?.includes("SENT"),
       unread: !!m.labelIds?.includes("UNREAD"),
       file: m.payload?.mimeType === "multipart/mixed",
@@ -73,6 +74,7 @@ function digestOf(messages) {
   const turn = read[read.findLastIndex((m) => m.mine !== last.mine) + 1];
   return JSON.stringify({
     at: last.at,
+    ...(last.order ? { order: last.order } : {}),
     count: read.length,
     people: [...people.values()],
     turnAt: turn.at,
