@@ -128,6 +128,20 @@ function unfurlDevServer() {
   };
 }
 
+/** Dev-only : même relais `/api/numerisk/` que `server.mjs`. */
+function numeriskDevServer() {
+  return {
+    name: "supernote-numerisk-dev",
+    configureServer(server: { middlewares: { use: (fn: (req: unknown, res: unknown, next: () => void) => void) => void } }) {
+      const backend = import("./numerisk-backend.mjs").then(({ createNumeriskBackend }) => createNumeriskBackend());
+      server.middlewares.use((req, res, next) => {
+        if (!((req as { url?: string }).url ?? "").startsWith("/api/numerisk/")) return next();
+        void backend.then((b) => b.handle(req as never, res as never)).catch(() => next());
+      });
+    },
+  };
+}
+
 export default defineConfig({
   plugins: [
     react(),
@@ -136,6 +150,7 @@ export default defineConfig({
     onlineSyncDevServer(),
     shareDevServer(),
     unfurlDevServer(),
+    numeriskDevServer(),
     VitePWA({
       registerType: "prompt",
       injectRegister: false,
