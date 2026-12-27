@@ -36,7 +36,7 @@ export function TicketRow({
           aria-current={selected || undefined}
           aria-label={`${ticket.key} ${ticket.title}${ticket.column ? `, ${ticket.column}` : ""}`}
           onPress={onPress}
-          className={`h-auto min-h-11 min-w-0 flex-1 justify-start gap-2.5 whitespace-normal rounded-md px-2 py-1 text-left font-normal md:min-h-10 ${undo ? "" : "md:group-focus-within:pr-[13rem] md:group-hover:pr-[13rem]"}`}
+          className={`h-auto min-h-11 min-w-0 flex-1 justify-start gap-2.5 whitespace-normal rounded-md px-2 py-1 text-left font-normal md:min-h-10 ${undo ? "" : "md:group-focus-within:pr-[12rem] md:group-hover:pr-[12rem]"}`}
         >
           <StateIcon category={ticket.category} />
           <span className="flex min-w-0 flex-1 flex-col">
@@ -52,17 +52,22 @@ export function TicketRow({
           {showDue && <DueDate date={ticket.dueDate} done={done} />}
         </Button>
         {status === "connected" && (undo || (!done && ticket.category !== "")) && (
-          <Button
-            key={undo ? "undo" : "finish"}
-            variant="secondary"
-            size="sm"
-            aria-label={undo ? `Annuler : remettre ${ticket.key} dans « ${move.undoTo} »` : `Terminer ${ticket.key} : envoie un mail aux porteurs et abonnés`}
-            onPress={undo ? move.undo : move.finish}
-            className={`mx-1 shrink-0 gap-1.5 px-2 text-[12px] ${undo || move.state !== "idle" ? "" : "max-md:hidden md:absolute md:right-0 md:opacity-0 md:group-focus-within:opacity-100 md:group-hover:opacity-100"}`}
+          <span
+            // L'annonce laisse passer le clic : seule la coche termine, le reste de la ligne ouvre le ticket.
+            className={`pointer-events-none flex shrink-0 items-center gap-1.5 ${undo || move.state !== "idle" ? "" : "max-md:hidden md:absolute md:right-0 md:opacity-0 md:group-focus-within:opacity-100 md:group-hover:opacity-100"}`}
           >
-            <FeedbackIcon state={move.state} error={move.error} size={14} idle={undo ? <ArrowCounterClockwise size={14} aria-hidden /> : <Check size={14} aria-hidden />} />
-            {undo ? "Annuler" : "Terminer, mail aux porteurs"}
-          </Button>
+            {!undo && <span className="text-[11.5px]" style={{ color: "var(--text-muted)" }}>Terminer envoie un mail</span>}
+            <Button
+              key={undo ? "undo" : "finish"}
+              variant="secondary"
+              size="icon"
+              aria-label={undo ? `Annuler : remettre ${ticket.key} dans « ${move.undoTo} »` : `Terminer ${ticket.key} : envoie un mail aux porteurs et abonnés`}
+              onPress={undo ? move.undo : move.finish}
+              className="pointer-events-auto mx-1 h-8 min-h-8 w-8 min-w-8 shrink-0"
+            >
+              <FeedbackIcon state={move.state} error={move.error} size={14} idle={undo ? <ArrowCounterClockwise size={14} aria-hidden /> : <Check size={14} aria-hidden />} />
+            </Button>
+          </span>
         )}
       </div>
       {move.error && <p role="alert" className="px-2 pb-1 text-xs" style={{ color: "var(--color-danger)" }}>{move.error}</p>}
