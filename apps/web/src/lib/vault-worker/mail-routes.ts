@@ -9,7 +9,7 @@ import type { Database } from "./sqlite-adapter";
 import type { RouteHandler, RouterLifecycleHooks } from "./worker-router";
 import { row, rows, runInTransaction, type SqlRow } from "./sql";
 import { COOLING_MARK_TYPE_ID, EMAIL_AI_CACHE_TYPE_ID, MAIL_ANNOTATION_TYPE_ID, MAIL_COMMITMENT_TYPE_ID } from "./seed-default-types";
-import { now, tombstoneAdd } from "./entity-helpers";
+import { nextTs, tombstoneAdd } from "./entity-helpers";
 
 /** Helpers du miroir mail dont `sync.applyOps` a besoin pour répercuter les ops reçues. */
 export interface MailMirror {
@@ -468,11 +468,12 @@ export function buildMailRoutes(
 
   const deleteEmailAiCacheEntity = (accountId: string, threadId: string): void => {
     const entityId = emailAiCacheEntityId(accountId, threadId);
-    const existing = row(db.exec(`SELECT fields FROM entity WHERE id = ?`, [entityId]));
+    const existing = row(db.exec(`SELECT fields, updatedAt FROM entity WHERE id = ?`, [entityId]));
     if (!existing) return;
+    const deletedAt = nextTs(db, entityId);
     db.run(`DELETE FROM entity WHERE id = ?`, [entityId]);
-    tombstoneAdd(db, entityId);
-    const previous = { id: entityId, typeId: EMAIL_AI_CACHE_TYPE_ID, fields: parseFields(existing["fields"]), sourceVaultId: null };
+    tombstoneAdd(db, entityId, null, deletedAt);
+    const previous = { id: entityId, typeId: EMAIL_AI_CACHE_TYPE_ID, fields: parseFields(existing["fields"]), sourceVaultId: null, updatedAt: existing["updatedAt"] };
     try { hooks.onEntityDeleted?.(entityId, previous); } catch (e) { console.warn("[hook] onEntityDeleted (email_ai_cache)", e); }
   };
 
@@ -482,7 +483,7 @@ export function buildMailRoutes(
   ): void => {
     const { typeId, entityId, filePath, base } = target;
     const existing = row(db.exec(`SELECT id, fields FROM entity WHERE id = ?`, [entityId]));
-    const ts = now();
+    const ts = nextTs(db, entityId);
     if (existing) {
       const oldFields: Record<string, unknown> = (() => {
         try { return JSON.parse((existing["fields"] as string) || "{}"); } catch { return {}; }

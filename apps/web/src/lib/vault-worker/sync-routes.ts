@@ -57,9 +57,10 @@ export function buildSyncRoutes(
   io: {
     runSerialized: <T>(key: string, fn: () => Promise<T>) => Promise<T>;
     fileExistsAt: (path: string) => Promise<boolean>;
+    sameFileByCase: (oldPath: string, newPath: string) => Promise<boolean>;
   },
 ): Record<string, RouteHandler> {
-  const { runSerialized, fileExistsAt } = io;
+  const { runSerialized, fileExistsAt, sameFileByCase } = io;
   const { MAIL_STATE_THREAD_ID, dropMirroredThread, adoptSharedMailState, upsertSharedMailThread } = mail;
 
   // ── sync.* (online realtime sync) ────────────────────────────────────────────
@@ -290,7 +291,15 @@ export function buildSyncRoutes(
           if (!existing && (await isSameFile(pathOwner, payload, wantedPath))) return "skipped";
           storedPath =
             existing && sameButSuffix(oldPath, wantedPath) ? oldPath : await firstFreePath(wantedPath, takenByOther);
+        } else if (existing && provenance === null && (await sameFileByCase(oldPath, wantedPath))) {
+          // ⚠️ « Retirer l'ancien » effacerait le fichier qu'on vient d'écrire : on garde le nom que porte le disque.
+          storedPath = oldPath;
         }
+
+        // Exclut le retrait des sources d'un dossier déplacé : une op d'une autre entité peut reprendre un de ces chemins.
+        return await runSerialized(`path:${storedPath}`, async () => {
+        const occupant = ownerOf(storedPath);
+        if (occupant && occupant["id"] !== op.entityId) throw new Error(`Chemin pris entre-temps : ${storedPath}`);
 
         const fields = { ...payload.fields };
         // Strip a stray filePath key so it isn't double-stored in the blob.
@@ -487,6 +496,7 @@ export function buildSyncRoutes(
         }
 
         return "applied";
+        });
       } catch (err) {
         console.warn(`[sync.applyOps] op ${op.opId} failed (non-fatal)`, err);
         return "failed";

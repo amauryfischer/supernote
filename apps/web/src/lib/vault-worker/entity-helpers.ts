@@ -126,6 +126,10 @@ export function ftsAdd(db: Database, doc: EntityDoc): void {
   // duplicate hits in the same query. FTS5 has no UNIQUE constraint on the
   // UNINDEXED `id`, so we explicitly delete-then-insert.
   db.run(`DELETE FROM entity_fts WHERE id = ?`, [doc.id]);
+  ftsInsert(db, doc);
+}
+
+function ftsInsert(db: Database, doc: EntityDoc): void {
   db.run(
     `INSERT INTO entity_fts (id, title, body, tags, path) VALUES (?, ?, ?, ?, ?)`,
     [doc.id, doc.title, doc.body, doc.tags, doc.path],
@@ -161,6 +165,16 @@ export function tombstoneTs(db: Database, id: string, provenance: string | null)
   return r ? Date.parse(r["deletedAt"] as string) || 0 : 0;
 }
 
+/**
+ * Date d'une écriture locale : maintenant, mais toujours après l'état connu. Une version ou une suppression venue d'un
+ * appareil en avance rendrait sinon l'écriture perdante partout ailleurs.
+ */
+export function nextTs(db: Database, id: string, provenance: string | null = null): string {
+  const r = row(db.exec(`SELECT updatedAt FROM entity WHERE id = ?`, [id]));
+  const known = Math.max(r ? Date.parse(r["updatedAt"] as string) || 0 : 0, tombstoneTs(db, id, provenance));
+  return new Date(Math.max(Date.now(), known + 1)).toISOString();
+}
+
 // Un même id peut vivre dans deux salons : une suppression dans un coffre monté ne doit pas bloquer la note native.
 function tombstoneKey(id: string, provenance: string | null): string {
   return provenance ? `${provenance}:${id}` : id;
@@ -194,7 +208,8 @@ export function ftsRebuild(db: Database, vaultId: string): void {
     ),
   );
   for (const r of allEntities) {
-    ftsAdd(db, {
+    // Table vidée plus haut : le DELETE de `ftsAdd` relirait tout l'index à chaque note.
+    ftsInsert(db, {
       id: r["id"] as string,
       typeId: r["typeId"] as string,
       title: deriveTitle(r["fields"] as string | null, r["filePath"] as string | null),

@@ -370,9 +370,9 @@ function emitEntityChange(
   entityId?: string,
   sourceVaultId: string | null = null,
   deletedTypeId?: string,
+  ts = Date.now(),
 ): void {
   try {
-    const ts = Date.now();
     if (kind === "delete") {
       if (!entityId) return;
       // DELETE ops carry no payload (the row is gone), so the deleted entity's
@@ -1010,6 +1010,7 @@ async function handleInitVault(
           typeId: string;
           fields: Record<string, unknown>;
           sourceVaultId?: string | null;
+          updatedAt?: string;
         } | null;
         if (p?.typeId === ROUTINE_TYPE_ID) automationEngine?.unregisterAutomation(id);
         if (p?.typeId === TODO_TYPE_ID) unregisterTodoReminderEntity(id);
@@ -1017,7 +1018,9 @@ async function handleInitVault(
         // `previous` is the row snapshot captured BEFORE the DELETE ran (router
         // `entitiesDelete` reads it via `entitiesGet`), so its provenance is the
         // authoritative source for routing the delete op to the right room.
-        emitEntityChange("delete", null, id, p?.sourceVaultId ?? null, p?.typeId);
+        // Une note datée du futur (appareil en avance) survivrait ailleurs à une suppression datée de maintenant.
+        const deletedAt = Math.max(Date.now(), (Date.parse(p?.updatedAt ?? "") || 0) + 1);
+        emitEntityChange("delete", null, id, p?.sourceVaultId ?? null, p?.typeId, deletedAt);
       },
     };
 

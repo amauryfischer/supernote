@@ -313,8 +313,16 @@ export async function deleteEmptyVaultDirectory(
   for (const [name, handle] of children) {
     if (handle.kind === "file" || !(await deleteEmptyVaultDirectory(vaultHandle, [...pathSegments, name]))) empty = false;
   }
-  if (empty) await deleteVaultDirectory(vaultHandle, pathSegments);
-  return empty;
+  if (!empty) return false;
+  try {
+    let parent: FileSystemDirectoryHandle = vaultHandle;
+    for (const seg of pathSegments.slice(0, -1)) parent = await parent.getDirectoryHandle(seg);
+    // Sans `recursive` : un fichier arrivé depuis la liste fait échouer le retrait au lieu de partir avec le dossier.
+    await parent.removeEntry(pathSegments[pathSegments.length - 1]!);
+  } catch (err) {
+    return (err as DOMException)?.name === "NotFoundError";
+  }
+  return true;
 }
 
 export interface MarkdownFile {
@@ -358,6 +366,8 @@ export interface DiscoveredFile {
   ext: string;
   /** Lazy reader so callers can skip large/binary content when not needed. */
   read: () => Promise<string>;
+  /** Date du fichier sur le disque, en ms. */
+  modifiedAt: () => Promise<number>;
 }
 
 /**
@@ -388,6 +398,7 @@ export async function walkAllFiles(
           const file = await fileHandle.getFile();
           return file.text();
         },
+        modifiedAt: async () => (await fileHandle.getFile()).lastModified,
       });
     }
   }

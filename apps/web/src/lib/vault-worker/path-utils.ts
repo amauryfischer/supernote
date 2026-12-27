@@ -84,8 +84,11 @@ export async function firstFreePath(path: string, isTaken: (p: string) => Promis
   throw new Error(`Aucun nom libre pour ${path}.`);
 }
 
-/** Vrai si deux chemins ne diffèrent que par leur suffixe `-N` (`Idee.md`, `Idee-2.md`). */
+/**
+ * Vrai si deux chemins ne diffèrent que par leur suffixe `-N` (`Idee.md`, `Idee-2.md`). Quatre chiffres : une année, pas un suffixe.
+ * shortcut: `Lot-12` et `Lot-13` restent confondus, et un 1 000e homonyme change de nom à chaque op ; marquer le suffixe en base si ça gêne.
+ */
 export function sameButSuffix(a: string, b: string): boolean {
-  const bare = (p: string): string => p.replace(/(-\d+)+(\.[^./]*)?$/, "$2");
+  const bare = (p: string): string => p.replace(/(-([2-9]|[1-9]\d{1,2}))+(\.[^./]*)?$/, "$3");
   return bare(a) === bare(b);
 }
