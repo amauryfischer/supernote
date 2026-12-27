@@ -158,7 +158,7 @@ export default function BasePage() {
             )}
             <Link
               href={`/schemas/${base.id}`}
-              className="rounded p-1.5 hover:bg-[var(--surface-2)]"
+              className="sn-hit rounded p-1.5 hover:bg-[var(--surface-2)]"
               title="Modifier le schéma"
               style={{ color: "var(--text-muted)" }}
             >

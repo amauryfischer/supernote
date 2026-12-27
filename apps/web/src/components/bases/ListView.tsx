@@ -192,7 +192,7 @@ function ListSection({ label, color, count, onAdd, children }: ListSectionProps)
             variant="ghost"
             size="sm"
             onPress={onAdd}
-            className="rounded p-0.5 hover:bg-[var(--surface-3)]"
+            className="sn-hit rounded p-0.5 hover:bg-[var(--surface-3)]"
             style={{ color: "var(--text-muted)" }}
             aria-label="Ajouter dans cette section"
           >

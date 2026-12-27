@@ -81,7 +81,10 @@ test.describe("11 — brief avant réunion", () => {
     // Le fil d'Alice passe par le miroir et la détection d'engagements.
     await page.goto("/mail");
     await page.getByText("Devis Acme").first().click();
-    await expect(page.getByRole("region", { name: "Engagements" })).toContainText("Envoyer le devis signé", { timeout: 20_000 });
+    const engagements = page.getByRole("region", { name: "Engagements" });
+    await expect(engagements).toContainText("1 on me doit", { timeout: 20_000 });
+    await engagements.getByRole("button", { name: /on me doit/ }).click();
+    await expect(engagements).toContainText("Envoyer le devis signé");
 
     await page.goto(`/agenda?event=ev-client&at=${start}`);
     await page.getByRole("button", { name: /Reprendre|Connecter Google Agenda/ }).first().click({ timeout: 45_000 });

@@ -14,4 +14,4 @@ Pour qu'une **nouvelle propriété de champ** survive au save, quatre couches, d
 
 Symptôme typique d'un oubli de l'étape 2 : la valeur est bien écrite, disparaît au rechargement, et rien n'erreur.
 
-Limite connue : `Cell.tsx` n'applique pas encore precision / min / max / format / currencyCode à l'affichage. La config persiste, le visuel ne la consomme pas.
+`Cell.tsx` (`CellDisplay`) applique precision / format / currencyCode à l'affichage : un champ de config ajouté à la chaîne doit aussi y être lu.

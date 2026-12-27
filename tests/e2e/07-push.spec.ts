@@ -167,7 +167,7 @@ test.describe("07 — notifications push", () => {
     await expect.poll(() => Boolean(withTodo()), { timeout: 45_000 }).toBe(true);
     const body = JSON.parse(withTodo()!) as { categories: { reminder: Array<Record<string, unknown>> } };
     expect(body.categories.reminder).toContainEqual(
-      expect.objectContaining({ key: `reminder:${todoId}`, title: "Rappel", body: "Appeler la mairie", url: "/todos", joinUrl: "" }),
+      expect.objectContaining({ key: `reminder:${todoId}`, title: "Rappel", body: "Appeler la mairie", url: `/todos?edit=${todoId}`, joinUrl: "" }),
     );
   });
 

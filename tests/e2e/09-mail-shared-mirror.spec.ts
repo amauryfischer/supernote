@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { bootCloud, MESSAGE, parseGmailBatchRequestBody, buildGmailBatchResponse } from "./helpers";
+import { bootCloud, MESSAGE, parseGmailBatchRequestBody, buildGmailBatchResponse, isSelfNotesSearch } from "./helpers";
 
 const ACCOUNT = "moi@exemple.fr";
 const SUBJECT = "Compte rendu réunion";
@@ -30,6 +30,10 @@ async function mockGmail(page: Page, state: { down: boolean }): Promise<string[]
       if (state.down) return route.fulfill({ status: 503, body: "" });
       const { contentType, body } = buildGmailBatchResponse(items, resolveGmailPath);
       return route.fulfill({ status: 200, contentType, body });
+    }
+    // Recherche des notes à soi : autre fonction que la liste, hors du journal vérifié ici.
+    if (isSelfNotesSearch(url)) {
+      return state.down ? route.fulfill({ status: 503, body: "" }) : route.fulfill({ json: { threads: [] } });
     }
     const path = url.pathname.replace("/gmail/v1/users/me", "");
     calls.push(path);

@@ -11,7 +11,7 @@
 
 import { useState } from "react";
 import { Command } from "cmdk";
-import { ModalRoot, ModalBackdrop, ModalContainer, ModalDialog, Button, Input } from "@supernote/ui";
+import { ModalBackdrop, ModalContainer, ModalDialog, Button, Input } from "@supernote/ui";
 import { Clock, Lightning } from "@phosphor-icons/react";
 import { SNOOZE_PRESETS_FULL, parseSnoozeInput, type SnoozePreset } from "@/lib/mail-triage";
 
@@ -80,14 +80,13 @@ export function SnoozeMenu({
   const customValid = Number.isFinite(customTs) && customTs > Date.now();
 
   return (
-    <ModalRoot
-      isOpen={isOpen}
-      onOpenChange={(open) => {
-        if (!open) close();
-      }}
-    >
-      {/* Container imbriqué dans le Backdrop : cf. le piège documenté dans Modal.tsx. */}
+    <>
+      {/* Container imbriqué dans le Backdrop, et pas de ModalRoot : cf. les pièges documentés dans Modal.tsx. */}
       <ModalBackdrop
+        isOpen={isOpen}
+        onOpenChange={(open) => {
+          if (!open) close();
+        }}
         isDismissable
         className="fixed inset-0 z-[var(--z-overlay)] bg-[var(--surface-0)]/60 backdrop-blur-sm"
       >
@@ -179,6 +178,6 @@ export function SnoozeMenu({
           </ModalDialog>
         </ModalContainer>
       </ModalBackdrop>
-    </ModalRoot>
+    </>
   );
 }

@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { withInbox, MESSAGE } from "./helpers";
+import { withInbox, withUndoSend, MESSAGE } from "./helpers";
 
 const NEWSLETTER = `<html><head><style>.titre{font-size:40px;font-weight:700}</style></head>
 <body bgcolor="#0f1420"><table width="600" cellpadding="0" cellspacing="0" style="background-color:#0f1420">
@@ -32,7 +32,9 @@ test.describe("06 — mail", () => {
     expect(box?.height).toBe(viewport?.height);
 
     await page.getByLabel("Objet").fill("Point");
-    await page.getByRole("button", { name: "Envoyer", exact: true }).click();
+    // Sans destinataire le bouton est inerte ; le raccourci, lui, explique pourquoi rien ne part.
+    await expect(page.getByRole("button", { name: "Envoyer", exact: true })).toBeDisabled();
+    await page.keyboard.press("Control+Enter");
     await expect(dialog.getByRole("alert")).toContainText("destinataire");
     await expect(page.getByLabel("À", { exact: true })).toBeFocused();
     if (process.env["SHOTS"]) await page.screenshot({ path: `${process.env["SHOTS"]}/compose-alert.png` });
@@ -92,6 +94,7 @@ test.describe("06 — mail", () => {
 
   test("Cc/Cci autocomplétés ; annuler l'envoi rouvre le composeur avec pièces jointes, l'envoi porte l'en-tête Bcc", async ({ page }) => {
     await withInbox(page);
+    await withUndoSend(page);
     let raw = "";
     await page.route("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", async (route) => {
       raw = Buffer.from((route.request().postDataJSON() as { raw: string }).raw, "base64url").toString("utf8");
@@ -132,6 +135,7 @@ test.describe("06 — mail", () => {
 
   test("réponse : Cc ajouté en pastille, rendu après « Annuler l'envoi », porté par l'en-tête Cc", async ({ page }) => {
     await withInbox(page);
+    await withUndoSend(page);
     let raw = "";
     await page.route("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", async (route) => {
       raw = Buffer.from((route.request().postDataJSON() as { raw: string }).raw, "base64url").toString("utf8");
@@ -139,11 +143,13 @@ test.describe("06 — mail", () => {
     });
     await page.goto("/mail");
     await page.getByText("Compte rendu réunion").first().click();
+    // Bureau : le composeur de réponse est replié en barre d'actions tant qu'on n'a rien écrit.
+    await page.getByRole("toolbar", { name: "Répondre au fil" }).getByRole("button", { name: /^Répondre/ }).first().click();
     const reply = page.getByPlaceholder(/Répondre à/);
     await reply.fill("Merci, je transmets.");
-    await page.getByRole("button", { name: /en copie \(Cc\)/ }).click();
+    // La ligne « À : … » déplie De / À / Cc ; le focus part sur À.
+    await page.getByRole("button", { name: "Modifier l'expéditeur et les destinataires" }).click();
     const cc = page.getByLabel("Cc", { exact: true });
-    await expect(cc).toBeFocused();
     await cc.fill("carol@exemple.fr");
     await page.keyboard.press("Enter");
     const pill = page.getByRole("button", { name: "Retirer carol@exemple.fr" });
@@ -171,7 +177,11 @@ test.describe("06 — mail", () => {
     await expect(page.getByRole("button", { name: "Marquer comme fait" })).toHaveCount(0);
     await expect(triage.getByRole("button", { name: "Supprimer (corbeille)" })).toBeVisible();
     await page.locator('button[aria-label="Mettre une étoile"][aria-pressed="false"]').click();
-    await expect(page.locator('button[aria-label="Retirer l\'étoile"][aria-pressed="true"]')).toBeVisible();
+    const unstar = page.locator('button[aria-label="Retirer l\'étoile"][aria-pressed="true"]');
+    await expect(unstar).toBeVisible();
+    // Un fil étoilé se range dans le groupe replié « Étoilés » : on retire l'étoile pour que j l'atteigne.
+    await unstar.click();
+    await expect(unstar).toHaveCount(0);
 
     await page.keyboard.press("Escape");
     await expect(triage).toHaveCount(0);
@@ -321,8 +331,8 @@ test.describe("06 — mail", () => {
       const nav = page.getByRole("navigation", { name: "Navigation principale" });
       await expect(nav).toBeVisible();
 
-      const star = await page.getByRole("button", { name: "Mettre une étoile" }).first().boundingBox();
-      expect(Math.min(star!.width, star!.height)).toBeGreaterThanOrEqual(32);
+      // Liste tactile : pas d'actions au survol (glissement et appui long à la place).
+      await expect(page.getByRole("button", { name: "Mettre une étoile" })).toHaveCount(0);
 
       await page.getByText("Compte rendu réunion").first().click();
       const triage = page.getByRole("group", { name: "Triage du fil" });
@@ -366,7 +376,7 @@ test.describe("06 — mail", () => {
       await expect(page.getByRole("button", { name: "Plus d'actions" })).toHaveCount(1);
 
       await page.getByPlaceholder(/Répondre à/).tap();
-      const ccButton = page.getByRole("button", { name: /en copie \(Cc\)/ });
+      const ccButton = page.getByRole("button", { name: "Modifier l'expéditeur et les destinataires" });
       const box = await ccButton.boundingBox();
       expect(Math.min(box!.width, box!.height)).toBeGreaterThanOrEqual(32);
       await ccButton.tap();

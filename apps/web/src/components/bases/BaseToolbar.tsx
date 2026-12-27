@@ -113,13 +113,13 @@ export function BaseToolbar({
 
   return (
     <div
-      className="flex flex-wrap items-center gap-1.5 border-b px-4 py-2"
+      className="relative flex flex-wrap items-center gap-1.5 border-b px-4 py-2"
       style={{
         borderColor: "var(--border-subtle)",
         backgroundColor: "var(--surface-0)",
       }}
     >
-      <div className="relative">
+      <div className="sn-toolbar-pop-anchor relative">
         <ToolbarButton
           icon={<Funnel size={13} />}
           label="Filtrer"
@@ -132,7 +132,7 @@ export function BaseToolbar({
         )}
       </div>
 
-      <div className="relative">
+      <div className="sn-toolbar-pop-anchor relative">
         <ToolbarButton
           icon={<ArrowsDownUp size={13} />}
           label="Trier"
@@ -145,7 +145,7 @@ export function BaseToolbar({
         )}
       </div>
 
-      <div className="relative">
+      <div className="sn-toolbar-pop-anchor relative">
         <ToolbarButton
           icon={<Eye size={13} />}
           label="Colonnes"
@@ -156,7 +156,7 @@ export function BaseToolbar({
         />
       </div>
 
-      <div className="relative">
+      <div className="sn-toolbar-pop-anchor relative">
         <ToolbarButton
           icon={<PaintBrush size={13} />}
           label="Format"
@@ -174,7 +174,7 @@ export function BaseToolbar({
       </div>
 
       {(showGroupPivot || showDatePivot) && (
-        <div className="relative">
+        <div className="sn-toolbar-pop-anchor relative">
           <ToolbarButton
             icon={showDatePivot ? <CalendarBlank size={13} /> : <Stack size={13} />}
             label={showDatePivot ? "Date" : "Grouper"}
@@ -194,7 +194,10 @@ export function BaseToolbar({
         </div>
       )}
 
-      <div className="ml-auto flex min-w-0 flex-1 items-center justify-end gap-1.5">
+      {/* Base de 16rem : sous cette largeur le groupe passe à la ligne au lieu de
+          se comprimer sous les boutons de gauche (flex-1 + min-w-0 le laissait
+          déborder par la gauche et recouvrir « Grouper » sur téléphone). */}
+      <div className="ml-auto flex min-w-0 flex-[1_1_16rem] items-center justify-end gap-1.5">
         {showSearch && (
           <div
             ref={searchWrapRef}
@@ -294,14 +297,16 @@ function ToolbarButton({
       variant="ghost"
       size="sm"
       onPress={onClick}
-      className="flex items-center gap-2 rounded-md px-3 py-1.5 text-[13px] font-medium transition-colors"
+      aria-label={label}
+      className="flex min-h-8 min-w-8 items-center justify-center gap-2 rounded-md px-2 py-1.5 text-[13px] font-medium transition-colors md:px-3"
       style={{
         backgroundColor: active ? "var(--surface-2)" : "transparent",
         color: hasCount && countTone === "accent" ? "var(--accent)" : "var(--text-secondary)",
       }}
     >
       {icon}
-      {label}
+      {/* Téléphone : icône seule, les cinq réglages tiennent sur une ligne. */}
+      <span className="hidden md:inline">{label}</span>
       {hasCount && (
         <span
           className="rounded-full px-1.5 text-[11px]"

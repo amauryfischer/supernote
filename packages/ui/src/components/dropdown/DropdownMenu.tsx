@@ -58,6 +58,7 @@ function renderItem(item: DropdownMenuItem) {
   return (
     <DropdownItem
       key={item.key}
+      id={item.key}
       isDisabled={item.isDisabled}
       onPress={item.onPress}
       className={cn(
