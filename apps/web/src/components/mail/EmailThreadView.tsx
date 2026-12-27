@@ -124,6 +124,7 @@ import { mirrorAvailable } from "@/lib/mail-mirror";
 import { useQuickReplies } from "./useQuickReplies";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { createPortal } from "react-dom";
+import { useNavigate } from "react-router-dom";
 import { useMobileBottomBar } from "@/components/shell/shell-chrome-context";
 import { shortcutKey } from "@/lib/mail-shortcuts";
 import { useKeyboardViewport } from "@/hooks/useKeyboardOpen";
@@ -156,6 +157,9 @@ function moveMenuFocus(e: React.KeyboardEvent<HTMLElement>) {
 // Ligne de menu pour une action SIMPLE (Button direct) : pleine largeur, alignée
 // à gauche, padding tactile (~36px de haut ≥ cible 32px mobile).
 const REPLY_RESTORE_EVENT = "supernote:mail-reply-restore";
+/** Pièces jointes des réponses quittées avant leur envoi, par fil : rendues au retour. */
+const unsentFiles = new Map<string, PendingAttachment[]>();
+const MISSING_FROM_DRAFT = "En copie dans ce fil, absents de ton brouillon : ";
 /** Les pièces jointes ne passent pas par le brouillon enregistré (texte seul). */
 interface ReplyRestore {
   threadId: string;
@@ -342,6 +346,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   const { settings } = useSettings();
   const clientId = settings.googleDrive.clientId.trim();
   const { toast } = useToast();
+  const navigate = useNavigate();
   const { scheduleSend } = useDeferredSend();
 
   const [allLabels, setAllLabels] = useState<GmailLabel[]>([]);
@@ -450,6 +455,8 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   const [ccFailedId, setCcFailedId] = useState<string | null>(null);
   const full = completed?.id === thread.id && !ccKnown(thread) ? completed : thread;
   const allCcKnown = ccKnown(full);
+  const liveRef = useRef({ id: thread.id, allCcKnown });
+  liveRef.current = { id: thread.id, allCcKnown };
   const completeCc = async (): Promise<EmailThread | null> => {
     if (allCcKnown) return full;
     setCcFailedId(null);
@@ -475,7 +482,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   const replySendFb = useActionFeedback();
   const replyDraftFb = useActionFeedback();
   // Envoi « à tous » en attente des copies manquantes : repris dès qu'elles sont connues.
-  const [afterCc, setAfterCc] = useState<{ mode: "send" | "draft"; sendAt?: number | undefined } | null>(null);
+  const [afterCc, setAfterCc] = useState<{ mode: "send" | "draft"; sendAt?: number | undefined; body: string } | null>(null);
   const [ccArmed, setCcArmed] = useState(false);
   const replyBusy = replySendFb.isPending || replyDraftFb.isPending || afterCc !== null;
   const [replyNotice, setReplyNotice] = useState<{ tone: "danger" | "warning"; text: string } | null>(null);
@@ -489,11 +496,13 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   const [replyToInput, setReplyToInput] = useState("");
   const [replyCc, setReplyCc] = useState<string[]>([]);
   const [replyCcInput, setReplyCcInput] = useState("");
-  const [replyFrom, setReplyFrom] = useState("");
+  const [wantedReplyFrom, setReplyFrom] = useState("");
   const [replyFieldsOpen, setReplyFieldsOpen] = useState(false);
   const replyToId = useId();
   const replyCcId = useId();
   const fromChoices = dedupeEmails([settings.gmail.connectedEmail || selfEmail || "", ...settings.gmail.aliases]);
+  // Alias retiré des réglages depuis : retour au compte connecté, comme affiché.
+  const replyFrom = fromChoices.includes(wantedReplyFrom) ? wantedReplyFrom : "";
   // Destinataires choisis (expéditeur seul, relance) ou retrouvés avec un brouillon : les copies découvertes après coup ne s'y ajoutent pas.
   const chosenRef = useRef<"user" | "draft" | null>(null);
   const applyReplyAll = () => {
@@ -503,7 +512,20 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
     setReplyCc((prev) => dedupeEmails([...prev, ...replyAll.cc]));
   };
   const replyAllPending = hasCc && replyAll.cc.some((e) => !replyCc.includes(e) && !replyTo.includes(e));
-  const recipientDefaultsRef = useRef<{ id: string; to: string[]; cc: string[] } | null>(null);
+  const recipientDefaultsRef = useRef<{ id: string; to: string[]; cc: string[]; from: EmailThread } | null>(null);
+  const isListed = (e: string) => [...replyTo, ...replyCc].some((x) => x.toLowerCase() === e.toLowerCase());
+  const missingFromDraft =
+    chosenRef.current === "draft" && allCcKnown ? [replyAll.to, ...replyAll.cc].filter((e) => e && !isListed(e)) : [];
+  const recipientsTouched = () => {
+    const base = recipientDefaultsRef.current;
+    return base !== null && (base.to.join() !== replyTo.join() || base.cc.join() !== replyCc.join());
+  };
+  const saveReplyDraft = (to = replyTo, cc = replyCc) => {
+    // Une liste retouchée avant de connaître toutes les copies reste à vérifier au retour.
+    const chosen =
+      chosenRef.current === "user" ? true : chosenRef.current === "draft" ? undefined : recipientsTouched() ? allCcKnown || undefined : false;
+    saveAutoDraft({ key: threadDraftKey(thread.id), body: replyBody, to, cc, from: replyFrom, chosen });
+  };
   // Une réponse déjà entamée garde les destinataires choisis.
   const replySenderOnly = () => {
     if (!replyBody.trim()) {
@@ -618,72 +640,100 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   }, [thread.id]);
 
   useEffect(() => {
+    setSummary(null);
+    setSummaryOpen(false);
+    setSuggestedQuadrant(null);
+    setGridHidden(false);
+    // Même fil relu (un autre message vient de partir) : la réponse en cours reste intacte.
+    if (recipientDefaultsRef.current?.id === thread.id) return;
     // Réponse en cours non envoyée : on la retrouve en revenant sur le fil
     // (fermer le fil ou recharger l'onglet ne perd plus la frappe).
     // Sans texte, l'entrée n'est que l'enregistrement auto des destinataires par défaut : elle ne fige rien.
     const loaded = loadAutoDraft(threadDraftKey(thread.id));
     const saved = loaded?.body.trim() ? loaded : null;
+    const defaults = { to: replyAll.to ? [replyAll.to] : [], cc: replyAll.cc };
+    recipientDefaultsRef.current = { id: thread.id, ...defaults, from: full };
+    // Une relance retrouvée ne repart pas vers le dernier expéditeur.
+    const kept = saved && saved.chosen !== false ? saved : null;
+    chosenRef.current = kept ? (kept.chosen ? "user" : "draft") : null;
     setReplyBody(saved?.body ?? "");
-    // Les destinataires reviennent avec le texte : une relance retrouvée ne repart pas vers le dernier expéditeur.
-    const prev = recipientDefaultsRef.current;
-    // Même fil relu : l'enregistrement auto porte la liste d'avant, peut-être incomplète.
-    const kept = prev?.id === thread.id ? null : saved;
-    const recipients = {
-      id: thread.id,
-      to: kept?.to?.length ? kept.to : replyAll.to ? [replyAll.to] : [],
-      cc: kept?.cc ?? replyAll.cc,
-    };
-    // Une version plus fraîche du même fil ne remplace que des destinataires restés tels quels (« Répondre » = expéditeur seul tient).
-    const chosen = prev?.id === thread.id && (chosenRef.current !== null || prev.to.join() !== replyTo.join() || prev.cc.join() !== replyCc.join());
-    recipientDefaultsRef.current = recipients;
-    if (!chosen) {
-      chosenRef.current = kept ? "draft" : null;
-      setReplyTo(recipients.to);
-      setReplyCc(recipients.cc);
-    }
+    setReplyTo(kept?.to?.length ? kept.to : defaults.to);
+    setReplyCc(kept?.cc ?? defaults.cc);
     setReplyCcInput("");
     setReplyToInput("");
     setReplyFrom(saved?.from ?? "");
     setReplyFieldsOpen(Boolean(saved?.cc?.length));
     setReplyOpen(false);
-    setReplyAttachments([]);
-    setSummary(null);
-    setSummaryOpen(false);
-    setSuggestedQuadrant(null);
-    setGridHidden(false);
+    const files = unsentFiles.get(thread.id);
+    unsentFiles.delete(thread.id);
+    setReplyAttachments(files ?? []);
+    setReplyNotice(files ? { tone: "warning", text: "Cette réponse n'est pas partie : tu as quitté le fil avant la vérification des copies." } : null);
     setFollowed(new Set());
     gridUsedRef.current = false;
     setAfterCc(null);
     setCcArmed(false);
   }, [thread]);
 
+  // Version plus complète ou plus fraîche du fil : met à jour les destinataires par défaut, puis reprend l'envoi en attente.
   useEffect(() => {
     const base = recipientDefaultsRef.current;
-    if (full === thread || base?.id !== thread.id) return;
+    if (!base || base.id !== thread.id || base.from === full) return;
+    const defaults = { to: replyAll.to ? [replyAll.to] : [], cc: replyAll.cc };
     const known = new Set([...base.to, ...base.cc, ...replyTo, ...replyCc].map((e) => e.toLowerCase()));
-    const found = [replyAll.to, ...replyAll.cc].filter((e) => e && !known.has(e.toLowerCase()));
-    base.cc = replyAll.cc;
-    const added = chosenRef.current ? [] : found;
-    if (added.length > 0) setReplyCc((prev) => dedupeEmails([...prev, ...added]));
-    if (chosenRef.current === "draft" && found.length > 0) {
-      setReplyNotice({ tone: "warning", text: `En copie dans ce fil, absents de ton brouillon : ${found.join(", ")}.` });
+    let added: string[] = [];
+    if (chosenRef.current === null) {
+      added = [...defaults.to, ...defaults.cc].filter((e) => !known.has(e.toLowerCase()));
+      if (!recipientsTouched()) {
+        setReplyTo(defaults.to);
+        setReplyCc(defaults.cc);
+      } else if (added.length > 0) setReplyCc((prev) => dedupeEmails([...prev, ...added]));
     }
-    if (!afterCc) return;
+    recipientDefaultsRef.current = { id: thread.id, ...defaults, from: full };
+    if (!afterCc || !allCcKnown) return;
     setAfterCc(null);
-    if (added.length === 0) {
-      void submitReply(afterCc.mode, afterCc.sendAt);
-      return;
-    }
-    setReplyNotice({
-      tone: "warning",
-      text: `Ajouté en copie : ${added.join(", ")}. Vérifie la liste, puis envoie de nouveau.`,
-    });
+    if (added.length > 0) {
+      setReplyNotice({ tone: "warning", text: `Ajouté en copie : ${added.join(", ")}. Vérifie la liste, puis envoie de nouveau.` });
+    } else if (afterCc.body !== replyBody) {
+      setReplyNotice({ tone: "warning", text: "Copies vérifiées. Ton texte a changé entre-temps : envoie de nouveau." });
+    } else void submitReply(afterCc.mode, afterCc.sendAt);
   }, [full]);
+
+  const missingKey = missingFromDraft.join(", ");
+  useEffect(() => {
+    setReplyNotice((n) =>
+      missingKey
+        ? n?.text.startsWith(MISSING_FROM_DRAFT + missingKey)
+          ? n
+          : { tone: "warning", text: `${MISSING_FROM_DRAFT}${missingKey}. « Répondre à tous » les ajoute.` }
+        : n?.text.startsWith(MISSING_FROM_DRAFT)
+          ? null
+          : n,
+    );
+  }, [missingKey]);
+
+  // Fil quitté pendant la vérification des copies : rien ne part, on le dit et on garde tout.
+  const onLeaveRef = useRef<() => void>(() => undefined);
+  onLeaveRef.current = () => {
+    if (!afterCc) return;
+    saveReplyDraft(
+      dedupeEmails([...replyTo, ...parseRecipientInput(replyToInput)]),
+      dedupeEmails([...replyCc, ...parseRecipientInput(replyCcInput)]),
+    );
+    unsentFiles.set(thread.id, replyAttachments);
+    toast({
+      title: "Réponse non envoyée",
+      description: `${replyParams.subject} : tu as quitté le fil avant la vérification des copies. Ton texte y est gardé.`,
+      variant: "warning",
+      duration: 0,
+      action: { label: "Revenir au fil", onClick: () => navigate(`/mail?thread=${encodeURIComponent(thread.id)}`) },
+    });
+  };
+  useEffect(() => () => onLeaveRef.current(), []);
 
   // Sauvegarde automatique de la réponse en cours (débattue).
   useEffect(() => {
     const id = setTimeout(() => {
-      saveAutoDraft({ key: threadDraftKey(thread.id), body: replyBody, to: replyTo, cc: replyCc, from: replyFrom });
+      saveReplyDraft();
     }, 500);
     return () => clearTimeout(id);
   }, [thread.id, replyBody, replyTo, replyCc, replyFrom]);
@@ -972,10 +1022,16 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
       setReplyNotice({ tone: "warning", text: "Ajoute au moins un destinataire." });
       return;
     }
-    if (!allCcKnown && !chosenRef.current && !ccArmed) {
+    if (missingFromDraft.length > 0 && !ccArmed) {
+      setCcArmed(true);
+      setReplyNotice({ tone: "warning", text: `${MISSING_FROM_DRAFT}${missingKey}. « Répondre à tous » les ajoute ; envoyer de nouveau part sans eux.` });
+      return;
+    }
+    if (!allCcKnown && chosenRef.current !== "user" && !ccArmed) {
       setReplyNotice(null);
-      setAfterCc({ mode, sendAt });
+      setAfterCc({ mode, sendAt, body: replyBody });
       if (await completeCc()) return;
+      if (liveRef.current.id !== thread.id || liveRef.current.allCcKnown) return;
       setAfterCc(null);
       setCcArmed(true);
       setReplyNotice({
@@ -1054,7 +1110,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
               label: toFollow.length ? `Réponse envoyée · ${toFollow.length} promesse${plural} suivie${plural}` : "Réponse envoyée",
               onCancel: () => {
                 void following.done?.then((f) => (f ? unfollowPromises(followTarget, f) : undefined));
-                saveAutoDraft({ key: threadDraftKey(thread.id), body: typed, to: replyTo, cc, from: replyFrom });
+                saveAutoDraft({ key: threadDraftKey(thread.id), body: typed, to, cc, from: replyFrom, chosen: true });
                 window.dispatchEvent(new CustomEvent<ReplyRestore>(REPLY_RESTORE_EVENT, { detail: { threadId: thread.id, attachments: replyAttachments } }));
               },
             },
@@ -2311,7 +2367,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
                   </span>
                 </Button>
               )}
-              {!allCcKnown && (
+              {!allCcKnown && chosenRef.current !== "user" && (
                 <span role="status" className="flex shrink-0 items-center gap-1" style={{ color: "var(--color-warning-700)" }}>
                   {ccFailedId === thread.id ? (
                     <>

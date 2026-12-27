@@ -25,6 +25,11 @@ export interface AutoDraft {
   bcc?: string[];
   /** Alias d'envoi choisi ; absent = compte connecté. */
   from?: string;
+  /**
+   * Réponse : vrai si `to`/`cc` ont été choisis, faux si ce sont les destinataires
+   * par défaut (recalculés au retour). Absent : la liste peut être incomplète.
+   */
+  chosen?: boolean;
   /** Transfert : original recopié dans `body` pour être retouché, à ne pas joindre en plus. */
   originalInBody?: boolean;
   /** Horodatage de la dernière frappe (epoch ms). */
