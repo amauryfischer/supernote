@@ -28,30 +28,37 @@ interface DynamicOptions {
 export default function dynamic<P extends object = Record<string, unknown>>(
   loader: Loader<P>,
   options?: DynamicOptions,
-): React.ComponentType<P> {
+): React.ComponentType<P> & { preload: () => Promise<void> } {
   // Normalize to React.lazy's expected `{ default: Component }` shape: some
   // call sites use `() => import("foo").then((m) => ({ default: m.Foo }))`,
   // others — the named-export form `() => import("foo")` if `default` is
   // already there. We support both transparently.
-  const Lazy = React.lazy<ComponentLike<P>>(async () => {
+  const load = async () => {
     const mod = await loader();
     if (mod && typeof mod === "object" && "default" in (mod as object)) {
       return mod as { default: ComponentLike<P> };
     }
     return { default: mod as ComponentLike<P> };
-  });
+  };
+  const Lazy = React.lazy<ComponentLike<P>>(load);
+  let preloaded: ComponentLike<P> | undefined;
 
   const Loading = options?.loading;
   const fallback: React.ReactNode = Loading ? <Loading /> : null;
 
   function DynamicWrapper(props: P) {
+    // Figé au montage : changer de composant en route remonterait la surface et perdrait son état.
+    // Préchargé, il s'affiche tout de suite ; `lazy` montrerait d'abord son attente (300 ms).
+    const [Component] = React.useState<React.ElementType>(() => preloaded ?? Lazy);
     return (
       <React.Suspense fallback={fallback}>
-        {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
-        <Lazy {...(props as any)} />
+        <Component {...props} />
       </React.Suspense>
     );
   }
   DynamicWrapper.displayName = "DynamicShim";
+  DynamicWrapper.preload = async () => {
+    preloaded = (await load()).default;
+  };
   return DynamicWrapper;
 }

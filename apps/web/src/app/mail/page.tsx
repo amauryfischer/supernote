@@ -1408,6 +1408,7 @@ export default function MailPage() {
             threadId: id,
             kind: action === "delete" ? "untrash" : "modifyLabels",
             ...ops,
+            thread: before.items.find((it) => it.id === id && it.labelIds.includes(INBOX_LABEL)),
             enqueue: true,
           });
         } else {

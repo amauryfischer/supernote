@@ -16,20 +16,20 @@ import { buildSeedCommands } from "@/lib/commands/seed";
 import { UnifiedSearchModal } from "@/components/mail/UnifiedSearchModal";
 import { useNewInboxNote } from "@/components/notes/hooks";
 import { TEMPLATE_PICKER_EVENT, openTemplatePicker } from "@/components/templates/template-picker-event";
+import { HeldKeys } from "./HeldKeys";
 import { KeyboardHelpModal } from "./KeyboardHelpModal";
 import { LetterHints } from "./LetterHints";
 
-// CommandPalette pulls in the entire command catalogue UI; defer it until the
-// user actually opens the palette. The first Cmd+K mounts it; subsequent opens
-// reuse the loaded chunk.
+// Hors du premier chargement, puis préchargées au repos : la page s'ouvre d'abord.
 const CommandPalette = dynamic(
   () => import("./CommandPalette").then((m) => ({ default: m.CommandPalette })),
-  { ssr: false },
+  { ssr: false, loading: HeldKeys },
 );
 const TemplatePickerModal = dynamic(
   () => import("@/components/templates/TemplatePickerModal").then((m) => ({ default: m.TemplatePickerModal })),
-  { ssr: false },
+  { ssr: false, loading: HeldKeys },
 );
+const PRELOAD_AFTER_MS = 5_000;
 
 /**
  * CommandSurface registers all seed commands, wires up global keyboard
@@ -146,6 +146,13 @@ export function CommandSurface() {
   // un ref pour que le handler Échap voie la vraie valeur.
   const paletteOpenRef = useRef(paletteOpen);
   paletteOpenRef.current = paletteOpen;
+
+  useEffect(() => {
+    // Un échec ici ne coûte rien : l'ouverture recharge le morceau.
+    const preload = () => void Promise.all([CommandPalette.preload(), TemplatePickerModal.preload()]).catch(() => undefined);
+    const timer = window.setTimeout(() => ("requestIdleCallback" in window ? requestIdleCallback(preload) : preload()), PRELOAD_AFTER_MS);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   // Listen for the TopBar button's custom event ("Recherche rapide" click)
   useEffect(() => {
@@ -291,8 +298,6 @@ export function CommandSurface() {
     },
   });
 
-  // Only mount the dynamic palette when it's actually been opened at least
-  // once — `dynamic` will fetch the chunk only when this branch first renders.
   return (
     <>
       {paletteOpen && <CommandPalette open={paletteOpen} onClose={closePalette} />}

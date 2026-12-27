@@ -27,7 +27,7 @@ import {
 import {
   mirrorAvailable,
   mirrorListThreads,
-  mirrorListLabels,
+  mirrorReadInbox,
   mirrorSearchThreads,
   MAIL_SYNC_PROGRESS_EVENT,
 } from "@/lib/mail-mirror";
@@ -176,10 +176,7 @@ export function useMailList({
   const syncAndReread = useCallback(
     async (reqId: number) => {
       const reread = async () => {
-        const [items, labels] = await Promise.all([
-          mirrorListThreads(accountId, { labelId: "INBOX", limit: 500 }),
-          mirrorListLabels(accountId),
-        ]);
+        const [items, labels] = await mirrorReadInbox(accountId);
         if (reqId !== loadReqRef.current) return null;
         applyListData(items, labels, undefined);
         return items;
@@ -245,10 +242,7 @@ export function useMailList({
       if (canMirror) {
         // 1) Affichage immédiat depuis le mirror (inbox zero ⇒ liste courte).
         try {
-          const [items, labels] = await Promise.all([
-            mirrorListThreads(accountId, { labelId: "INBOX", limit: 500 }),
-            mirrorListLabels(accountId),
-          ]);
+          const [items, labels] = await mirrorReadInbox(accountId);
           if (reqId !== loadReqRef.current) return;
           if (items.length > 0) {
             applyListData(items, labels, undefined);
@@ -265,10 +259,7 @@ export function useMailList({
             if (reqId !== loadReqRef.current) return;
             // Le salon a pu remplir le mirror pendant la synchro échouée (l'événement
             // de réception est ignoré tant qu'un chargement tourne) : on le relit avant d'afficher l'erreur.
-            const late = await Promise.all([
-              mirrorListThreads(accountId, { labelId: "INBOX", limit: 500 }),
-              mirrorListLabels(accountId),
-            ]).catch(() => null);
+            const late = await mirrorReadInbox(accountId).catch(() => null);
             if (reqId !== loadReqRef.current) return;
             if (late && late[0].length > 0) {
               applyListData(late[0], late[1], undefined);
@@ -317,10 +308,7 @@ export function useMailList({
     if (!mirrorAvailable() || !accountId) return [];
     // Sans prendre un nouveau jeton : le salon arrive pendant une synchro, dont la relecture finale doit passer.
     const reqId = loadReqRef.current;
-    const [items, labels] = await Promise.all([
-      mirrorListThreads(accountId, { labelId: "INBOX", limit: 500 }),
-      mirrorListLabels(accountId),
-    ]);
+    const [items, labels] = await mirrorReadInbox(accountId);
     if (reqId !== loadReqRef.current) return [];
     applyListData(items, labels, undefined);
     setListError(null);
