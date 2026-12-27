@@ -39,6 +39,7 @@ import {
   NumeriskTab,
 } from "@/components/settings";
 import type { SettingsTab } from "@/components/settings";
+import { useNumerisk } from "@/lib/numerisk/session";
 import { useTranslations } from "next-intl";
 
 interface NavItem {
@@ -85,15 +86,18 @@ function TabContent({ active, onOpenSync }: { active: SettingsTab; onOpenSync: (
 
 function SettingsContent() {
   const [params] = useSearchParams();
-  const [activeTab, setActiveTab] = useState<SettingsTab>(() => {
+  const [chosenTab, setActiveTab] = useState<SettingsTab>(() => {
     const wanted = params.get("tab");
     return NAV_ITEMS.find((n) => n.id === wanted)?.id ?? "general";
   });
+  const { enabled } = useNumerisk();
+  const items = NAV_ITEMS.filter((n) => n.id !== "numerisk" || enabled);
+  const activeTab = items.some((n) => n.id === chosenTab) ? chosenTab : "general";
   const { saveSettings, isSaving } = useSettings();
   const t = useTranslations();
   const isMobile = useIsMobile();
 
-  const activeItem = NAV_ITEMS.find((n) => n.id === activeTab)!;
+  const activeItem = items.find((n) => n.id === activeTab)!;
   const ActiveIcon = activeItem.icon;
 
   // Mobile chrome — publish the active section name as the page title
@@ -120,7 +124,7 @@ function SettingsContent() {
         >
           {t("settings.title")}
         </p>
-        {NAV_ITEMS.map(({ id, labelKey, icon: Icon }) => {
+        {items.map(({ id, labelKey, icon: Icon }) => {
           const isActive = activeTab === id;
           return (
             <Button
