@@ -138,6 +138,9 @@ function subscribe(cb: () => void) {
   };
 }
 
+/** Change à chaque connexion ; 0 = pas de session. */
+export const sessionStamp = (): number => readSession()?.since ?? 0;
+
 export function sessionStatus(): SessionStatus {
   const raw = readJson(SESSION_KEY);
   if (raw?.["expired"]) return "expired";
@@ -254,12 +257,12 @@ export async function finishConnect(search: string): Promise<string> {
   return back;
 }
 
-/** Oublie la session et le dernier état gardé ici ; `false` si Numérisk n'a pas pu être prévenu. */
+/** Oublie la session, le dernier état gardé ici et les brouillons (ils citent des mails) ; `false` si Numérisk n'a pas pu être prévenu. */
 export async function disconnect(): Promise<boolean> {
   return navigator.locks.request(LOCK, async () => {
     const session = readSession();
     const told = session ? await relay("revoke", { token: session.refreshToken }).then(() => true, () => false) : true;
-    for (const key of Object.keys(localStorage)) if (key.startsWith(CACHE_PREFIX)) localStorage.removeItem(key);
+    for (const key of Object.keys(localStorage)) if (key.startsWith("supernote.numerisk.") && key !== CONFIG_KEY) localStorage.removeItem(key);
     writeSession(null);
     return told;
   });

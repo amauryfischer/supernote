@@ -1,4 +1,4 @@
-import { NumeriskError, accessToken, numeriskConfig, relay } from "./session";
+import { NumeriskError, accessToken, numeriskConfig, relay, sessionStamp } from "./session";
 
 /** Module Projets de Numérisk : formes réduites à ce que Supernote affiche. */
 
@@ -176,13 +176,21 @@ async function call(tool: string, args: Raw = {}): Promise<unknown> {
   }
 }
 
-export const fetchMine = async () => arr(obj(await call("mes_tickets"))["tickets"]).map((t) => parseTicket(t));
-export const fetchEpics = async () => arr(obj(await call("projets"))["epics"]).map(parseEpic);
+/** Lecture : déconnecté entre-temps, sa réponse ne doit plus rien écrire sur l'appareil. */
+async function read(tool: string, args: Raw = {}): Promise<unknown> {
+  const from = sessionStamp();
+  const data = await call(tool, args);
+  if (sessionStamp() !== from) throw new NumeriskError("auth");
+  return data;
+}
+
+export const fetchMine = async () => arr(obj(await read("mes_tickets"))["tickets"]).map((t) => parseTicket(t));
+export const fetchEpics = async () => arr(obj(await read("projets"))["epics"]).map(parseEpic);
 export const fetchPeople = async (): Promise<Person[]> =>
-  arr(obj(await call("personnes"))["people"]).map((p) => ({ id: str(p["id"]), name: str(p["name"]) }));
+  arr(obj(await read("personnes"))["people"]).map((p) => ({ id: str(p["id"]), name: str(p["name"]) }));
 
 export async function fetchEpic(key: string): Promise<EpicDetail> {
-  const epic = obj(obj(await call("projet", { key }))["epic"]);
+  const epic = obj(obj(await read("projet", { key }))["epic"]);
   if (!epic["key"]) throw new NumeriskError("server");
   return {
     ...parseEpic(epic),
@@ -193,13 +201,13 @@ export async function fetchEpic(key: string): Promise<EpicDetail> {
 }
 
 export async function fetchTicket(key: string): Promise<TicketDetail> {
-  const ticket = parseTicketDetail(obj(await call("ticket", { key })));
+  const ticket = parseTicketDetail(obj(await read("ticket", { key })));
   if (!ticket.key) throw new NumeriskError("server");
   return ticket;
 }
 
 export async function searchTickets(q: string): Promise<{ key: string; title: string }[]> {
-  return arr(await call("chercher_ticket", { q: q.slice(0, 60) })).map((t) => ({ key: str(t["key"]), title: str(t["title"]) }));
+  return arr(await read("chercher_ticket", { q: q.slice(0, 60) })).map((t) => ({ key: str(t["key"]), title: str(t["title"]) }));
 }
 
 export interface NewTicket {

@@ -39,14 +39,28 @@ const spoken = (tickets: readonly Stitch[]) => {
   return `${done} terminés sur ${total}, ${doing} en cours${late ? `, ${late} en retard` : ""}`;
 };
 
+/** Au-delà, une maille passerait sous le pixel et la trame sortirait de sa colonne : les mailles pareilles fusionnent. */
+const MINI_MAX = 48;
+const LARGE_MAX = 100;
+
+/** Mailles de même état fondues en un seul bloc, large de leur nombre. */
+function merge(tickets: readonly Stitch[], apart: (t: Stitch) => string = () => ""): Stitch[][] {
+  const blocks = new Map<string, Stitch[]>();
+  for (const t of tickets) {
+    const k = `${t.category}|${isLate(t)}|${apart(t)}`;
+    blocks.set(k, [...(blocks.get(k) ?? []), t]);
+  }
+  return [...blocks.values()];
+}
+
 /** La trame d'un epic en petit : une maille par ticket, le fait à gauche. */
 export function TrameMini({ tickets }: { tickets: readonly Stitch[] }) {
   const work = tickets.filter((t) => !t.story).sort(byState);
   return (
     <span role="img" aria-label={spoken(tickets)} title={spoken(tickets)} className="flex h-3 w-full min-w-0 gap-px">
-      {work.map((t) => (
-        <span key={t.id} className="h-full min-w-px max-w-2 flex-1 rounded-[1px]" style={stitchStyle(t)} />
-      ))}
+      {work.length > MINI_MAX
+        ? merge(work).map((b) => <span key={b[0]!.id} className="h-full min-w-0.5 rounded-[1px]" style={{ ...stitchStyle(b[0]!), flex: `${b.length} 0 0` }} />)
+        : work.map((t) => <span key={t.id} className="h-full min-w-px max-w-2 flex-1 rounded-[1px]" style={stitchStyle(t)} />)}
     </span>
   );
 }
@@ -75,12 +89,26 @@ export function Trame({
     { id: "", label: stories.length ? "Hors user story" : "", list: work.filter((t) => !known.has(t.parentId)) },
   ].filter((s) => s.list.length);
   if (!segments.length) return null;
+  const large = work.length > LARGE_MAX;
   return (
     <div role="group" aria-label={spoken(tickets)} className="flex w-full gap-2.5">
       {segments.map((s) => (
         <div key={s.id} className="flex min-w-0 flex-col gap-1" style={{ flexGrow: s.list.length, flexBasis: 0 }}>
           <div className="flex h-5 gap-0.5 max-md:pointer-events-none">
-            {[...s.list].sort(byState).map((t) => (
+            {large && merge([...s.list].sort(byState), (t) => (t.key === current ? t.key : String(dim?.(t) ?? false))).map((b) => (
+              <span
+                key={b[0]!.id}
+                title={spoken(b)}
+                className="h-full min-w-1 rounded-[3px]"
+                style={{
+                  ...stitchStyle(b[0]!),
+                  flex: `${b.length} 0 0`,
+                  opacity: dim?.(b[0]!) ? 0.18 : 1,
+                  ...(b[0]!.key === current ? { outline: "2px solid var(--text-primary)", outlineOffset: 2 } : {}),
+                }}
+              />
+            ))}
+            {!large && [...s.list].sort(byState).map((t) => (
               <Tooltip key={t.id} content={`${t.key} · ${t.title}${t.assignee ? ` · ${t.assignee}` : ""}`}>
                 <Button
                   variant="ghost"

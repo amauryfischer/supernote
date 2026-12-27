@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { Button } from "@supernote/ui";
+import { useDebounce } from "@/hooks/useDebounce";
 import { EPIC_STATUS, type EpicItem } from "@/lib/numerisk/api";
 import { useEpic, useEpics, useMyTickets } from "@/lib/numerisk/queries";
 import { matches } from "@/lib/numerisk/text";
@@ -12,9 +13,10 @@ import { TrameMini, tally } from "./Trame";
 /** Deux lectures par epic, et Numérisk en accepte 120 par minute : au-delà, la trame vient à l'ouverture. */
 const WOVEN_MAX = 14;
 const WOVEN_STALE_MS = 10 * 60_000;
+const TYPING_MS = 400;
 
-function EpicRow({ epic, woven, mine, selected, onOpen }: { epic: EpicItem; woven: boolean; mine: number; selected: boolean; onOpen: () => void }) {
-  const tickets = useEpic(woven ? epic.key : null, WOVEN_STALE_MS).data?.tickets;
+function EpicRow({ epic, woven, typing, mine, selected, onOpen }: { epic: EpicItem; woven: boolean; typing: boolean; mine: number; selected: boolean; onOpen: () => void }) {
+  const tickets = useEpic(woven ? epic.key : null, { staleTime: WOVEN_STALE_MS, load: !typing }).data?.tickets;
   const sum = tickets && tally(tickets);
   return (
     <Button
@@ -43,6 +45,7 @@ function EpicRow({ epic, woven, mine, selected, onOpen }: { epic: EpicItem; wove
 /** Les epics, chacun avec sa trame ; ceux où j'ai des tickets d'abord. */
 export function EpicBoard({ q, selected, onOpen }: { q: string; selected: string | null; onOpen: (key: string) => void }) {
   const query = useEpics();
+  const typing = useDebounce(q, TYPING_MS) !== q;
   const tickets = useMyTickets().data;
   const [filter, setFilter] = useState("EN_COURS");
   const mine = useMemo(() => {
@@ -77,7 +80,7 @@ export function EpicBoard({ q, selected, onOpen }: { q: string; selected: string
       )}
       {!shown.length && <Nothing>{q ? "Aucun epic ne correspond." : "Aucun epic dans cet état."}</Nothing>}
       {shown.map((e, i) => (
-        <EpicRow key={e.id} epic={e} woven={i < WOVEN_MAX} mine={mine.get(e.key) ?? 0} selected={e.key === selected} onOpen={() => onOpen(e.key)} />
+        <EpicRow key={e.id} epic={e} woven={i < WOVEN_MAX} typing={typing} mine={mine.get(e.key) ?? 0} selected={e.key === selected} onOpen={() => onOpen(e.key)} />
       ))}
     </>
   );

@@ -54,7 +54,7 @@ function writeCache(name: string, data: unknown) {
 }
 
 /** Dernier état gardé sur l'appareil affiché tout de suite, rafraîchi derrière. */
-function useCached<T>(name: string, fetcher: () => Promise<T>, opts: { enabled?: boolean; staleTime?: number } = {}): UseQueryResult<T> {
+function useCached<T>(name: string, fetcher: () => Promise<T>, opts: { enabled?: boolean; load?: boolean; staleTime?: number } = {}): UseQueryResult<T> {
   const { enabled, status } = useNumerisk();
   const wanted = opts.enabled ?? true;
   return useQuery({
@@ -64,7 +64,7 @@ function useCached<T>(name: string, fetcher: () => Promise<T>, opts: { enabled?:
       writeCache(name, data);
       return data;
     },
-    enabled: enabled && status === "connected" && wanted,
+    enabled: enabled && status === "connected" && wanted && (opts.load ?? true),
     initialData: () => (wanted ? readCache<T>(name)?.data : undefined),
     initialDataUpdatedAt: () => readCache<T>(name)?.at,
     staleTime: opts.staleTime ?? 60_000,
@@ -93,8 +93,9 @@ async function fetchEpicStates(key: string): Promise<EpicDetail> {
   return { ...epic, tickets: epic.tickets.map((t) => ({ ...t, category: states.get(t.id) ?? "" })) };
 }
 
-export const useEpic = (key: string | null | undefined, staleTime?: number) =>
-  useCached<EpicDetail>(`projet.${key ?? ""}`, () => fetchEpicStates(key!), { enabled: Boolean(key), ...(staleTime ? { staleTime } : {}) });
+/** `load: false` : montre le dernier état gardé, sans rien demander. */
+export const useEpic = (key: string | null | undefined, opts: { staleTime?: number; load?: boolean } = {}) =>
+  useCached<EpicDetail>(`projet.${key ?? ""}`, () => fetchEpicStates(key!), { enabled: Boolean(key), ...opts });
 
 export const useTicket = (key: string | null | undefined) =>
   useCached<TicketDetail>(`ticket.${key ?? ""}`, async () => {
@@ -125,4 +126,9 @@ export function refreshAfterWrite(client: QueryClient, ticketKey: string) {
     void client.invalidateQueries({ queryKey });
 }
 
-export const forgetQueries = (client: QueryClient) => client.removeQueries({ queryKey: [ROOT] });
+export function forgetQueries(client: QueryClient) {
+  void client.cancelQueries({ queryKey: [ROOT] });
+  // Le `null` prévient les écrans ouverts, qui se redessinent sur une mémoire vide.
+  client.setQueriesData({ queryKey: [ROOT] }, null);
+  client.removeQueries({ queryKey: [ROOT] });
+}

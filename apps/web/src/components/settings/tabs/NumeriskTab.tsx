@@ -1,18 +1,15 @@
 "use client";
 
 import { useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import { Kanban, PlugsConnected, SignOut } from "@phosphor-icons/react";
 import { Badge, Button } from "@supernote/ui";
 import { FeedbackIcon, useActionFeedback } from "@/lib/action-feedback";
-import { forgetQueries } from "@/lib/numerisk/queries";
 import { connect, disconnect, useNumerisk } from "@/lib/numerisk/session";
 import { SettingRow } from "../SettingRow";
 import { SettingSection } from "../SettingSection";
 
 /** Réglages → Numérisk : connexion de cet appareil au module Projets. */
 export function NumeriskTab() {
-  const client = useQueryClient();
   const { enabled, status, daysLeft } = useNumerisk();
   const action = useActionFeedback();
   const [untold, setUntold] = useState(false);
@@ -37,7 +34,7 @@ export function NumeriskTab() {
           label={connected ? "Cet appareil est connecté" : status === "expired" ? "La connexion a expiré" : "Connecter cet appareil"}
           description={
             connected
-              ? `La connexion s'arrête dans ${daysLeft} j : Numérisk en demande une nouvelle tous les 30 jours. Les jetons restent sur cet appareil.`
+              ? `La connexion s'arrête dans ${daysLeft} j : Numérisk en demande une nouvelle tous les 30 jours. Les jetons restent sur cet appareil. Se déconnecter en efface aussi les brouillons de tickets et de commentaires.`
               : "Tu passes par la page d'autorisation de Numérisk, avec ton compte habituel, puis tu reviens ici."
           }
         >
@@ -54,10 +51,7 @@ export function NumeriskTab() {
                 size="sm"
                 isDisabled={action.isPending}
                 onPress={() =>
-                  void action.run(async () => {
-                    setUntold(!(await disconnect()));
-                    forgetQueries(client);
-                  })
+                  void action.run(async () => setUntold(!(await disconnect())))
                 }
               >
                 <SignOut size={14} aria-hidden />
