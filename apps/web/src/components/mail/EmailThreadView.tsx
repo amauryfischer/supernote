@@ -729,7 +729,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
       title: "Réponse non envoyée",
       description: `${replyParams.subject} : tu as quitté le fil avant la vérification des copies. Ton texte y est gardé.`,
       variant: "warning",
-      duration: 0,
+      duration: 20_000,
       action: { label: "Revenir au fil", onClick: () => navigate(`/mail?thread=${encodeURIComponent(thread.id)}`) },
     });
   };
