@@ -10,6 +10,7 @@ import type { RouteHandler, RouterLifecycleHooks } from "./worker-router";
 import { row, rows, runInTransaction, type SqlRow } from "./sql";
 import { COOLING_MARK_TYPE_ID, EMAIL_AI_CACHE_TYPE_ID, MAIL_ANNOTATION_TYPE_ID, MAIL_COMMITMENT_TYPE_ID, MAIL_TICKET_TYPE_ID, MAIL_RETURN_TYPE_ID } from "./seed-default-types";
 import { nextTs, now, tombstoneAdd } from "./entity-helpers";
+import { digestOf, parseDigest, type DigestMessage, type ThreadDigest } from "../mail-digest";
 
 /** Helpers du miroir mail dont `sync.applyOps` a besoin pour répercuter les ops reçues. */
 export interface MailMirror {
@@ -45,6 +46,15 @@ export function buildMailRoutes(
     return out;
   };
 
+  /** Une image de signature n'est pas une pièce jointe. */
+  const hasFile = (raw: unknown): boolean => {
+    try {
+      return (JSON.parse(String(raw || "[]")) as Array<{ inline?: boolean }>).some((a) => !a.inline);
+    } catch {
+      return false;
+    }
+  };
+
   const mailThreadRowToOut = (r: SqlRow) => ({
     id: r["id"] as string,
     subject: (r["subject"] as string) ?? "",
@@ -56,6 +66,7 @@ export function buildMailRoutes(
     snippet: (r["snippet"] as string) ?? "",
     labelIds: parseStrArr(r["labelIds"]),
     historyId: (r["historyId"] as string | null) ?? null,
+    digest: parseDigest(r["digestJson"], Number(r["lastInternalDate"])),
     aiCategory: (r["aiCategory"] as string | null) ?? null,
     aiCategoryConfidence: r["aiCategoryConfidence"] != null ? Number(r["aiCategoryConfidence"]) : null,
     aiCategoryRuns: r["aiCategoryRuns"] != null ? Number(r["aiCategoryRuns"]) : null,
@@ -64,6 +75,42 @@ export function buildMailRoutes(
     aiSummaryFp: (r["aiSummaryFp"] as string | null) ?? null,
     aiSummaryAt: r["aiSummaryAt"] != null ? Number(r["aiSummaryAt"]) : null,
   });
+
+  /**
+   * Condensé d'un fil dont on a les messages : tout ce qu'il manque après la migration ou le passage d'un onglet
+   * d'avant se lit ici, sans rappeler Gmail. Celui de Gmail sait mieux qui a écrit (label SENT, alias) : on n'y corrige que la pièce jointe.
+   */
+  const refreshDigest = (accountId: string, threadId: string): void => {
+    const t = row(db.exec(`SELECT digestJson, lastInternalDate FROM mail_thread WHERE accountId = ? AND id = ?`, [accountId, threadId]));
+    const messages: DigestMessage[] = rows(db.exec(
+      `SELECT fromName, fromEmail, internalDate, labelIds, attachmentsJson FROM mail_message
+        WHERE accountId = ? AND threadId = ? ORDER BY rowid`,
+      [accountId, threadId],
+    )).map((m) => {
+      const email = String(m["fromEmail"] ?? "");
+      return {
+        from: { name: String(m["fromName"] ?? ""), email },
+        at: Number(m["internalDate"]),
+        mine: email.toLowerCase() === accountId.toLowerCase(),
+        unread: false,
+        file: hasFile(m["attachmentsJson"]),
+      };
+    });
+    const read = digestOf(messages);
+    if (!t || !read) return;
+    const known = parseDigest(t["digestJson"], read.at);
+    const digest = known ? { ...known, file: read.file } : read;
+    db.run(`UPDATE mail_thread SET digestJson = ? WHERE accountId = ? AND id = ?`, [JSON.stringify(digest), accountId, threadId]);
+  };
+
+  const completeDigests = (accountId: string): void => {
+    const missing = rows(db.exec(
+      `SELECT id FROM mail_thread WHERE accountId = ? AND messagesLoaded = 1
+          AND (digestJson IS NULL OR digestJson NOT LIKE '{"at":' || lastInternalDate || ',%')`,
+      [accountId],
+    ));
+    if (missing.length > 0) runInTransaction(db, () => missing.forEach((t) => refreshDigest(accountId, t["id"] as string)));
+  };
 
   const mailListThreads = async (input: unknown): Promise<unknown> => {
     const { accountId, labelId, isUnread, isStarred, limit = 50, offset = 0 } =
@@ -76,6 +123,7 @@ export function buildMailRoutes(
         offset?: number;
       }) ?? {};
     if (!accountId) return { items: [], total: 0 };
+    completeDigests(accountId);
     const where: string[] = [`accountId = ?`];
     const params: (string | number)[] = [accountId];
     // labelIds is a JSON array string like ["INBOX","UNREAD"]; the quoted token
@@ -92,7 +140,7 @@ export function buildMailRoutes(
     );
     const total = totalRow ? Number(totalRow["c"]) : 0;
     const res = db.exec(
-      `SELECT id, subject, fromName, fromEmail, snippet, lastDate, labelIds, historyId,
+      `SELECT id, subject, fromName, fromEmail, snippet, lastDate, lastInternalDate, labelIds, historyId, digestJson,
               aiCategory, aiCategoryConfidence, aiCategoryRuns, aiCategoryAt,
               aiSummary, aiSummaryFp, aiSummaryAt
          FROM mail_thread WHERE ${whereSql}
@@ -201,7 +249,7 @@ export function buildMailRoutes(
     );
     const total = totalRow ? Number(totalRow["c"]) : 0;
     const res = db.exec(
-      `SELECT t.id, t.subject, t.fromName, t.fromEmail, t.snippet, t.lastDate, t.labelIds,
+      `SELECT t.id, t.subject, t.fromName, t.fromEmail, t.snippet, t.lastDate, t.lastInternalDate, t.labelIds, t.digestJson,
               t.aiCategory, t.aiCategoryConfidence, t.aiCategoryRuns, t.aiCategoryAt,
               t.aiSummary, t.aiSummaryFp, t.aiSummaryAt
          FROM mail_thread t WHERE ${whereSql}
@@ -401,8 +449,8 @@ export function buildMailRoutes(
     if (typeof f["eac_label_ids"] !== "string") return;
     db.run(
       `INSERT INTO mail_thread
-         (accountId, id, historyId, subject, fromName, fromEmail, snippet, lastDate, lastInternalDate, labelIds, messagesLoaded, updatedAt)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+         (accountId, id, historyId, subject, fromName, fromEmail, snippet, lastDate, lastInternalDate, labelIds, digestJson, messagesLoaded, updatedAt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
        ON CONFLICT(accountId, id) DO UPDATE SET
          -- Version du résumé reçu, NULL comprise (appareil pas à jour) : garder
          -- l'ancienne ferait passer ce résumé pour relu depuis Gmail.
@@ -414,6 +462,7 @@ export function buildMailRoutes(
          lastDate = excluded.lastDate,
          lastInternalDate = excluded.lastInternalDate,
          labelIds = excluded.labelIds,
+         digestJson = COALESCE(excluded.digestJson, mail_thread.digestJson),
          -- Le résumé partagé porte une date de dernier message différente de celle
          -- déjà mirrorée : un message est arrivé/reparti sans que ce détail le
          -- sache → on invalide "complete" pour forcer un refetch au lieu de servir
@@ -432,6 +481,7 @@ export function buildMailRoutes(
         String(f["eac_date"] ?? ""),
         Number(f["eac_internal_date"]) || 0,
         JSON.stringify(withLocalChanges(accountId, threadId, parseStrArr(f["eac_label_ids"]), writtenAt)),
+        typeof f["eac_digest"] === "string" && f["eac_digest"] ? f["eac_digest"] : null,
         Date.now(),
       ],
     );
@@ -716,6 +766,7 @@ export function buildMailRoutes(
     internalDate?: number;
     labelIds?: string[];
     historyId?: string;
+    digest?: ThreadDigest;
   };
 
   const upsertMailThread = (accountId: string, t: MirrorThread, ts: number): void => {
@@ -729,8 +780,8 @@ export function buildMailRoutes(
     // aussi pour un simple changement de label.
     db.run(
       `INSERT INTO mail_thread
-         (accountId, id, historyId, subject, fromName, fromEmail, snippet, lastDate, lastInternalDate, labelIds, messagesLoaded, updatedAt)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+         (accountId, id, historyId, subject, fromName, fromEmail, snippet, lastDate, lastInternalDate, labelIds, digestJson, messagesLoaded, updatedAt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
        ON CONFLICT(accountId, id) DO UPDATE SET
          historyId = excluded.historyId,
          subject = excluded.subject,
@@ -740,6 +791,7 @@ export function buildMailRoutes(
          lastDate = excluded.lastDate,
          lastInternalDate = excluded.lastInternalDate,
          labelIds = excluded.labelIds,
+         digestJson = COALESCE(excluded.digestJson, mail_thread.digestJson),
          messagesLoaded = CASE WHEN excluded.lastInternalDate <> mail_thread.lastInternalDate
                                 THEN 0 ELSE mail_thread.messagesLoaded END,
          updatedAt = excluded.updatedAt`,
@@ -754,6 +806,7 @@ export function buildMailRoutes(
         t.date ?? "",
         t.internalDate ?? 0,
         JSON.stringify(t.labelIds ?? []),
+        t.digest ? JSON.stringify(t.digest) : null,
         ts,
       ],
     );
@@ -856,6 +909,7 @@ export function buildMailRoutes(
            WHERE accountId = ? AND id = ?`,
         [newest, newest, ts, accountId, group.threadId],
       );
+      refreshDigest(accountId, group.threadId);
     }
 
     replaceMailLabels(accountId, labels ?? [], ts);
@@ -896,6 +950,7 @@ export function buildMailRoutes(
           eac_label_ids: JSON.stringify(t.labelIds ?? []),
           // Sans elle, l'appareil receveur relit tout à sa réconciliation de 6 h.
           eac_thread_history_id: t.historyId ?? "",
+          eac_digest: t.digest ? JSON.stringify(t.digest) : "",
         });
       }
       for (const id of removedIds) deleteSystemEntity(EMAIL_AI_CACHE_TYPE_ID, emailAiCacheEntityId(accountId, id));

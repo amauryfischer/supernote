@@ -30,6 +30,15 @@ export const EmailAttachmentSchema = z.object({
 
 // ── Row shapes (mirror → client) ────────────────────────────────────────────
 
+/** Participants, nombre et début d'attente d'un fil (cf. `lib/mail-digest.ts` de l'app). */
+export const MailThreadDigestSchema = z.object({
+  at: z.number(),
+  count: z.number(),
+  people: z.array(EmailAddressSchema.extend({ fresh: z.literal(true).optional() })),
+  turnAt: z.number(),
+  file: z.literal(true).optional(),
+});
+
 /** A mirrored thread summary, enough to render the overlay list. */
 export const MailThreadRowSchema = z.object({
   id: z.string(),
@@ -39,6 +48,7 @@ export const MailThreadRowSchema = z.object({
   snippet: z.string(),
   labelIds: z.array(z.string()),
   historyId: z.string().nullable().optional(),
+  digest: MailThreadDigestSchema.optional(),
   aiCategory: z.string().nullable().optional(),
   aiCategoryConfidence: z.number().nullable().optional(),
   aiCategoryRuns: z.number().nullable().optional(),
@@ -205,6 +215,7 @@ export const MailThreadInputSchema = z.object({
   internalDate: z.number().default(0),
   labelIds: z.array(z.string()).default([]),
   historyId: z.string().optional(),
+  digest: MailThreadDigestSchema.optional(),
 });
 export type MailThreadInput = z.infer<typeof MailThreadInputSchema>;
 

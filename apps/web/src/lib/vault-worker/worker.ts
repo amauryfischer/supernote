@@ -201,8 +201,8 @@ async function initSqlite(handle: FileSystemDirectoryHandle): Promise<Database> 
     console.warn("[vault-worker] entity.sourceVaultId migration failed (non-fatal)", e);
   }
 
-  // Migration : ajoute les colonnes IA sur mail_thread (résultats de
-  // classification et résumé, synchros via entité email_ai_cache). Idempotent.
+  // Migration : colonnes ajoutées après coup à mail_thread, dont celles de l'IA
+  // (synchros via entité email_ai_cache). Idempotent.
   try {
     const cols = database.exec(`PRAGMA table_info("mail_thread")`);
     const names: string[] =
@@ -216,6 +216,7 @@ async function initSqlite(handle: FileSystemDirectoryHandle): Promise<Database> 
         }
       }
     };
+    add("digestJson", `"digestJson" TEXT`);
     add("aiCategory", `"aiCategory" TEXT`);
     add("aiCategoryConfidence", `"aiCategoryConfidence" REAL`);
     add("aiCategoryRuns", `"aiCategoryRuns" INTEGER`);

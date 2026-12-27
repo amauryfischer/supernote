@@ -23,6 +23,7 @@ import {
   noteGoogleApiFailure,
   noteGoogleCalls,
 } from "./google-api";
+import { digestOf, type ThreadDigest } from "./mail-digest";
 import { gmailUnits, spendGmail, type GmailPriority } from "./gmail-budget";
 
 export {
@@ -908,6 +909,19 @@ function buildThreadListItem(
     snippet: json.snippet != null ? decodeSnippet(json.snippet) : (parsed?.snippet ?? ""),
     labelIds,
     historyId: json.historyId,
+    digest: digestOf(
+      msgs.map((m) => {
+        const p = parseGmailMessage(m);
+        return {
+          from: p.from,
+          at: Date.parse(p.date) || 0,
+          mine: !!m.labelIds?.includes("SENT"),
+          unread: !!m.labelIds?.includes("UNREAD"),
+          // ponytail: en `metadata` Gmail tait les noms de fichiers ; le type du message suffit à la ligne, le corps lu tranche ensuite.
+          file: m.payload?.mimeType === "multipart/mixed",
+        };
+      }),
+    ),
   };
 }
 
@@ -1047,6 +1061,7 @@ export interface ThreadListItem {
   date: string;
   snippet: string;
   labelIds: string[];
+  digest?: ThreadDigest;
   aiCategory?: string | null;
   aiCategoryConfidence?: number | null;
   aiCategoryRuns?: number | null;
