@@ -29,6 +29,8 @@ import {
   SetCommitmentsOutput,
   SetAnnotationInput,
   SetAnnotationOutput,
+  SetTicketLinkInput,
+  SetTicketLinkOutput,
   SetCoolingMarksInput,
   SetCoolingMarksOutput,
   GetAiCacheInput,
@@ -155,6 +157,14 @@ export const mailRouter = router({
     .output(SetAnnotationOutput)
     .mutation(() => {
       throw notImplemented("mail.setAnnotation");
+    }),
+
+  /** Link a thread to a Numérisk ticket, or refresh its last known state (mail_ticket entity, synced). */
+  setTicketLink: publicProcedure
+    .input(SetTicketLinkInput)
+    .output(SetTicketLinkOutput)
+    .mutation(() => {
+      throw notImplemented("mail.setTicketLink");
     }),
 
   /** Upsert cooling marks (cooling_mark entities, synced, no file). */

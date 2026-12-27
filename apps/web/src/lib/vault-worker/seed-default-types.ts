@@ -320,6 +320,22 @@ const mailAnnotationFields: SeedField[] = [
   { id: "ma_at", name: "updatedAt", label: "Modifié le", kind: "number" },
 ];
 
+export const MAIL_TICKET_TYPE_ID = "mail_ticket";
+
+// Lien fil ↔ ticket Numérisk. Délié = drapeau, pas suppression : l'autre appareil doit l'apprendre.
+const mailTicketFields: SeedField[] = [
+  { id: "mt_thread_id", name: "threadId", label: "Gmail thread ID", kind: "text", required: true },
+  { id: "mt_account_email", name: "accountEmail", label: "Compte Gmail", kind: "email" },
+  { id: "mt_key", name: "key", label: "Clé du ticket", kind: "text", required: true },
+  { id: "mt_title", name: "title", label: "Titre", kind: "text" },
+  { id: "mt_state", name: "state", label: "Catégorie de la colonne", kind: "text" },
+  { id: "mt_column", name: "column", label: "Colonne", kind: "text" },
+  { id: "mt_assignee", name: "assignee", label: "Responsable", kind: "text" },
+  { id: "mt_subject", name: "subject", label: "Objet du mail", kind: "text" },
+  { id: "mt_off", name: "off", label: "Délié", kind: "boolean" },
+  { id: "mt_at", name: "updatedAt", label: "Modifié le", kind: "number" },
+];
+
 const vaultMountFields: SeedField[] = [
   { id: "vm_label", name: "label", label: "Nom affiché", kind: "text", required: true },
   { id: "vm_server_url", name: "serverUrl", label: "URL du serveur", kind: "text", required: true },
@@ -376,6 +392,7 @@ export const DEFAULT_ENTITY_TYPES: SeedEntityType[] = [
   { id: EMAIL_AI_CACHE_TYPE_ID, name: "email_ai_cache", plural: "email_ai_cache", icon: "Brain", color: "#6366F1", fields: emailAiCacheFields, defaultPath: "@system/email-ai", fileNamePattern: "{threadId}" },
   { id: MAIL_COMMITMENT_TYPE_ID, name: "mail_commitment", plural: "mail_commitment", icon: "Handshake", color: "#6366F1", fields: mailCommitmentFields, defaultPath: "@system/mail-commitments", fileNamePattern: "{threadId}" },
   { id: MAIL_ANNOTATION_TYPE_ID, name: "mail_annotation", plural: "mail_annotation", icon: "NotePencil", color: "#6366F1", fields: mailAnnotationFields, defaultPath: "@system/mail-annotations", fileNamePattern: "{threadId}" },
+  { id: MAIL_TICKET_TYPE_ID, name: "mail_ticket", plural: "mail_ticket", icon: "Kanban", color: "#6366F1", fields: mailTicketFields, defaultPath: "@system/mail-tickets", fileNamePattern: "{key}" },
   { id: COOLING_MARK_TYPE_ID, name: "cooling_mark", plural: "cooling_mark", icon: "Snowflake", color: "#6366F1", fields: coolingMarkFields, defaultPath: "@system/cooling", fileNamePattern: "{ref}" },
   { id: TEMPLATE_TYPE_ID, name: "Modèle", plural: "Modèles", icon: "FileDashed", color: "#64748B", fields: templateFields, defaultPath: TEMPLATE_FOLDER, fileNamePattern: "{name}" },
 ];

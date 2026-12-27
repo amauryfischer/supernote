@@ -28,7 +28,7 @@ import { isSyncedAttachment, sha256Hex } from "../attachments-path";
 import { resolveMountWrite, crossProvenanceCollision } from "./mount-provenance";
 import { decodeTagPaths } from "./tag-paths";
 import { derivePath } from "./path-utils";
-import { TEMPLATE_TYPE_ID, TEMPLATE_SEED_TS, EMAIL_AI_CACHE_TYPE_ID, MAIL_COMMITMENT_TYPE_ID, MAIL_ANNOTATION_TYPE_ID, COOLING_MARK_TYPE_ID } from "./seed-default-types";
+import { TEMPLATE_TYPE_ID, TEMPLATE_SEED_TS, EMAIL_AI_CACHE_TYPE_ID, MAIL_COMMITMENT_TYPE_ID, MAIL_ANNOTATION_TYPE_ID, MAIL_TICKET_TYPE_ID, COOLING_MARK_TYPE_ID } from "./seed-default-types";
 import {
   now,
   deriveTitle,
@@ -374,6 +374,7 @@ export function buildSyncRoutes(
             payload.typeId === EMAIL_AI_CACHE_TYPE_ID ||
             payload.typeId === MAIL_COMMITMENT_TYPE_ID ||
             payload.typeId === MAIL_ANNOTATION_TYPE_ID ||
+            payload.typeId === MAIL_TICKET_TYPE_ID ||
             payload.typeId === COOLING_MARK_TYPE_ID
           ) {
             ftsRemove(db, op.entityId);
