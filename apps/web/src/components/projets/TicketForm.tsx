@@ -10,7 +10,7 @@ import { sendDescription, ticketsTitled } from "@/lib/numerisk/actions";
 import { PRIORITIES, createTicket, fetchTicket } from "@/lib/numerisk/api";
 import { blankDraft, loadDraft, rememberChoices, saveDraft, type TicketDraft } from "@/lib/numerisk/draft";
 import { linkTicket, refreshLinks } from "@/lib/numerisk/links";
-import { TwinError, finishSend, pendingSend, sendLock, sendOnce } from "@/lib/numerisk/once";
+import { TwinError, dropSend, finishSend, pendingSend, sendLock, sendOnce } from "@/lib/numerisk/once";
 import type { PanelThread } from "@/lib/numerisk/panel";
 import { refreshAfterWrite, useEpic, useEpics, usePeople } from "@/lib/numerisk/queries";
 import { useNumerisk } from "@/lib/numerisk/session";
@@ -78,9 +78,13 @@ export function TicketForm({
   const change = (patch: Partial<TicketDraft>) => {
     latest.current = { ...latest.current, ...patch };
     setDraft(latest.current);
-    saveDraft(draftId, latest.current);
     setError(null);
     setTwin(null);
+    try {
+      saveDraft(draftId, latest.current);
+    } catch {
+      /* stockage plein : l'envoi le dira */
+    }
   };
 
   // « Léa > script… » : la personne ne se lit qu'une fois la liste arrivée, et jamais par-dessus une saisie.
@@ -139,9 +143,9 @@ export function TicketForm({
     setError(null);
     const d = latest.current;
     const title = d.title.trim();
-    // Gardé avant l'envoi : c'est lui que « Vérifier » reprendra après un rechargement.
-    saveDraft(draftId, d);
     try {
+      // Gardé avant l'envoi : c'est lui que « Vérifier » reprendra après un rechargement.
+      saveDraft(draftId, d);
       if (choice === "twin" && twin) {
         await conclude(twin);
         succeed(twin, false);
@@ -178,6 +182,16 @@ export function TicketForm({
             : errorText(err),
       );
     }
+  };
+
+  const abandon = () => {
+    dropSend(slot);
+    setPending(null);
+    setError(
+      pending?.key
+        ? `Envoi abandonné. ${pending.key} existe chez Numérisk : supprime-le là-bas s'il ne sert pas.`
+        : "Envoi abandonné. Un ticket a pu être créé chez Numérisk : regarde là-bas avant d'en créer un autre.",
+    );
   };
 
   const locked = phase !== "idle" || pending !== null;
@@ -343,6 +357,11 @@ export function TicketForm({
             <Kbd>{MOD_KEY}</Kbd>
             <Kbd>↵</Kbd> {!twin ? "pour envoyer" : thread ? "pour lier" : "pour ouvrir"}
           </span>
+          {pending && phase === "idle" && (
+            <Button variant="ghost" className="max-md:h-11 max-md:w-full" onPress={abandon}>
+              Abandonner cet envoi
+            </Button>
+          )}
           {twin && (
             <Button
               variant="secondary"

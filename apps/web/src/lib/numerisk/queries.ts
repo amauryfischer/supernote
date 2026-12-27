@@ -14,7 +14,7 @@ import {
   type TicketItem,
 } from "./api";
 import { refreshLinks } from "./links";
-import { CACHE_PREFIX, useNumerisk } from "./session";
+import { CACHE_PREFIX, NumeriskError, sessionStamp, useNumerisk } from "./session";
 
 const ROOT = "numerisk";
 /** Fiches gardées sur l'appareil, les plus anciennes sortent ; les listes restent. */
@@ -60,7 +60,10 @@ function useCached<T>(name: string, fetcher: () => Promise<T>, opts: { enabled?:
   return useQuery({
     queryKey: [ROOT, ...name.split(".")],
     queryFn: async () => {
+      const stamp = sessionStamp();
       const data = await fetcher();
+      // Déconnecté pendant la lecture : la garder remettrait sur l'appareil ce qui vient d'en être effacé.
+      if (sessionStamp() !== stamp) throw new NumeriskError("auth");
       writeCache(name, data);
       return data;
     },
@@ -140,7 +143,8 @@ export async function patchEpicCache(client: QueryClient, key: string, patch: Pa
 }
 
 export function forgetQueries(client: QueryClient) {
-  void client.cancelQueries({ queryKey: [ROOT] });
+  // Sans `revert: false`, une lecture en cours remettrait à l'écran l'état d'avant elle.
+  void client.cancelQueries({ queryKey: [ROOT] }, { revert: false });
   // Le `null` prévient les écrans ouverts, qui se redessinent sur une mémoire vide.
   client.setQueriesData({ queryKey: [ROOT] }, null);
   client.removeQueries({ queryKey: [ROOT] });
