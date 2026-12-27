@@ -719,7 +719,11 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   // Fil quitté pendant la vérification des copies : rien ne part, on le dit et on garde tout.
   const onLeaveRef = useRef<() => void>(() => undefined);
   onLeaveRef.current = () => {
-    if (!afterCc) return;
+    if (!afterCc) {
+      // Rangé juste après la dernière touche : l'enregistrement différé n'aurait pas lieu.
+      if (replyBody.trim()) saveReplyDraft();
+      return;
+    }
     saveReplyDraft(
       dedupeEmails([...replyTo, ...parseRecipientInput(replyToInput)]),
       dedupeEmails([...replyCc, ...parseRecipientInput(replyCcInput)]),
