@@ -237,7 +237,7 @@ const plainUndoLabel = (count: number, action: TriageAction) =>
 // Un fil passé en tâche n'est pas seulement archivé : la pastille doit le dire, c'est la seule confirmation.
 const undoLabelOf = (targets: readonly UndoTarget[], action: TriageAction) => {
   const tasks = targets.filter((t) => t.todoId).length;
-  return tasks > 0 ? `${tasks} tâche${tasks > 1 ? "s créées" : " créée"}, fil${tasks > 1 ? "s rangés" : " rangé"}` : plainUndoLabel(targets.length, action);
+  return tasks > 0 ? `${tasks} tâche${tasks > 1 ? "s créées" : " créée"}${targets.some((t) => t.ops.addLabelIds.length > 0) ? `, fil${tasks > 1 ? "s rangés" : " rangé"}` : ""}` : plainUndoLabel(targets.length, action);
 };
 
 const undoTextOf = (e: UndoEntry) => (e.kind === "triage" ? undoLabelOf(e.targets, e.action) : e.text(e.items.length));
