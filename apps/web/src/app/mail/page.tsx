@@ -1452,6 +1452,9 @@ export default function MailPage() {
           const item = before.items.find((it) => it.id === id) ?? opened;
           addSnooze(id, due, { subject: item?.subject, from: item ? item.from.name || item.from.email : undefined });
         }
+      } else {
+        // Fil revenu avant l'heure puis rangé : son report le ramènerait par erreur.
+        for (const id of ids) removeSnooze(id);
       }
       for (const m of mutations) dropThreadFromList(m.threadId);
       unselect(ids);

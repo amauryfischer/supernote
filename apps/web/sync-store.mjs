@@ -16,6 +16,7 @@
  *   opsSince(vault, since, limit)  → StoredOp[]
  *   headSeq(vault)                 → number
  *   latestOp(vault, entityId)      → StoredOp | null (la plus récente, celle que gardent les appareils)
+ *   mailReturns()                  → (StoredOp & { vault })[] (dernière op de chaque report ou relance, tous salons)
  *   compact(cutoffMs)              → number of purged rows
  *   listVaults()                   → VaultSummary[] (back-office)
  *   getVaultPassword(vault)        → "sel:hash" | null
@@ -76,6 +77,15 @@ const latestOpSql = (table, p1, p2) =>
   `SELECT seq, opid, clientid, kind, entityid, ts, payload FROM ${table}
     WHERE seq = (SELECT seq FROM ${table} WHERE vault = ${p1} AND entityid = ${p2} ORDER BY ts DESC, seq DESC LIMIT 1)`;
 
+// Lu toutes les 30 s par le planificateur : même prédicat que l'index partiel, sans quoi il ne sert pas.
+const IS_MAIL_RETURN = `substr(entityid, 1, 4) = 'mrt_'`;
+const mailReturnsSql = (table) =>
+  `SELECT vault, seq, opid, clientid, kind, entityid, ts, payload FROM (
+     SELECT *, ROW_NUMBER() OVER (PARTITION BY vault, entityid ORDER BY ts DESC, seq DESC) AS rn
+       FROM ${table} WHERE ${IS_MAIL_RETURN}) AS latest
+    WHERE rn = 1`;
+const rowToMailReturn = (r) => ({ ...rowToStoredOp(r), vault: r.vault });
+
 // ── SQLite engine ─────────────────────────────────────────────────────────────
 
 export function resolveSqlitePath() {
@@ -112,6 +122,7 @@ async function createSqliteStore() {
     CREATE UNIQUE INDEX IF NOT EXISTS op_vault_opid ON op (vault, opId);
     CREATE INDEX IF NOT EXISTS op_vault_seq ON op (vault, seq);
     CREATE INDEX IF NOT EXISTS op_vault_entity ON op (vault, entityId, seq);
+    CREATE INDEX IF NOT EXISTS op_mail_return ON op (vault, entityId) WHERE ${IS_MAIL_RETURN};
     CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS blob (
       vault     TEXT NOT NULL,
@@ -139,6 +150,7 @@ async function createSqliteStore() {
   );
   const headStmt = db.prepare(`SELECT COALESCE(MAX(seq), 0) AS head FROM op WHERE vault = ?`);
   const latestStmt = db.prepare(latestOpSql("op", "?", "?"));
+  const mailReturnsStmt = db.prepare(mailReturnsSql("op"));
   const compactStmt = db.prepare(
     `DELETE FROM op
       WHERE createdAt < ?
@@ -196,6 +208,7 @@ async function createSqliteStore() {
       const r = latestStmt.get(vault, entityId);
       return r ? rowToStoredOp(r) : null;
     },
+    mailReturns: async () => mailReturnsStmt.all().map(rowToMailReturn),
     compact: async (cutoffMs) => compactStmt.run(cutoffMs).changes,
     listVaults: async () => listVaultsStmt.all().map(rowToVaultSummary),
     getVaultPassword: async (vault) => getPwStmt.get(PW_PREFIX + vault)?.value ?? null,
@@ -237,6 +250,7 @@ async function createPgStore(url) {
     );
     CREATE INDEX IF NOT EXISTS sync_op_vault_seq ON sync_op (vault, seq);
     CREATE INDEX IF NOT EXISTS sync_op_vault_entity ON sync_op (vault, entityid, seq);
+    CREATE INDEX IF NOT EXISTS sync_op_mail_return ON sync_op (vault, entityid) WHERE ${IS_MAIL_RETURN};
     CREATE TABLE IF NOT EXISTS sync_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS sync_blob (
       vault     TEXT NOT NULL,
@@ -329,6 +343,7 @@ async function createPgStore(url) {
       const res = await pool.query(latestOpSql("sync_op", "$1", "$2"), [vault, entityId]);
       return res.rows.length > 0 ? rowToStoredOp(res.rows[0]) : null;
     },
+    mailReturns: async () => (await pool.query(mailReturnsSql("sync_op"))).rows.map(rowToMailReturn),
     compact: async (cutoffMs) => {
       const res = await pool.query(
         `DELETE FROM sync_op

@@ -534,7 +534,7 @@ export async function createSyncBackend() {
     if (stored.length > 0) await broadcast(vault, stored);
   }
 
-  return { enabled: true, handle, vaultAuthed, vaultProtected, latestOp: store.latestOp, publishOps };
+  return { enabled: true, handle, vaultAuthed, vaultProtected, latestOp: store.latestOp, mailReturns: store.mailReturns, publishOps };
 }
 
 const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);

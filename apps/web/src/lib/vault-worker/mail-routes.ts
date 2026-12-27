@@ -8,7 +8,7 @@
 import type { Database } from "./sqlite-adapter";
 import type { RouteHandler, RouterLifecycleHooks } from "./worker-router";
 import { row, rows, runInTransaction, type SqlRow } from "./sql";
-import { COOLING_MARK_TYPE_ID, EMAIL_AI_CACHE_TYPE_ID, MAIL_ANNOTATION_TYPE_ID, MAIL_COMMITMENT_TYPE_ID } from "./seed-default-types";
+import { COOLING_MARK_TYPE_ID, EMAIL_AI_CACHE_TYPE_ID, MAIL_ANNOTATION_TYPE_ID, MAIL_COMMITMENT_TYPE_ID, MAIL_RETURN_TYPE_ID } from "./seed-default-types";
 import { now, tombstoneAdd } from "./entity-helpers";
 
 /** Helpers du miroir mail dont `sync.applyOps` a besoin pour répercuter les ops reçues. */
@@ -461,14 +461,13 @@ export function buildMailRoutes(
     }
   };
 
-  const deleteEmailAiCacheEntity = (accountId: string, threadId: string): void => {
-    const entityId = emailAiCacheEntityId(accountId, threadId);
+  const deleteSystemEntity = (typeId: string, entityId: string): void => {
     const existing = row(db.exec(`SELECT fields FROM entity WHERE id = ?`, [entityId]));
     if (!existing) return;
     db.run(`DELETE FROM entity WHERE id = ?`, [entityId]);
     tombstoneAdd(db, entityId);
-    const previous = { id: entityId, typeId: EMAIL_AI_CACHE_TYPE_ID, fields: parseFields(existing["fields"]), sourceVaultId: null };
-    try { hooks.onEntityDeleted?.(entityId, previous); } catch (e) { console.warn("[hook] onEntityDeleted (email_ai_cache)", e); }
+    const previous = { id: entityId, typeId, fields: parseFields(existing["fields"]), sourceVaultId: null };
+    try { hooks.onEntityDeleted?.(entityId, previous); } catch (e) { console.warn(`[hook] onEntityDeleted (${typeId})`, e); }
   };
 
   const upsertSystemEntity = (
@@ -599,6 +598,30 @@ export function buildMailRoutes(
         base: { ma_thread_id: threadId, ma_account_email: accountId },
       },
       { ...patch, ma_at: Date.now() },
+    );
+    return { ok: true };
+  };
+
+  const mailSetReturn = async (input: unknown): Promise<unknown> => {
+    const { accountId, kind, threadId, until, subject = "", from = "", messageCount = 0 } = input as {
+      accountId: string; kind: "snooze" | "followup"; threadId: string; until: number | null;
+      subject?: string; from?: string; messageCount?: number;
+    };
+    if (!accountId || !threadId) return { ok: false };
+    // Préfixe `mrt_` : c'est par lui que le serveur trouve les échéances dans l'op-log.
+    const entityId = `mrt_${kind}_${accountId.replace(/[^a-zA-Z0-9]/g, "_")}_${threadId}`;
+    if (until === null) {
+      deleteSystemEntity(MAIL_RETURN_TYPE_ID, entityId);
+      return { ok: true };
+    }
+    upsertSystemEntity(
+      {
+        typeId: MAIL_RETURN_TYPE_ID,
+        entityId,
+        filePath: `@system/mail-returns/${kind}-${threadId}`,
+        base: { mr_thread_id: threadId, mr_account_email: accountId, mr_kind: kind },
+      },
+      { mr_until: until, mr_subject: subject, mr_from: from, mr_message_count: messageCount, mr_at: Date.now() },
     );
     return { ok: true };
   };
@@ -808,7 +831,7 @@ export function buildMailRoutes(
           eac_thread_history_id: t.historyId ?? "",
         });
       }
-      for (const id of removeThreadIds ?? []) deleteEmailAiCacheEntity(accountId, id);
+      for (const id of removeThreadIds ?? []) deleteSystemEntity(EMAIL_AI_CACHE_TYPE_ID, emailAiCacheEntityId(accountId, id));
       const state: Record<string, unknown> = {};
       if (historyId) state["eac_history_id"] = historyId;
       if (markFullSync) state["eac_full_sync_at"] = Date.now();
@@ -982,6 +1005,7 @@ export function buildMailRoutes(
       "mail.setAiSummary": mailSetAiSummary,
       "mail.setCommitments": mailSetCommitments,
       "mail.setAnnotation": mailSetAnnotation,
+      "mail.setReturn": mailSetReturn,
       "mail.setCoolingMarks": mailSetCoolingMarks,
       "mail.getAiCache": mailGetAiCache,
       "mail.syncUpsert": mailSyncUpsert,

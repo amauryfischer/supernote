@@ -12,6 +12,7 @@ import { useEffect, useState } from "react";
 import { Popover } from "@heroui/react";
 import { Button, Input } from "@supernote/ui";
 import { BellRinging } from "@phosphor-icons/react";
+import { MailReturnNote } from "./MailReturnNote";
 import {
   addFollowup,
   removeFollowup,
@@ -105,6 +106,9 @@ export function FollowupButton({
                 {p.label}
               </Button>
             ))}
+            <div className="px-2 pt-1">
+              <MailReturnNote />
+            </div>
             <div
               className="mt-1 flex items-center gap-1.5 border-t pt-2"
               style={{ borderColor: "var(--border-subtle)" }}
@@ -113,7 +117,7 @@ export function FollowupButton({
                 type="datetime-local"
                 value={custom}
                 onChange={(e) => setCustom(e.target.value)}
-                className="flex-1"
+                wrapperClassName="min-w-0 flex-1"
                 aria-label="Date du rappel"
               />
               <Button

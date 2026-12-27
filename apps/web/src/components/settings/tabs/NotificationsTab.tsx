@@ -11,7 +11,7 @@ import { NativeSelect } from "../NativeSelect";
 import { useOnlineSync } from "@/lib/online-sync/OnlineSyncProvider";
 import { useActionFeedback, FeedbackIcon } from "@/lib/action-feedback";
 import { formatAgo } from "@/lib/dateFormat";
-import { grantMailAccess, mailGrantEmail } from "@/lib/mail-push-watch";
+import { grantMailAccess, mailGrantEmail, mailReturnMode } from "@/lib/mail-push-watch";
 import {
   fetchPushConfig,
   listPushDevices,
@@ -92,8 +92,9 @@ function MailGrantRow() {
   const [email, setEmail] = useState(mailGrantEmail);
   const fb = useActionFeedback();
   const clientId = settings.googleDrive.clientId.trim();
-  const eligible =
-    settings.notifications.pushSubscribed && Boolean(clientId) && online !== null && pushAvailability(online.config) === "ok";
+  const connectedEmail = settings.gmail.connectedEmail;
+  // Sans condition d'abonnement : le serveur ramène les mails reportés même sans notification sur cet appareil.
+  const eligible = Boolean(clientId && online?.config.enabled && online.config.vaultKey && online.config.token);
 
   useEffect(() => {
     if (!eligible) return;
@@ -101,10 +102,14 @@ function MailGrantRow() {
     void fetchPushConfig()
       .then((c) => alive && setServerReady(c.mailGrant))
       .catch(() => undefined);
+    // Accordé depuis un autre appareil, ou retiré depuis : le serveur fait foi.
+    void mailReturnMode(connectedEmail).then((m) => {
+      if (alive && m !== "app") setEmail(m === "server" ? connectedEmail : "");
+    });
     return () => {
       alive = false;
     };
-  }, [eligible]);
+  }, [eligible, connectedEmail]);
 
   if (!eligible || !serverReady) return null;
 
@@ -116,8 +121,8 @@ function MailGrantRow() {
         label="Mails app fermée"
         description={
           email
-            ? `Actif pour ${email} : expéditeur et objet affichés, et boîte tenue à jour par le serveur, même Supernote fermé.`
-            : "Affiche l'expéditeur et l'objet, et laisse le serveur tenir ta boîte à jour, même quand Supernote est fermé."
+            ? `Actif pour ${email} : expéditeur et objet affichés, mails reportés remis en boîte à l'heure, même Supernote fermé.`
+            : "Affiche l'expéditeur et l'objet, et laisse le serveur remettre en boîte à l'heure les mails reportés, même quand Supernote est fermé."
         }
       >
         <Button size="sm" variant={email ? "ghost" : undefined} isDisabled={fb.isPending} onPress={grant}>

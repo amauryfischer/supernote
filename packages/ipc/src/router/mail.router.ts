@@ -29,6 +29,8 @@ import {
   SetCommitmentsOutput,
   SetAnnotationInput,
   SetAnnotationOutput,
+  SetReturnInput,
+  SetReturnOutput,
   SetCoolingMarksInput,
   SetCoolingMarksOutput,
   GetAiCacheInput,
@@ -155,6 +157,14 @@ export const mailRouter = router({
     .output(SetAnnotationOutput)
     .mutation(() => {
       throw notImplemented("mail.setAnnotation");
+    }),
+
+  /** Set or clear the due date of a snoozed / followed-up thread (mail_return entity, synced). */
+  setReturn: publicProcedure
+    .input(SetReturnInput)
+    .output(SetReturnOutput)
+    .mutation(() => {
+      throw notImplemented("mail.setReturn");
     }),
 
   /** Upsert cooling marks (cooling_mark entities, synced, no file). */

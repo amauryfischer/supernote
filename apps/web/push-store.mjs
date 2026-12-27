@@ -161,7 +161,9 @@ export async function createPushStore() {
       (await db.all(`SELECT mirrorhistoryid FROM push_mail_watch WHERE email = ? AND vault = ?`, [email, vault]))[0]?.mirrorhistoryid ?? null,
     setMirrorCursor: (email, vault, historyId) =>
       db.run(`UPDATE push_mail_watch SET mirrorhistoryid = ? WHERE email = ? AND vault = ?`, [historyId, email, vault]),
-    purgeMailWatch: (before) => db.run(`DELETE FROM push_mail_watch WHERE updatedat < ?`, [before]),
+    // Tant que le serveur garde l'accès au compte, la preuve reste : sans elle, plus aucun fil reporté ne reviendrait.
+    purgeMailWatch: (before) =>
+      db.run(`DELETE FROM push_mail_watch WHERE updatedat < ? AND email NOT IN (SELECT email FROM push_mail_grant)`, [before]),
     touchMailWatch: (email) =>
       db.run(`UPDATE push_mail_watch SET updatedat = ? WHERE email = ?`, [Date.now(), email]),
     upsertMailGrant: ({ email, clientId, refreshToken, historyId }) =>

@@ -9,11 +9,12 @@
  * échéance (epoch ms) via `onPick`.
  */
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Command } from "cmdk";
 import { ModalBackdrop, ModalContainer, ModalDialog, Button, Input } from "@supernote/ui";
 import { Clock, Lightning } from "@phosphor-icons/react";
 import { SNOOZE_PRESETS_FULL, parseSnoozeInput, type SnoozePreset } from "@/lib/mail-triage";
+import { MailReturnNote } from "./MailReturnNote";
 
 /** Formate une date locale pour un `<input type="datetime-local">`. */
 function toLocalInputValue(d: Date): string {
@@ -44,6 +45,8 @@ export function SnoozeMenu({
   presets = SNOOZE_PRESETS_FULL,
   /** Libellé du bouton de validation de la date libre. */
   confirmLabel = "Reporter",
+  /** Ce qui se passera à l'heure dite. */
+  note = <MailReturnNote />,
 }: {
   isOpen: boolean;
   onClose: () => void;
@@ -52,6 +55,7 @@ export function SnoozeMenu({
   title?: string;
   presets?: readonly SnoozePreset[];
   confirmLabel?: string;
+  note?: ReactNode;
 }) {
   const [query, setQuery] = useState("");
   const [custom, setCustom] = useState(() => {
@@ -163,18 +167,20 @@ export function SnoozeMenu({
                 type="datetime-local"
                 value={custom}
                 onChange={(e) => setCustom(e.target.value)}
-                className="flex-1"
+                wrapperClassName="min-w-0 flex-1"
                 aria-label="Date et heure précises"
               />
               <Button
                 variant="primary"
                 size="sm"
+                className="shrink-0"
                 isDisabled={!customValid}
                 onPress={() => pick(customTs)}
               >
                 {confirmLabel}
               </Button>
             </div>
+            <div className="px-4 pb-3">{note}</div>
           </ModalDialog>
         </ModalContainer>
       </ModalBackdrop>

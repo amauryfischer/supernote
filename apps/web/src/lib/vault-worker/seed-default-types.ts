@@ -320,6 +320,20 @@ const mailAnnotationFields: SeedField[] = [
   { id: "ma_at", name: "updatedAt", label: "Modifié le", kind: "number" },
 ];
 
+export const MAIL_RETURN_TYPE_ID = "mail_return";
+
+// Échéance d'un fil reporté ou à relancer. Le serveur lit ces champs dans l'op-log (`parseReturn`, push-backend.mjs).
+const mailReturnFields: SeedField[] = [
+  { id: "mr_thread_id", name: "threadId", label: "Gmail thread ID", kind: "text", required: true },
+  { id: "mr_account_email", name: "accountEmail", label: "Compte Gmail", kind: "email" },
+  { id: "mr_kind", name: "kind", label: "Nature", kind: "text" },
+  { id: "mr_until", name: "until", label: "Échéance", kind: "number" },
+  { id: "mr_subject", name: "subject", label: "Objet", kind: "text" },
+  { id: "mr_from", name: "from", label: "Expéditeur", kind: "text" },
+  { id: "mr_message_count", name: "messageCount", label: "Messages à la pose", kind: "number" },
+  { id: "mr_at", name: "at", label: "Posé le", kind: "number" },
+];
+
 const vaultMountFields: SeedField[] = [
   { id: "vm_label", name: "label", label: "Nom affiché", kind: "text", required: true },
   { id: "vm_server_url", name: "serverUrl", label: "URL du serveur", kind: "text", required: true },
@@ -376,6 +390,7 @@ export const DEFAULT_ENTITY_TYPES: SeedEntityType[] = [
   { id: EMAIL_AI_CACHE_TYPE_ID, name: "email_ai_cache", plural: "email_ai_cache", icon: "Brain", color: "#6366F1", fields: emailAiCacheFields, defaultPath: "@system/email-ai", fileNamePattern: "{threadId}" },
   { id: MAIL_COMMITMENT_TYPE_ID, name: "mail_commitment", plural: "mail_commitment", icon: "Handshake", color: "#6366F1", fields: mailCommitmentFields, defaultPath: "@system/mail-commitments", fileNamePattern: "{threadId}" },
   { id: MAIL_ANNOTATION_TYPE_ID, name: "mail_annotation", plural: "mail_annotation", icon: "NotePencil", color: "#6366F1", fields: mailAnnotationFields, defaultPath: "@system/mail-annotations", fileNamePattern: "{threadId}" },
+  { id: MAIL_RETURN_TYPE_ID, name: "mail_return", plural: "mail_return", icon: "Clock", color: "#6366F1", fields: mailReturnFields, defaultPath: "@system/mail-returns", fileNamePattern: "{threadId}" },
   { id: COOLING_MARK_TYPE_ID, name: "cooling_mark", plural: "cooling_mark", icon: "Snowflake", color: "#6366F1", fields: coolingMarkFields, defaultPath: "@system/cooling", fileNamePattern: "{ref}" },
   { id: TEMPLATE_TYPE_ID, name: "Modèle", plural: "Modèles", icon: "FileDashed", color: "#64748B", fields: templateFields, defaultPath: TEMPLATE_FOLDER, fileNamePattern: "{name}" },
 ];
@@ -416,6 +431,9 @@ export function seedDefaults(db: Database, vaultId: string, ts: string): void {
       ],
     );
   }
+
+  // Un type reçu par la synchro avant la mise à jour de cet appareil y est arrivé comme une base ordinaire.
+  db.run(`UPDATE entity_type SET isSystem = 1 WHERE id = ? AND isSystem = 0`, [MAIL_RETURN_TYPE_ID]);
 
   for (const r of DEFAULT_RELATION_TYPES) {
     db.run(
