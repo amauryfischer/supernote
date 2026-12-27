@@ -22,6 +22,10 @@ import {
   SpeakerSlash,
   UsersThree,
   ArrowBendUpLeft,
+  Tag,
+  CheckSquare,
+  WarningOctagon,
+  Tray,
 } from "@phosphor-icons/react";
 import { isUnsureTally, subjectTally } from "@/lib/mail-tour";
 import type { TriageAction } from "@/lib/mail-triage";
@@ -38,6 +42,11 @@ export interface MailRowSheetProps {
   onToggleStar: (threadId: string, labelIds: string[]) => void;
   onMarkRead: (item: ThreadListItem, read: boolean) => void;
   onMute: (threadId: string) => void;
+  onLabel: (threadId: string) => void;
+  /** Coche ce fil : la liste passe en sélection, un toucher coche les suivants. */
+  onSelect: (threadId: string) => void;
+  /** Fil en Spam ou en Corbeille : retour dans la boîte de réception. */
+  onRestore: (item: ThreadListItem) => void;
   /** Sujets ouverts (fils réunis) : le fil peut en rejoindre un. */
   subjects: { id: string; title: string }[];
   onNewSubject: (threadId: string) => void;
@@ -80,12 +89,18 @@ export function MailRowSheet({
   onToggleStar,
   onMarkRead,
   onMute,
+  onLabel,
+  onSelect,
+  onRestore,
   subjects,
   onNewSubject,
   onAddToSubject,
 }: MailRowSheetProps) {
   const unread = item?.labelIds.includes("UNREAD") ?? false;
   const starred = item?.labelIds.includes("STARRED") ?? false;
+
+  const inSpam = item?.labelIds.includes("SPAM") ?? false;
+  const inTrash = item?.labelIds.includes("TRASH") ?? false;
 
   const silent = item ? subjectTally(item.id) : null;
 
@@ -116,6 +131,23 @@ export function MailRowSheet({
             label="Fait"
             onPress={run(() => onTriage(item.id, "archive"))}
           />
+          <SheetAction
+            icon={<Tag size={18} />}
+            label="Label"
+            onPress={run(() => onLabel(item.id))}
+          />
+          <SheetAction
+            icon={<CheckSquare size={18} />}
+            label="Sélectionner plusieurs"
+            onPress={run(() => onSelect(item.id))}
+          />
+          {(inSpam || inTrash) && (
+            <SheetAction
+              icon={<Tray size={18} />}
+              label={inSpam ? "Ce n'est pas un spam" : "Sortir de la corbeille"}
+              onPress={run(() => onRestore(item))}
+            />
+          )}
           {silent && !isUnsureTally(silent) && (
             <SheetAction
               icon={<ArrowBendUpLeft size={18} />}
@@ -167,6 +199,14 @@ export function MailRowSheet({
             onPress={run(() => onMute(item.id))}
           />
           <div className="my-1 h-px" style={{ background: "var(--border-subtle)" }} />
+          {!inSpam && (
+            <SheetAction
+              icon={<WarningOctagon size={18} />}
+              label="Signaler comme spam"
+              danger
+              onPress={run(() => onTriage(item.id, "spam"))}
+            />
+          )}
           <SheetAction
             icon={<Trash size={18} />}
             label="Supprimer"

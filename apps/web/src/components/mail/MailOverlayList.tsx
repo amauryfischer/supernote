@@ -4,7 +4,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Button, Tooltip } from "@supernote/ui";
 import { Checkbox } from "@supernote/ui";
-import { Star, DotsSixVertical, Sparkle, CaretDown, Checks, Clock, ListChecks, Trash, UsersThree, ArrowBendUpLeft, NotePencil, Snowflake } from "@phosphor-icons/react";
+import { Star, DotsSixVertical, Sparkle, CaretDown, Checks, Clock, ListChecks, Trash, UsersThree, ArrowBendUpLeft, NotePencil, Snowflake, CheckSquare, MinusSquare, Square } from "@phosphor-icons/react";
 import { displaySubject, type MailAnnotation } from "@/lib/mail-annotations";
 import { isUnsureTally, subjectTally, subjectTallyStamp } from "@/lib/mail-tour";
 import {
@@ -199,6 +199,8 @@ export function MailOverlayList({
   sections,
   onToggleSection,
   onMarkSectionRead,
+  onSelectThreads,
+  onRestoreRow,
   coolStages,
   ashedLabelId,
   menuRequest = 0,
@@ -290,6 +292,10 @@ export function MailOverlayList({
   onToggleSection?: (id: MailSectionId) => void;
   /** « Tout marquer lu » sur une section (ids des fils non lus). */
   onMarkSectionRead?: (threadIds: string[]) => void;
+  /** Coche (ou décoche) tous les fils d'une section, repliée ou non. */
+  onSelectThreads?: (threadIds: string[], on: boolean) => void;
+  /** Clic droit sur un fil en Spam ou en Corbeille : retour dans la boîte. */
+  onRestoreRow?: (row: OverlayRow) => void;
   /** Fils qui refroidissent (clé = threadId). Map stable : sa nouvelle identité redessine toutes les lignes. */
   coolStages?: ReadonlyMap<string, MailCool>;
   ashedLabelId?: string | null;
@@ -438,6 +444,8 @@ export function MailOverlayList({
                       first={v.index === 0}
                       onToggle={onToggleSection}
                       onMarkRead={onMarkSectionRead}
+                      selected={selectedThreadIds}
+                      onSelect={onSelectThreads}
                     />
                   ) : (
                     <MailRow row={entry.row} idx={entry.idx} shared={shared} />
@@ -456,6 +464,8 @@ export function MailOverlayList({
                   first={i === 0}
                   onToggle={onToggleSection}
                   onMarkRead={onMarkSectionRead}
+                  selected={selectedThreadIds}
+                  onSelect={onSelectThreads}
                 />
               ) : (
                 <MailRow
@@ -481,6 +491,7 @@ export function MailOverlayList({
           onTriage={onTriageRow}
           onMarkRead={onMarkRowRead}
           onApplyLabel={onApplyLabel}
+          onRestore={onRestoreRow}
           userLabels={userLabels}
         />
       )}
@@ -499,18 +510,26 @@ function MailSectionHeader({
   first,
   onToggle,
   onMarkRead,
+  selected,
+  onSelect,
 }: {
   marker: MailSectionMarker;
   /** Premier en-tête de la liste : pas de filet de séparation au-dessus. */
   first: boolean;
   onToggle?: (id: MailSectionId) => void;
   onMarkRead?: (threadIds: string[]) => void;
+  selected?: ReadonlySet<string>;
+  onSelect?: (threadIds: string[], on: boolean) => void;
 }) {
+  const picked = selected ? marker.threadIds.filter((id) => selected.has(id)).length : 0;
+  const allPicked = picked > 0 && picked === marker.threadIds.length;
+  const PickIcon = allPicked ? CheckSquare : picked > 0 ? MinusSquare : Square;
+  const pickLabel = `${allPicked ? "Désélectionner" : "Sélectionner"} « ${marker.title} »`;
   const openAsks = marker.collapsed && marker.id !== "pending" ? marker.threadIds.filter((id) => subjectTally(id)).length : 0;
   return (
     <div
       role="presentation"
-      className={`relative flex items-center gap-1 px-1 pb-1 ${first ? "pt-0.5" : "pt-3"}`}
+      className={`group/section relative flex items-center gap-1 px-1 pb-1 ${first ? "pt-0.5" : "pt-3"}`}
     >
       <span
         aria-hidden
@@ -566,6 +585,21 @@ function MailSectionHeader({
           <span className="text-[10.5px]">{marker.unread > 0 ? `/${marker.count}` : marker.count}</span>
         </span>
       </Button>
+      {selected && onSelect && marker.threadIds.length > 0 && (
+        <Tooltip content={pickLabel}>
+          <Button
+            variant="ghost"
+            size="icon"
+            className={`h-10 w-10 shrink-0 md:h-6 md:w-6 ${
+              selected.size > 0 ? "" : "opacity-0 focus-visible:opacity-100 group-hover/section:opacity-100"
+            }`}
+            aria-label={pickLabel}
+            onPress={() => onSelect(marker.threadIds, !allPicked)}
+          >
+            <PickIcon size={14} weight={picked > 0 ? "fill" : "regular"} aria-hidden style={{ color: picked > 0 ? "var(--accent)" : "var(--text-muted)" }} />
+          </Button>
+        </Tooltip>
+      )}
       {marker.unread > 0 && onMarkRead && (
         <Tooltip content={`Marquer « ${marker.title} » comme lu`}>
           <Button
@@ -1081,6 +1115,7 @@ function MailRowContextMenu({
   onTriage,
   onMarkRead,
   onApplyLabel,
+  onRestore,
   userLabels,
 }: {
   x: number;
@@ -1093,6 +1128,7 @@ function MailRowContextMenu({
   onTriage?: (row: OverlayRow, action: TriageAction, until?: number) => void;
   onMarkRead?: (row: OverlayRow, read: boolean) => void;
   onApplyLabel?: (threadId: string, labelId: string) => void;
+  onRestore?: (row: OverlayRow) => void;
   userLabels?: Map<string, string>;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -1139,6 +1175,8 @@ function MailRowContextMenu({
   const single = row.kind === "single" ? row.item : null;
   const unread = rowHasUnread(row);
   const starred = rowHasStar(row);
+  const inSpam = single?.labelIds.includes("SPAM") ?? false;
+  const inTrash = single?.labelIds.includes("TRASH") ?? false;
   const run = (fn: () => void) => {
     fn();
     onClose();
@@ -1217,6 +1255,13 @@ function MailRowContextMenu({
             />
           ))}
           <CtxSep />
+          {onRestore && (inSpam || inTrash) && (
+            <CtxItem
+              label={inSpam ? "Ce n'est pas un spam" : "Sortir de la corbeille"}
+              onClick={() => run(() => onRestore(row))}
+            />
+          )}
+          {!inSpam && <CtxItem label="Signaler comme spam" danger onClick={() => run(() => onTriage(row, "spam"))} />}
           <CtxItem label="Supprimer" danger onClick={() => run(() => onTriage(row, "delete"))} />
         </>
       )}

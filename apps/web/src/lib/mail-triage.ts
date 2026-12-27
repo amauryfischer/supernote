@@ -28,13 +28,14 @@
 import { modifyThreadLabels, trashThread, untrashThread } from "./gmail";
 
 /** Actions de triage exposées par la barre d'actions du thread. */
-export type TriageAction = "archive" | "snooze" | "delete";
+export type TriageAction = "archive" | "snooze" | "spam" | "delete";
 
 /** Sous-ensemble géré par mutation de labels (la corbeille a son propre endpoint). */
-type LabelTriageAction = "archive" | "snooze";
+type LabelTriageAction = Exclude<TriageAction, "delete">;
 
 /** Label système Gmail retiré pour « sortir de la boîte de réception ». */
 export const INBOX_LABEL = "INBOX";
+const SPAM_LABEL = "SPAM";
 
 /** Opérations de labels Gmail (forme attendue par `modifyThreadLabels`). */
 export interface LabelOps {
@@ -53,6 +54,8 @@ export function actionToLabelOps(action: LabelTriageAction): LabelOps {
     case "archive":
     case "snooze":
       return { addLabelIds: [], removeLabelIds: [INBOX_LABEL] };
+    case "spam":
+      return { addLabelIds: [SPAM_LABEL], removeLabelIds: [INBOX_LABEL] };
     default: {
       // Exhaustivité : si un nouveau membre d'union est ajouté sans branche,
       // TS lèvera une erreur ici (jamais atteint au runtime).
@@ -358,9 +361,9 @@ export async function applyTriage(
 // ─── Annulation (undo) d'un triage ────────────────────────────────────────────
 
 /**
- * Mappe une action de triage de labels (archive/snooze) sur les opérations
+ * Mappe une action de triage de labels (archive/snooze/spam) sur les opérations
  * de labels qui la DÉFONT : toutes ré-ajoutent `INBOX` (le thread revient en
- * boîte de réception) et ne retirent rien. PUR — symétrique d'`actionToLabelOps`.
+ * boîte de réception). PUR — symétrique d'`actionToLabelOps`.
  * Le store snooze (échéance locale) est purgé séparément par `undoTriage`.
  */
 export function undoLabelOps(action: LabelTriageAction): LabelOps {
@@ -368,6 +371,8 @@ export function undoLabelOps(action: LabelTriageAction): LabelOps {
     case "archive":
     case "snooze":
       return { addLabelIds: [INBOX_LABEL], removeLabelIds: [] };
+    case "spam":
+      return { addLabelIds: [INBOX_LABEL], removeLabelIds: [SPAM_LABEL] };
     default: {
       const never: never = action;
       throw new Error(`Action de triage inconnue : ${String(never)}`);

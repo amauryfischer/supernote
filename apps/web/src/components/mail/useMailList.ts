@@ -31,7 +31,7 @@ import {
   mirrorSearchThreads,
   MAIL_SYNC_PROGRESS_EVENT,
 } from "@/lib/mail-mirror";
-import { parseMailQuery } from "@/lib/mail-search";
+import { isEmptyQuery, parseMailQuery } from "@/lib/mail-search";
 import { syncMailbox, prefetchThreadBodies, PREFETCH_THREAD_COUNT } from "@/lib/mail-sync";
 import { buildMailOverlay, type OverlayRow } from "@/lib/mail-overlay";
 
@@ -83,9 +83,10 @@ export interface MailListApi {
   /**
    * Recherche INSTANTANÉE dans le mirror local (frappe au kilomètre). Renvoie
    * le nombre de fils trouvés, ou `null` si le mirror n'est pas disponible
-   * (l'appelant retombe alors sur la recherche Gmail à la validation).
+   * ou ne sait pas évaluer la requête (l'appelant retombe alors sur la
+   * recherche Gmail à la validation), `undefined` si une autre l'a remplacée.
    */
-  searchLocal: (rawQuery: string) => Promise<number | null>;
+  searchLocal: (rawQuery: string) => Promise<number | null | undefined>;
   /**
    * Enregistre un label fraîchement créé (classement automatique) dans la table
    * locale, pour que les lignes l'affichent sans attendre le prochain sync.
@@ -148,6 +149,7 @@ export function useMailList({
   // Anti-course : une réponse réseau plus lente qu'un souhait plus récent est
   // ignorée (jeton croissant par chargement).
   const loadReqRef = useRef(0);
+  const localReqRef = useRef(0);
 
   const rebuild = useCallback(
     (items: ThreadListItem[]) =>
@@ -218,6 +220,7 @@ export function useMailList({
   const loadList = useCallback(
     async (q: string) => {
       const reqId = ++loadReqRef.current;
+      ++localReqRef.current;
       setListError(null);
       onResetSelection();
 
@@ -331,11 +334,12 @@ export function useMailList({
   // la table des labels déjà chargée. Les résultats REMPLACENT les lignes sans
   // toucher à `cumItems` — quitter la recherche restaure la boîte sans refetch.
   const searchLocal = useCallback(
-    async (rawQuery: string): Promise<number | null> => {
-      if (!mirrorAvailable() || !accountId) return null;
+    async (rawQuery: string): Promise<number | null | undefined> => {
+      const reqId = ++localReqRef.current;
+      const parsed = parseMailQuery(rawQuery);
+      if (!mirrorAvailable() || !accountId || parsed.gmailOnly || isEmptyQuery(rawQuery)) return null;
       // Une relecture de fond encore en vol écraserait les résultats de recherche.
       ++loadReqRef.current;
-      const parsed = parseMailQuery(rawQuery);
       const nameToId = new Map<string, string>();
       for (const [id, name] of labelNames) nameToId.set(name.toLowerCase(), id);
       const labelIds = parsed.label.map((n) => nameToId.get(n) ?? n);
@@ -354,6 +358,7 @@ export function useMailList({
           ...(parsed.before !== undefined ? { before: parsed.before } : {}),
           limit: 200,
         });
+        if (reqId !== localReqRef.current) return undefined;
         // Pas de `computeVisible` ici : une recherche doit trouver AUSSI ce qui
         // est routé dans un groupe ou converti en tâche — sinon on cherche dans
         // une boîte amputée sans le dire.
@@ -363,7 +368,7 @@ export function useMailList({
         setListLoading(false);
         return items.length;
       } catch {
-        return null;
+        return reqId === localReqRef.current ? null : undefined;
       }
     },
     [accountId, labelNames, selfAddresses],

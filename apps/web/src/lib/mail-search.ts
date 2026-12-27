@@ -7,7 +7,9 @@
  * syntaxe Gmail — rien de propriétaire à réapprendre.
  *
  * Opérateurs reconnus : `from:` `to:` `subject:` `label:` `is:` `has:`
- * `after:` `before:`. Tout le reste est du texte libre.
+ * `after:` `before:`. Les autres opérateurs Gmail (`in:`, `newer_than:`…) ne
+ * sont pas évaluables sur le mirror : la requête attend Entrée (`gmailOnly`).
+ * Tout le reste est du texte libre.
  *
  * 100 % pur (hors historique, qui touche le localStorage explicitement).
  */
@@ -27,6 +29,8 @@ export interface ParsedMailQuery {
   /** Bornes de date (epoch ms), issues de `after:` / `before:`. */
   after?: number;
   before?: number;
+  /** Porte un opérateur que seul Gmail sait évaluer, ou encore en cours de frappe. */
+  gmailOnly: boolean;
 }
 
 /** Un filtre affiché sous forme de puce dans la barre de recherche. */
@@ -41,6 +45,12 @@ export interface QueryChip {
 
 const OPERATORS = ["from", "to", "subject", "label", "is", "has", "after", "before"] as const;
 type Operator = (typeof OPERATORS)[number];
+
+// Liste fermée : « Re: » ou « https://… » restent des mots cherchés tels quels.
+const GMAIL_OPERATORS = new Set<string>([
+  ...OPERATORS, "in", "cc", "bcc", "category", "deliveredto", "filename", "larger", "smaller", "size",
+  "list", "newer", "newer_than", "older", "older_than", "rfc822msgid",
+]);
 
 /**
  * Découpe une requête en jetons en respectant les guillemets
@@ -92,6 +102,7 @@ export function parseMailQuery(raw: string): ParsedMailQuery {
     isRead: false,
     isStarred: false,
     hasAttachment: false,
+    gmailOnly: false,
   };
   for (const token of tokenizeQuery(raw)) {
     const idx = token.indexOf(":");
@@ -102,6 +113,10 @@ export function parseMailQuery(raw: string): ParsedMailQuery {
     }
     const op = token.slice(0, idx).toLowerCase() as Operator;
     const value = unquote(token.slice(idx + 1)).trim();
+    if (GMAIL_OPERATORS.has(op.replace(/^-/, "")) && (!value || !OPERATORS.includes(op))) {
+      parsed.gmailOnly = true;
+      continue;
+    }
     if (!value || !OPERATORS.includes(op)) {
       const t = token.trim().toLowerCase();
       if (t) parsed.terms.push(t);
@@ -125,19 +140,23 @@ export function parseMailQuery(raw: string): ParsedMailQuery {
         if (v === "unread") parsed.isUnread = true;
         else if (v === "read") parsed.isRead = true;
         else if (v === "starred") parsed.isStarred = true;
+        else parsed.gmailOnly = true;
         break;
       }
       case "has":
         if (value.toLowerCase() === "attachment") parsed.hasAttachment = true;
+        else parsed.gmailOnly = true;
         break;
       case "after": {
         const t = parseDate(value);
         if (t !== undefined) parsed.after = t;
+        else parsed.gmailOnly = true;
         break;
       }
       case "before": {
         const t = parseDate(value);
         if (t !== undefined) parsed.before = t;
+        else parsed.gmailOnly = true;
         break;
       }
     }
@@ -156,7 +175,7 @@ export function queryChips(raw: string): QueryChip[] {
     }
     const op = token.slice(0, idx).toLowerCase();
     const value = unquote(token.slice(idx + 1));
-    if (!OPERATORS.includes(op as Operator) || !value) {
+    if (!GMAIL_OPERATORS.has(op.replace(/^-/, "")) || !value) {
       chips.push({ kind: "texte", value: unquote(token), token });
       continue;
     }
@@ -175,6 +194,24 @@ export function removeToken(raw: string, token: string): string {
 /** La requête ne contient-elle QUE des espaces / rien d'exploitable ? PUR. */
 export function isEmptyQuery(raw: string): boolean {
   return tokenizeQuery(raw).length === 0;
+}
+
+// ── Boîtes Gmail ────────────────────────────────────────────────────────────
+
+export type MailFolderId = "sent" | "drafts" | "spam" | "trash" | "all";
+
+/** Boîtes ouvertes d'un clic, chacune étant une recherche Gmail ordinaire. */
+export const MAIL_FOLDERS: ReadonlyArray<{ id: MailFolderId; label: string; query: string }> = [
+  { id: "sent", label: "Envoyés", query: "in:sent" },
+  { id: "drafts", label: "Brouillons", query: "in:drafts" },
+  { id: "spam", label: "Spam", query: "in:spam" },
+  { id: "trash", label: "Corbeille", query: "in:trash" },
+  { id: "all", label: "Tous les messages", query: "-in:spam -in:trash" },
+];
+
+/** Boîte correspondant exactement à une requête, tapée ou choisie au menu. PUR. */
+export function mailFolderOf(query: string) {
+  return MAIL_FOLDERS.find((f) => f.query === query.trim().toLowerCase());
 }
 
 // ── Suggestions d'opérateurs ────────────────────────────────────────────────
