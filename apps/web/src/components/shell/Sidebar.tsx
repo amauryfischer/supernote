@@ -5,6 +5,7 @@ import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { useNotifications } from "@supernote/notifications/renderer";
 import { useTranslations } from "next-intl";
+import { HeldKeys } from "@/components/command/HeldKeys";
 import { useColdCount } from "@/components/cooling/useColdCount";
 import { useVault, type RecentVault } from "@/lib/pwa/PwaVaultSetup";
 import { VaultSwitcherList } from "./VaultSwitcherList";
@@ -27,7 +28,7 @@ const NotificationCenter = dynamic(
     import("@supernote/notifications/renderer").then((m) => ({
       default: m.NotificationCenter,
     })),
-  { ssr: false },
+  { ssr: false, loading: HeldKeys },
 );
 
 export const Sidebar = memo(function Sidebar() {

@@ -234,8 +234,8 @@ export interface EmailThreadHandle {
   toggleStar: () => void;
   /** Marque le fil non lu (raccourci `n`). */
   markUnread: () => void;
-  /** Pré-remplit un transfert dans le composeur (raccourci `f`). */
-  forward: () => void;
+  /** Pré-remplit un transfert dans le composeur (raccourci `f`) ; tenue une fois la rédaction ouverte. */
+  forward: () => Promise<void>;
   /** Range le fil dans un quadrant de la matrice (raccourcis `1`–`4`). */
   fileTodo: (quadrant: EisenhowerQuadrant) => void;
 }
@@ -1391,7 +1391,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
       openLabelPicker: openPicker,
       toggleStar: () => void onToggleStar(),
       markUnread: () => void onMarkUnread(),
-      forward: () => void onForwardClick(),
+      forward: onForwardClick,
       fileTodo: (quadrant) => void convertToTodo(quadrant),
     }),
     // `openPicker` / `onForwardClick` / `onToggleStar` / `onMarkUnread` sont
