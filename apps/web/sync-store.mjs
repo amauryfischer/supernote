@@ -100,15 +100,24 @@ const latestOpSql = (table, p1, p2) =>
   `SELECT seq, opid, clientid, kind, entityid, ts, payload FROM ${table}
     WHERE seq = (SELECT seq FROM ${table} WHERE vault = ${p1} AND entityid = ${p2} ORDER BY ts DESC, seq DESC LIMIT 1)`;
 
+const IS_MAIL_RETURN = `substr(entityid, 1, 4) = 'mrt_'`;
+
+/** Purge générale : la dernière op arrivée de chaque entité reste. Les échéances ont leur propre règle, `compactReturnsSql`. */
+const compactSql = (table, cutoff) =>
+  `DELETE FROM ${table}
+    WHERE createdat < ${cutoff}
+      AND NOT ${IS_MAIL_RETURN}
+      AND seq NOT IN (SELECT MAX(seq) FROM ${table} GROUP BY vault, entityid)`;
+
 /**
- * Purge des versions dépassées. Même gagnant que `syncApplyOps` (lib/vault-worker/sync-routes.ts) : date la plus haute
+ * Purge des versions dépassées d'une échéance. Même gagnant que `syncApplyOps` (lib/vault-worker/sync-routes.ts) : date la plus haute
  * (`updatedAt` du payload, sinon `ts`), puis dernière arrivée. Par `seq` seul, une vieille version repoussée par un
  * appareil qui se ré-amorce effacerait une suppression.
  * Dates comparées en texte ISO : une date illisible ne fait pas échouer la passe, elle laisse l'entité intacte.
  * La dernière op du salon reste, sinon `headSeq` recule sous les appareils qui l'attendent.
  * Tout se passe en SQL : le volume vient aussi de salons libres, il ne doit pas entrer en mémoire ici.
  */
-const compactSql = (table, { updatedAt, isIso, tsIso, collate = "" }, cutoff) =>
+const compactReturnsSql = (table, { updatedAt, isIso, tsIso, collate = "" }, cutoff) =>
   `DELETE FROM ${table} WHERE seq IN (
      SELECT seq FROM (
        SELECT seq, createdat,
@@ -121,8 +130,8 @@ const compactSql = (table, { updatedAt, isIso, tsIso, collate = "" }, cutoff) =>
                  FROM (SELECT seq, vault, entityid, createdat, ts, ${updatedAt} AS updatedat,
                               (SELECT MAX(h.seq) FROM ${table} h WHERE h.vault = o.vault) AS head
                          FROM ${table} o
-                        WHERE (kind = 'delete' OR payload IS NOT NULL)
-                          AND (vault, entityid) IN (SELECT vault, entityid FROM ${table} GROUP BY vault, entityid
+                        WHERE ${IS_MAIL_RETURN} AND (kind = 'delete' OR payload IS NOT NULL)
+                          AND (vault, entityid) IN (SELECT vault, entityid FROM ${table} WHERE ${IS_MAIL_RETURN} GROUP BY vault, entityid
                                                      HAVING COUNT(*) > 1 AND MIN(createdat) < ${cutoff})) AS ops) AS dated) AS ranked
       WHERE place > 1 AND unreadable = 0 AND seq <> head AND createdat < ${cutoff})`;
 const SQLITE_DATES = {
@@ -139,7 +148,6 @@ const PG_DATES = {
 };
 
 // Lu toutes les 30 s par le planificateur : même prédicat que l'index partiel, sans quoi il ne sert pas.
-const IS_MAIL_RETURN = `substr(entityid, 1, 4) = 'mrt_'`;
 // ⚠️ Sans ces bornes, un inconnu remplit la mémoire du serveur : seuls comptent les salons qui ont prouvé un compte Gmail.
 const MAX_RETURNS = 1000; // par salon et par sens (à venir, retirées), les plus récentes ; au-delà, l'app ouverte s'en charge
 const MAX_RETURN_CHARS = 20_000;
@@ -220,7 +228,8 @@ async function createSqliteStore() {
   const headStmt = db.prepare(`SELECT COALESCE(MAX(seq), 0) AS head FROM op WHERE vault = ?`);
   const latestStmt = db.prepare(latestOpSql("op", "?", "?"));
   const mailReturnsStmt = db.prepare(mailReturnsSql("op"));
-  const compactStmt = db.prepare(compactSql("op", SQLITE_DATES, "@cutoff"));
+  const compactStmt = db.prepare(compactSql("op", "@cutoff"));
+  const compactReturnsStmt = db.prepare(compactReturnsSql("op", SQLITE_DATES, "@cutoff"));
   const listVaultsStmt = db.prepare(listVaultsSql("op"));
   const getPwStmt = db.prepare(`SELECT value FROM meta WHERE key = ?`);
   const claimPwStmt = db.prepare(`INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)`);
@@ -288,7 +297,7 @@ async function createSqliteStore() {
       return r ? rowToStoredOp(r) : null;
     },
     mailReturns: async () => mailReturnsStmt.all().map(rowToMailReturn),
-    compact: async (cutoffMs) => compactStmt.run({ cutoff: cutoffMs }).changes,
+    compact: async (cutoffMs) => compactStmt.run({ cutoff: cutoffMs }).changes + compactReturnsStmt.run({ cutoff: cutoffMs }).changes,
     listVaults: async () => listVaultsStmt.all().map(rowToVaultSummary),
     getVaultPassword: async (vault) => getPwStmt.get(PW_PREFIX + vault)?.value ?? null,
     claimVaultPassword: async (vault, record) => claimPassword(vault, record),
@@ -424,8 +433,11 @@ async function createPgStore(url) {
     },
     mailReturns: async () => (await pool.query(mailReturnsSql("sync_op"))).rows.map(rowToMailReturn),
     compact: async (cutoffMs) => {
-      const res = await pool.query(compactSql("sync_op", PG_DATES, "$1"), [cutoffMs]);
-      return res.rowCount ?? 0;
+      const purged = await Promise.all([
+        pool.query(compactSql("sync_op", "$1"), [cutoffMs]),
+        pool.query(compactReturnsSql("sync_op", PG_DATES, "$1"), [cutoffMs]),
+      ]);
+      return purged.reduce((n, res) => n + (res.rowCount ?? 0), 0);
     },
     listVaults: async () => {
       const res = await pool.query(listVaultsSql("sync_op"));

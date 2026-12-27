@@ -469,7 +469,7 @@ export function buildMailRoutes(
     const existing = row(db.exec(`SELECT fields, sourceVaultId, updatedAt FROM entity WHERE id = ?`, [entityId]));
     if (!existing) return;
     const sourceVaultId = returnSource(typeId, existing);
-    const deletedAt = nextTs(db, entityId, sourceVaultId);
+    const deletedAt = typeId === MAIL_RETURN_TYPE_ID ? nextTs(db, entityId, sourceVaultId) : now();
     db.run(`DELETE FROM entity WHERE id = ?`, [entityId]);
     tombstoneAdd(db, entityId, sourceVaultId, deletedAt);
     const previous = { id: entityId, typeId, fields: parseFields(existing["fields"]), sourceVaultId, updatedAt: existing["updatedAt"] };
@@ -483,7 +483,7 @@ export function buildMailRoutes(
     const { typeId, entityId, filePath, base } = target;
     const existing = row(db.exec(`SELECT id, fields, filePath, sourceVaultId FROM entity WHERE id = ?`, [entityId]));
     const sourceVaultId = returnSource(typeId, existing);
-    const ts = nextTs(db, entityId, sourceVaultId);
+    const ts = typeId === MAIL_RETURN_TYPE_ID ? nextTs(db, entityId, sourceVaultId) : now();
     if (existing) {
       const oldFields: Record<string, unknown> = (() => {
         try { return JSON.parse((existing["fields"] as string) || "{}"); } catch { return {}; }
