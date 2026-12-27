@@ -730,6 +730,8 @@ export function buildMailRoutes(
     }
 
     for (const group of messages ?? []) {
+      // Fil sorti du miroir pendant la lecture : ses messages resteraient orphelins.
+      if (!row(db.exec(`SELECT id FROM mail_thread WHERE accountId = ? AND id = ?`, [accountId, group.threadId]))) continue;
       // Replace the thread's message set wholesale (Gmail returns the full thread).
       db.run(`DELETE FROM mail_message WHERE accountId = ? AND threadId = ?`, [
         accountId,
@@ -764,11 +766,11 @@ export function buildMailRoutes(
         );
         messagesUpserted++;
       }
-      // Mark the thread fully mirrored + refresh its union labels.
+      // Labels laissés tels quels : lus avant un geste fait entre-temps, ils ramèneraient le fil archivé.
       db.run(
-        `UPDATE mail_thread SET messagesLoaded = 1, labelIds = ?, updatedAt = ?
+        `UPDATE mail_thread SET messagesLoaded = 1, updatedAt = ?
            WHERE accountId = ? AND id = ?`,
-        [JSON.stringify(group.labelIds), ts, accountId, group.threadId],
+        [ts, accountId, group.threadId],
       );
     }
 

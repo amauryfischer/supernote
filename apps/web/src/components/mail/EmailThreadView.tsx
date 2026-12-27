@@ -2535,7 +2535,7 @@ function ColorMenu({
 }
 
 // Alpha plutôt que luminosité fixe : la même teinte reste lisible en clair et en sombre.
-function senderTint(key: string): { bg: string; border: string; ink: string } {
+export function senderTint(key: string): { bg: string; border: string; ink: string } {
   const h = senderHue(key);
   return { bg: `hsl(${h} 70% 50% / 0.14)`, border: `hsl(${h} 70% 50% / 0.35)`, ink: `color-mix(in oklab, hsl(${h} 65% 48%) 70%, var(--text-primary))` };
 }
