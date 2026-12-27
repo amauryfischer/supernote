@@ -16,15 +16,13 @@
 import { useEffect, useRef } from "react";
 import { useToast } from "@supernote/ui";
 import { useSettings } from "@/components/settings/SettingsContext";
-import { GmailAuthError, sendMessage, sendReply } from "@/lib/gmail";
+import { GmailAuthError } from "@/lib/gmail";
 import {
   dueOutgoing,
-  cancelOutgoing,
-  recordFailure,
+  flushOutgoing,
   loadOutgoing,
   MAIL_OUTGOING_EVENT,
   MAIL_SENT_EVENT,
-  type OutgoingMessage,
 } from "@/lib/mail-outgoing";
 
 /** Intervalle de vidange (ms). */
@@ -43,34 +41,6 @@ export function MailOutgoingRunner() {
   useEffect(() => {
     if (!clientId || !connected) return undefined;
 
-    const send = async (m: OutgoingMessage) => {
-      if (m.kind === "reply" && m.threadId) {
-        await sendReply(clientId, {
-          threadId: m.threadId,
-          ...(m.from ? { from: m.from } : {}),
-          to: m.to,
-          ...(m.cc?.length ? { cc: m.cc } : {}),
-          ...(m.bcc?.length ? { bcc: m.bcc } : {}),
-          subject: m.subject,
-          body: m.body,
-          ...(m.html ? { html: m.html } : {}),
-          ...(m.inReplyTo ? { inReplyTo: m.inReplyTo } : {}),
-          ...(m.references ? { references: m.references } : {}),
-          ...(m.attachments?.length ? { attachments: m.attachments } : {}),
-        });
-        return;
-      }
-      await sendMessage(clientId, {
-        to: m.to,
-        ...(m.cc?.length ? { cc: m.cc } : {}),
-        ...(m.bcc?.length ? { bcc: m.bcc } : {}),
-        subject: m.subject,
-        body: m.body,
-        ...(m.html ? { html: m.html } : {}),
-        ...(m.attachments?.length ? { attachments: m.attachments } : {}),
-      });
-    };
-
     const tick = () => {
       // Onglet en arrière-plan : on laisse passer (les timers y sont bridés,
       // et une requête OAuth silencieuse peut échouer). Le tour suivant, à la
@@ -80,17 +50,15 @@ export function MailOutgoingRunner() {
       for (const m of due) {
         if (inFlightRef.current.has(m.id)) continue;
         inFlightRef.current.add(m.id);
-        void send(m)
-          .then(() => {
-            cancelOutgoing(m.id); // sorti de la file : c'est parti
+        void flushOutgoing(clientId, m.id)
+          .then((sent) => {
+            if (!sent) return;
             window.dispatchEvent(new CustomEvent(MAIL_SENT_EVENT, { detail: { threadId: m.threadId } }));
             toastRef.current({ title: "Message envoyé", variant: "success" });
           })
           .catch((err: unknown) => {
-            // Jamais parti : il attend la reconnexion sans brûler ses tentatives.
             if (err instanceof GmailAuthError) return;
             const msg = err instanceof Error ? err.message : String(err);
-            recordFailure(m.id, msg);
             const still = loadOutgoing().find((x) => x.id === m.id);
             if (still?.failed) {
               toastRef.current({

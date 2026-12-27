@@ -6,6 +6,7 @@
 
 import type { EmailThread, EmailMessage, EmailAddress } from "./gmail";
 import { classifyBubble } from "./gmail";
+import { messageText } from "./mail-html";
 import { dedupeEmails } from "./mail-recipients";
 
 /** Préfixe « Re: » si absent (insensible à la casse, tolère les espaces). */
@@ -60,8 +61,8 @@ export function pickReplyTo(thread: EmailThread, selfEmail?: string): string {
 }
 
 /**
- * « Répondre à tous » : agrège TOUS les participants (From + To) de TOUT le fil,
- * sauf soi-même, dédupliqués (insensible à la casse). Le destinataire principal
+ * « Répondre à tous » : agrège TOUS les participants (From + To + Cc) de TOUT le
+ * fil, sauf soi-même (alias compris), dédupliqués (insensible à la casse). Le destinataire principal
  * (`to`) est celui de la réponse simple (`pickReplyTo`) ; tous les autres
  * participants passent en copie (`cc`). Si `pickReplyTo` est vide (fil sans
  * adresse exploitable), `to` reste "" et `cc` reprend tous les participants.
@@ -70,8 +71,9 @@ export function pickReplyTo(thread: EmailThread, selfEmail?: string): string {
 export function pickReplyAll(
   thread: EmailThread,
   selfEmail?: string,
+  aliases: readonly string[] = [],
 ): { to: string; cc: string[] } {
-  const self = (selfEmail ?? "").toLowerCase();
+  const self = new Set([selfEmail ?? "", ...aliases].map((e) => e.trim().toLowerCase()));
   const primary = pickReplyTo(thread, selfEmail);
   const primaryKey = primary.toLowerCase();
   // Collecte de toutes les adresses From/To/Cc du fil, dans l'ordre d'apparition.
@@ -83,7 +85,7 @@ export function pickReplyAll(
   }
   const everyone = dedupeEmails(all.map((a) => a.email)).filter((e) => {
     const k = e.toLowerCase();
-    return k !== self && k !== primaryKey;
+    return !self.has(k) && k !== primaryKey;
   });
   return { to: primary, cc: everyone };
 }
@@ -91,7 +93,7 @@ export function pickReplyAll(
 /**
  * Corps cité d'un message pour une réponse : ligne d'attribution
  * « Le <date locale>, <nom ou email> a écrit : » puis chaque ligne du corps
- * préfixée « > ». Le corps est `bodyText` (sinon `snippet`). Date formatée en
+ * préfixée « > ». Le corps est le texte entier du message (cf. `messageText`). Date formatée en
  * locale via `toLocaleString` ; absente/illisible → omise. Pur, testable.
  */
 export function buildQuotedBody(message: EmailMessage): string {
@@ -99,8 +101,7 @@ export function buildQuotedBody(message: EmailMessage): string {
   const ts = message.date ? Date.parse(message.date) : NaN;
   const when = Number.isNaN(ts) ? "" : new Date(ts).toLocaleString("fr-FR");
   const attribution = when ? `Le ${when}, ${who} a écrit :` : `${who} a écrit :`;
-  const source = message.bodyText || message.snippet || "";
-  const quoted = source
+  const quoted = messageText(message)
     .split("\n")
     .map((line) => (line ? `> ${line}` : ">"))
     .join("\n");

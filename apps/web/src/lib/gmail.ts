@@ -142,6 +142,8 @@ export interface EmailAttachment {
   messageId: string;
   /** Image embarquée dans le corps (`Content-ID`) : logo de signature, capture collée… */
   inline?: boolean;
+  /** `Content-ID` sans chevrons : le corps HTML y fait référence par `cid:`. */
+  contentId?: string;
 }
 
 export interface EmailMessage {
@@ -150,7 +152,7 @@ export interface EmailMessage {
   subject: string;
   from: EmailAddress;
   to: EmailAddress[];
-  /** Absent des fils relus depuis le miroir local (colonne non stockée) : seule la lecture live le porte. */
+  /** Absent : message mirrorré avant que les copies soient gardées (cf. `ccKnown`). */
   cc?: EmailAddress[];
   date: string; // ISO, "" si non parsable
   snippet: string;
@@ -365,24 +367,29 @@ function findHtml(part: GmailPart | undefined): string | undefined {
 
 /**
  * Collecte récursivement les pièces jointes d'un arbre de parts : toute part
- * dotée d'un `filename` non vide ET d'un `body.attachmentId` (les pièces jointes
- * "vraies", par opposition aux corps text/plain ou html inline). On ne descend
+ * dotée d'un `body.attachmentId`, hors corps texte ou HTML sans nom de fichier. On ne descend
  * jamais dans le contenu : `data` n'est pas exposé (téléchargé à la demande).
  * Pur, testable.
  */
 function collectAttachments(part: GmailPart | undefined, messageId: string): EmailAttachment[] {
   if (!part) return [];
   const out: EmailAttachment[] = [];
-  const filename = (part.filename ?? "").trim();
+  const mime = part.mimeType ?? "";
+  // Une image collée ou un mail joint arrivent souvent sans nom : les taire les perdrait au transfert.
+  const filename =
+    (part.filename ?? "").trim() ||
+    (/^text\/(plain|html)$/.test(mime) ? "" : mime === "message/rfc822" ? "message.eml" : `piece-jointe.${mime.split("/")[1] || "bin"}`);
   const attachmentId = part.body?.attachmentId;
   if (filename && attachmentId) {
+    const contentId = header(part, "Content-ID").trim().replace(/^<|>$/g, "");
     out.push({
       filename,
       mimeType: part.mimeType ?? "application/octet-stream",
       size: part.body?.size ?? 0,
       attachmentId,
       messageId,
-      ...((part.mimeType ?? "").startsWith("image/") && header(part, "Content-ID") ? { inline: true } : {}),
+      ...(contentId ? { contentId } : {}),
+      ...(mime.startsWith("image/") && contentId ? { inline: true } : {}),
     });
   }
   for (const sub of part.parts ?? []) {
@@ -442,6 +449,14 @@ export interface EmailThread {
   messages: EmailMessage[];
   /** Union dédupliquée des labelIds de tous les messages du thread. */
   labelIds: string[];
+}
+
+/**
+ * Les copies de tous les messages sont-elles connues ? Sinon la liste « à tous »
+ * est incomplète : le fil vient d'un miroir écrit avant que `cc` y soit gardé.
+ */
+export function ccKnown(thread: EmailThread): boolean {
+  return thread.messages.every((m) => m.cc !== undefined);
 }
 
 /** Union dédupliquée des labelIds d'un ensemble de messages (pur, testable). */
@@ -1492,6 +1507,13 @@ function wrapBase64(b64: string): string {
   return out.join("\r\n");
 }
 
+/** Encodage + contenu d'une part texte. SMTP limite les lignes à 998 octets : un gabarit transféré les dépasse et serait coupé en route. */
+function textLines(content: string): string[] {
+  return /[^\n]{300}/.test(content)
+    ? ["Content-Transfer-Encoding: base64", "", wrapBase64(bytesToBase64(new TextEncoder().encode(content)))]
+    : ["Content-Transfer-Encoding: 8bit", "", content];
+}
+
 /**
  * Neutralise une valeur d'en-tête : retire CR, LF et caractères de contrôle pour
  * empêcher l'injection d'en-têtes (CRLF injection). Critique car certaines
@@ -1565,7 +1587,7 @@ export function buildRawMessage(input: {
 
   if (fileParts.length === 0 && inlineParts.length === 0 && !html) {
     // Chemin historique mono-part : aucune régression sur l'envoi simple.
-    return [...headers, 'Content-Type: text/plain; charset="UTF-8"', "", input.body].join("\r\n");
+    return [...headers, 'Content-Type: text/plain; charset="UTF-8"', ...textLines(input.body)].join("\r\n");
   }
 
   /** Lignes d'une part fichier (jointe ou inline selon `contentId`). */
@@ -1586,24 +1608,17 @@ export function buildRawMessage(input: {
   /** Corps « texte (+ HTML) », éventuellement en multipart/alternative. */
   const bodyBlock = (): { contentType: string; lines: string[] } => {
     if (!html) {
-      return {
-        contentType: 'text/plain; charset="UTF-8"',
-        lines: ["Content-Transfer-Encoding: 8bit", "", input.body],
-      };
+      return { contentType: 'text/plain; charset="UTF-8"', lines: textLines(input.body) };
     }
     const b = makeBoundary();
     const lines = [
       "",
       `--${b}`,
       'Content-Type: text/plain; charset="UTF-8"',
-      "Content-Transfer-Encoding: 8bit",
-      "",
-      input.body,
+      ...textLines(input.body),
       `--${b}`,
       'Content-Type: text/html; charset="UTF-8"',
-      "Content-Transfer-Encoding: 8bit",
-      "",
-      html,
+      ...textLines(html),
       `--${b}--`,
     ];
     return { contentType: `multipart/alternative; boundary="${b}"`, lines };
@@ -1737,6 +1752,7 @@ export async function sendReply(
 export async function sendMessage(
   clientId: string,
   input: {
+    from?: string;
     to?: string | string[];
     cc?: string | string[];
     bcc?: string | string[];
@@ -1828,10 +1844,12 @@ export async function fetchOutgoingAttachment(
   attachment: EmailAttachment,
 ): Promise<OutgoingAttachment & { size: number }> {
   const { data } = await fetchAttachment(clientId, attachment.messageId, attachment.attachmentId);
+  if (!data) throw new Error(`${attachment.filename} : contenu vide`);
   return {
     filename: attachment.filename || "piece-jointe",
     mimeType: attachment.mimeType || "application/octet-stream",
     base64: data.replace(/-/g, "+").replace(/_/g, "/"),
     size: attachment.size,
+    ...(attachment.contentId ? { contentId: attachment.contentId } : {}),
   };
 }

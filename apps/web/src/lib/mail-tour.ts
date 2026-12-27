@@ -21,7 +21,7 @@ const key = (a: EmailAddress) => a.email.trim().toLowerCase();
 /**
  * Qui a répondu à une demande que j'ai adressée à plusieurs personnes.
  * La demande est mon premier message à au moins deux destinataires : quelqu'un qui a écrit
- * avant elle n'y a pas répondu. `cc` n'est pas relu depuis le miroir, seul `to` compte.
+ * avant elle n'y a pas répondu. Seul `to` compte : une personne en copie n'est pas interrogée.
  * `null` s'il n'y a pas de telle demande.
  */
 export function tourDeTable(threads: readonly EmailThread[], selfEmails: readonly string[]): TourDeTable | null {

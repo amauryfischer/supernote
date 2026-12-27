@@ -25,6 +25,7 @@ export const EmailAttachmentSchema = z.object({
   attachmentId: z.string(),
   messageId: z.string(),
   inline: z.boolean().optional(),
+  contentId: z.string().optional(),
 });
 
 // ── Row shapes (mirror → client) ────────────────────────────────────────────
@@ -55,6 +56,8 @@ export const MailMessageRowSchema = z.object({
   subject: z.string(),
   from: EmailAddressSchema,
   to: z.array(EmailAddressSchema),
+  /** Absent : message mirrorré avant que les copies soient gardées, à relire chez Gmail. */
+  cc: z.array(EmailAddressSchema).optional(),
   date: z.string(),
   snippet: z.string(),
   bodyText: z.string(),
@@ -218,7 +221,8 @@ export const SyncUpsertInput = z.object({
     .array(
       z.object({
         threadId: z.string(),
-        labelIds: z.array(z.string()),
+        /** Absent : les labels du miroir (peut-être modifiés entre-temps) restent. */
+        labelIds: z.array(z.string()).optional(),
         items: z.array(MailMessageInputSchema),
       }),
     )

@@ -24,6 +24,7 @@ import {
   getThreadSummaries,
   searchThreadsPage,
   listLabels,
+  ccKnown,
   getThread,
   getThreadsFull,
   modifyThreadLabels,
@@ -275,25 +276,29 @@ const threadFetchInFlight = new Map<string, Promise<EmailThread>>();
  * immédiatement — la persistance mirror part en tâche de fond, l'affichage n'attend
  * pas l'écriture worker. En mode dégradé (pas de mirror), fetch Gmail direct.
  * `onCached` reçoit ce que le miroir a déjà d'un fil incomplet, avant la lecture Gmail.
+ *
+ * `withCc` relit aussi un fil complet dont les copies manquent (`ccKnown`). À réserver
+ * au fil qu'on lit : en tâche de fond, tout l'ancien miroir serait relu (quota).
  */
 export async function ensureThread(
   clientId: string,
   accountId: string,
   threadId: string,
-  opts: { refresh?: boolean; priority?: GmailPriority; onCached?: (t: EmailThread) => void } = {},
+  opts: { refresh?: boolean; withCc?: boolean; priority?: GmailPriority; onCached?: (t: EmailThread) => void } = {},
 ): Promise<EmailThread> {
   const canMirror = mirrorAvailable() && !!accountId;
   let cached: { thread: EmailThread; complete: boolean } | null = null;
   if (canMirror) {
     cached = await mirrorGetThread(accountId, threadId).catch(() => null);
-    if (cached?.complete && !opts.refresh) return cached.thread;
+    const usable = (c: typeof cached) => c?.complete && (!opts.withCc || ccKnown(c.thread));
+    if (cached && usable(cached) && !opts.refresh) return cached.thread;
     if (cached && cached.thread.messages.length > 0) opts.onCached?.(cached.thread);
     // Lecture d'avance déjà partie : la doubler coûterait 120 unités. Bornée, elle peut attendre le quota.
     const ahead = opts.refresh ? undefined : prefetching.get(`${accountId}:sync:${threadId}`);
     if (ahead) {
       await Promise.race([ahead.catch(() => undefined), new Promise((r) => setTimeout(r, AHEAD_WAIT_MS))]);
       cached = await mirrorGetThread(accountId, threadId).catch(() => null);
-      if (cached?.complete) return cached.thread;
+      if (cached && usable(cached)) return cached.thread;
     }
   }
 
@@ -319,7 +324,6 @@ export async function ensureThread(
         messages: [
           {
             threadId,
-            labelIds: t.labelIds,
             items: t.messages.map((m) => ({
               ...m,
               // EmailMessage carries no per-message labels; fill with the thread
@@ -378,12 +382,18 @@ export async function prefetchThreadBodies(
       if (cached && !cached.complete) toFetch.push(id);
     }
     for (let i = 0; i < toFetch.length; i += PREFETCH_SLICE) {
-      const { items } = await getThreadsFull(clientId, toFetch.slice(i, i + PREFETCH_SLICE), priority);
+      const slice = toFetch.slice(i, i + PREFETCH_SLICE);
+      // Un voisin n'attend pas la file des lots, un à la fois : il arriverait après son ouverture.
+      const items =
+        priority === "idle"
+          ? (await getThreadsFull(clientId, slice, priority)).items
+          : (await Promise.allSettled(slice.map((id) => getThread(clientId, id, priority)))).flatMap((r) =>
+              r.status === "fulfilled" ? [r.value] : [],
+            );
       await trpcVanillaClient.mail.syncUpsert.mutate({
         accountId,
         messages: items.map((t) => ({
           threadId: t.id,
-          labelIds: t.labelIds,
           items: t.messages.map((m) => ({ ...m, labelIds: t.labelIds, internalDate: Date.parse(m.date) || 0 })),
         })),
       });

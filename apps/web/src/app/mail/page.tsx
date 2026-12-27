@@ -79,7 +79,7 @@ import { MailBulkBar } from "@/components/mail/MailBulkBar";
 import { LabelPicker } from "@/components/mail/LabelPicker";
 import { usePullToRefresh } from "@/components/mail/usePullToRefresh";
 import { SwipeableRow, type SwipeAction } from "@/components/mail/SwipeableRow";
-import type { ForwardThread } from "@/lib/mail-forward";
+import type { ForwardPrefill } from "@/lib/mail-forward";
 import { useMailKeyboard } from "@/components/mail/useMailKeyboard";
 import { ActiveTunnel, CampfireTunnel } from "@/components/tunnel/Tunnel";
 import type { TunnelEntry } from "@/components/tunnel/useTunnelQueue";
@@ -469,12 +469,10 @@ export default function MailPage() {
     return () => window.removeEventListener(MAIL_RULES_EVENT, refresh);
   }, []);
   // Valeurs initiales du compose (transfert → objet/corps pré-remplis).
-  const [composeInitial, setComposeInitial] = useState<{
-    to?: string;
-    subject: string;
-    body: string;
-    thread?: ForwardThread;
+  const [composeInitial, setComposeInitial] = useState<Omit<ForwardPrefill, "attachments"> & {
     attachments?: PendingAttachment[];
+    /** Pièces du message transféré qui n'ont pas pu être reprises. */
+    missing?: string[];
     restore?: ComposeRestore;
   }>({ subject: "", body: "" });
   // Annonce vocale (lecteurs d'écran) du résultat de la dernière action.
@@ -502,33 +500,25 @@ export default function MailPage() {
   const forwardBusyRef = useRef(false);
   const [forwardLoading, setForwardLoading] = useState(false);
   const handleForward = useCallback(
-    async ({
-      attachments = [],
-      ...prefill
-    }: { to?: string; subject: string; body: string; thread?: ForwardThread; attachments?: EmailAttachment[] }) => {
+    async ({ attachments = [], ...prefill }: ForwardPrefill) => {
       // Un second déclenchement réinitialiserait le composeur déjà ouvert sur le premier.
       if (forwardBusyRef.current) return;
-      let forwarded: PendingAttachment[] = [];
+      let taken: PendingAttachment[] = [];
+      let missing: string[] = [];
       if (attachments.length > 0 && clientId) {
         forwardBusyRef.current = true;
         setForwardLoading(true);
-        // Une pièce illisible ne bloque pas le transfert : il part sans elle.
+        // Une pièce illisible ne bloque pas le transfert : le composeur le dit avant l'envoi.
         const fetched = await Promise.allSettled(attachments.map((a) => fetchOutgoingAttachment(clientId, a)));
-        forwarded = fetched.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+        taken = fetched.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+        missing = attachments.filter((_, i) => fetched[i]?.status === "rejected").map((a) => a.filename);
         forwardBusyRef.current = false;
         setForwardLoading(false);
-        if (forwarded.length < attachments.length) {
-          toast({
-            title: `${attachments.length - forwarded.length} pièce(s) jointe(s) non reprise(s)`,
-            description: "Le transfert part sans elles : rejoins-les à la main.",
-            variant: "danger",
-          });
-        }
       }
-      setComposeInitial({ ...prefill, attachments: forwarded });
+      setComposeInitial({ ...prefill, attachments: taken, missing });
       setComposeOpen(true);
     },
-    [clientId, toast],
+    [clientId],
   );
 
   // Action « créer » → FAB sur mobile ; masqué dans un fil, où il couvrirait
@@ -2038,10 +2028,11 @@ export default function MailPage() {
   // ── Réponse envoyée : re-fetch fil + liste ─────────────────────────────────
   // Pas de loadList : il vide la sélection, le fil se fermait puis se rouvrait vide à chaque envoi.
   // shortcut: refreshList relit la boîte de réception, d'où le garde idle ; une liste de recherche garde sa ligne d'avant jusqu'à la prochaine recherche.
-  const handleReplied = useCallback(() => {
+  const handleReplied = useCallback((sentIn: string | undefined) => {
     if (refreshStateRef.current.idle) void refreshList();
-    const id = selectedThreadId;
-    if (!id) return;
+    const id = thread?.id;
+    // Un autre fil a pu s'ouvrir depuis l'envoi : relire celui-là couperait son chargement pour rien.
+    if (!id || id !== sentIn) return;
     const reqId = ++reqRef.current;
     // refresh:true — une réponse vient de partir, le mirror est forcément
     // périmé (le message envoyé n'y est pas encore) : on veut Gmail, pas le cache.
@@ -2053,11 +2044,11 @@ export default function MailPage() {
       .catch(() => {
         /* re-fetch best-effort : la liste rechargée reflète déjà l'envoi */
       });
-  }, [clientId, accountId, selectedThreadId, refreshList]);
+  }, [clientId, accountId, thread?.id, refreshList]);
 
   // On relit le fil quand l'envoi est vraiment parti, direct ou à la sortie de la file.
   useEffect(() => {
-    const onSent = () => handleReplied();
+    const onSent = (e: Event) => handleReplied((e as CustomEvent<{ threadId?: string }>).detail?.threadId);
     window.addEventListener(MAIL_SENT_EVENT, onSent);
     return () => window.removeEventListener(MAIL_SENT_EVENT, onSent);
   }, [handleReplied]);
@@ -3483,12 +3474,15 @@ export default function MailPage() {
         initialBody={composeInitial.body}
         thread={composeInitial.thread}
         initialAttachments={composeInitial.attachments}
+        missingAttachments={composeInitial.missing}
+        forwarded={composeInitial.forwarded}
         restore={composeInitial.restore}
         onSendCancelled={(restore) => {
           setComposeInitial({
             subject: restore.subject,
             body: restore.body,
             ...(restore.thread ? { thread: restore.thread } : {}),
+            ...(restore.forwarded ? { forwarded: restore.forwarded } : {}),
             restore,
           });
           setComposeOpen(true);

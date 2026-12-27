@@ -7,7 +7,7 @@ import { ThreadAnnotations, ThreadHighlights, type AnnotationEditing } from "./T
 import { useMailAnnotations } from "./useMailAnnotations";
 import { Spinner, Popover } from "@heroui/react";
 import { AttachmentPreviewModal } from "./AttachmentPreviewModal";
-import { useToast, Tooltip, Badge, Button, ContextMenu, useContextMenu, Select } from "@supernote/ui";
+import { useToast, Tooltip, Badge, Button, ContextMenu, useContextMenu } from "@supernote/ui";
 import { useActionFeedback, FeedbackIcon } from "@/lib/action-feedback";
 import { useSettings } from "@/components/settings/SettingsContext";
 import { ShareDialog } from "@/components/share/ShareDialog";
@@ -22,6 +22,7 @@ import {
   createDraft,
   buildGmailDraftUrl,
   buildGmailThreadUrl,
+  ccKnown,
   classifyBubble,
   formatBytes,
   type EmailThread,
@@ -57,14 +58,15 @@ import {
   type PendingAttachment,
 } from "@/lib/mail-attachments";
 import { buildReplyParams, pickReplyAll, buildQuotedBody, replyHeaders } from "@/lib/mail-reply";
+import { ensureThread } from "@/lib/mail-sync";
 import { rememberSubjectTally, tourDeTable, type TourDeTable as TourDeTableData } from "@/lib/mail-tour";
 import { TourDeTable } from "./TourDeTable";
 import {
   buildForwardSubject,
-  buildForwardedBody,
+  forwardContent,
   forwardLabel,
   forwardMarks,
-  type ForwardThread,
+  type ForwardPrefill,
 } from "@/lib/mail-forward";
 import { ComposerToolbar } from "./ComposerToolbar";
 import { useDeferredSend } from "./useDeferredSend";
@@ -81,6 +83,8 @@ import { markdownToHtml, hasMarkup } from "@/lib/mail-markdown";
 import { withSignature } from "@/lib/mail-signature";
 import { loadAutoDraft, saveAutoDraft, clearAutoDraft, threadDraftKey } from "@/lib/mail-draft-store";
 import { dedupeEmails, parseRecipientInput } from "@/lib/mail-recipients";
+import { FromSelect } from "./FromSelect";
+import { MailHtmlFrame } from "./MailHtmlFrame";
 import { RecipientField, useRecipientSuggestions } from "./ComposeModal";
 import { TriageBar } from "./TriageBar";
 import { EnrichContactFromEmail } from "./EnrichContactFromEmail";
@@ -120,6 +124,7 @@ import { mirrorAvailable } from "@/lib/mail-mirror";
 import { useQuickReplies } from "./useQuickReplies";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { createPortal } from "react-dom";
+import { useNavigate } from "react-router-dom";
 import { useMobileBottomBar } from "@/components/shell/shell-chrome-context";
 import { LabelPicker } from "./LabelPicker";
 import { shortcutKey } from "@/lib/mail-shortcuts";
@@ -153,6 +158,14 @@ function moveMenuFocus(e: React.KeyboardEvent<HTMLElement>) {
 // Ligne de menu pour une action SIMPLE (Button direct) : pleine largeur, alignée
 // à gauche, padding tactile (~36px de haut ≥ cible 32px mobile).
 const REPLY_RESTORE_EVENT = "supernote:mail-reply-restore";
+/** Pièces jointes des réponses quittées avant leur envoi, par fil : rendues au retour. */
+const unsentFiles = new Map<string, PendingAttachment[]>();
+const MISSING_FROM_DRAFT = "En copie dans ce fil, absents de ton brouillon : ";
+/** Les pièces jointes ne passent pas par le brouillon enregistré (texte seul). */
+interface ReplyRestore {
+  threadId: string;
+  attachments: PendingAttachment[];
+}
 const EMAIL_NAME = /^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/;
 
 const MENU_ROW =
@@ -263,16 +276,8 @@ interface EmailThreadViewProps {
   /**
    * Appelé quand l'utilisateur clique « Transférer » — l'appelant ouvre le
    * ComposeModal pré-rempli (objet « Fwd: … » + corps cité), destinataire vide.
-   * `thread` fait partir le transfert dans ce fil, pour le marquer sur l'original.
    */
-  onForward?: (prefill: {
-    to?: string;
-    subject: string;
-    body: string;
-    thread?: ForwardThread;
-    /** Fichiers du message transféré, à rejoindre tels quels. */
-    attachments?: EmailAttachment[];
-  }) => void;
+  onForward?: (prefill: ForwardPrefill) => void;
   /** Fil rangé dans un label todo, Gmail déjà poussé : `change` sert au miroir,
    *  `todoLabels` porte les labels tout juste créés. */
   onConvertedToTodo?: (
@@ -345,6 +350,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   const { settings } = useSettings();
   const clientId = settings.googleDrive.clientId.trim();
   const { toast } = useToast();
+  const navigate = useNavigate();
   const { scheduleSend } = useDeferredSend();
 
   const [allLabels, setAllLabels] = useState<GmailLabel[]>([]);
@@ -449,11 +455,41 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   const replyParams = useMemo(() => buildReplyParams(thread, selfEmail), [thread, selfEmail]);
   const forwardsById = useMemo(() => forwardMarks(thread.messages), [thread.messages]);
   // « Répondre à tous » : tous les participants du fil sauf soi (Cc inclus à l'envoi).
-  const replyAll = useMemo(() => pickReplyAll(thread, selfEmail), [thread, selfEmail]);
+  // Un fil d'un ancien miroir n'a pas ses copies : relu une fois chez Gmail, il sert ici sans remonter le fil affiché.
+  const [completed, setCompleted] = useState<EmailThread | null>(null);
+  const [ccFailedId, setCcFailedId] = useState<string | null>(null);
+  const full = completed?.id === thread.id && !ccKnown(thread) ? completed : thread;
+  const allCcKnown = ccKnown(full);
+  const liveRef = useRef({ id: thread.id, allCcKnown });
+  liveRef.current = { id: thread.id, allCcKnown };
+  const completeCc = async (): Promise<EmailThread | null> => {
+    if (allCcKnown) return full;
+    setCcFailedId(null);
+    const fresh = await ensureThread(clientId, selfEmail ?? "", thread.id, { withCc: true }).catch(() => null);
+    if (fresh && ccKnown(fresh)) {
+      setCompleted(fresh);
+      return fresh;
+    }
+    setCcFailedId(thread.id);
+    return null;
+  };
+  useEffect(() => {
+    if (embedded || !clientId || allCcKnown) return undefined;
+    // Passer d'un fil à l'autre au clavier ne doit pas relire chacun (40 unités de quota pièce).
+    const id = setTimeout(() => void completeCc(), 600);
+    return () => clearTimeout(id);
+  }, [thread.id, allCcKnown, embedded, clientId]);
+  const replyAll = useMemo(
+    () => pickReplyAll(full, selfEmail, settings.gmail.aliases),
+    [full, selfEmail, settings.gmail.aliases],
+  );
   const [replyBody, setReplyBody] = useState("");
   const replySendFb = useActionFeedback();
   const replyDraftFb = useActionFeedback();
-  const replyBusy = replySendFb.isPending || replyDraftFb.isPending;
+  // Envoi « à tous » en attente des copies manquantes : repris dès qu'elles sont connues.
+  const [afterCc, setAfterCc] = useState<{ mode: "send" | "draft"; sendAt?: number | undefined; body: string } | null>(null);
+  const [ccArmed, setCcArmed] = useState(false);
+  const replyBusy = replySendFb.isPending || replyDraftFb.isPending || afterCc !== null;
   const [replyNotice, setReplyNotice] = useState<{ tone: "danger" | "warning"; text: string } | null>(null);
   // Mobile : le composeur reste une ligne tant qu'on n'y a pas touché — déplié
   // d'office, il mangeait un tiers de l'écran au-dessus du fil.
@@ -465,20 +501,40 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   const [replyToInput, setReplyToInput] = useState("");
   const [replyCc, setReplyCc] = useState<string[]>([]);
   const [replyCcInput, setReplyCcInput] = useState("");
-  const [replyFrom, setReplyFrom] = useState("");
+  const [wantedReplyFrom, setReplyFrom] = useState("");
   const [replyFieldsOpen, setReplyFieldsOpen] = useState(false);
   const replyToId = useId();
   const replyCcId = useId();
   const fromChoices = dedupeEmails([settings.gmail.connectedEmail || selfEmail || "", ...settings.gmail.aliases]);
+  // Alias retiré des réglages depuis : retour au compte connecté, comme affiché.
+  const replyFrom = fromChoices.includes(wantedReplyFrom) ? wantedReplyFrom : "";
+  // Destinataires choisis (expéditeur seul, relance) ou retrouvés avec un brouillon : les copies découvertes après coup ne s'y ajoutent pas.
+  const chosenRef = useRef<"user" | "draft" | null>(null);
   const applyReplyAll = () => {
+    chosenRef.current = null;
+    if (!allCcKnown) void completeCc();
     setReplyTo((prev) => dedupeEmails([...prev, replyAll.to]));
     setReplyCc((prev) => dedupeEmails([...prev, ...replyAll.cc]));
   };
   const replyAllPending = hasCc && replyAll.cc.some((e) => !replyCc.includes(e) && !replyTo.includes(e));
-  const recipientDefaultsRef = useRef<{ id: string; to: string[]; cc: string[] } | null>(null);
+  const recipientDefaultsRef = useRef<{ id: string; to: string[]; cc: string[]; from: EmailThread } | null>(null);
+  const isListed = (e: string) => [...replyTo, ...replyCc].some((x) => x.toLowerCase() === e.toLowerCase());
+  const missingFromDraft =
+    chosenRef.current === "draft" && allCcKnown ? [replyAll.to, ...replyAll.cc].filter((e) => e && !isListed(e)) : [];
+  const recipientsTouched = () => {
+    const base = recipientDefaultsRef.current;
+    return base !== null && (base.to.join() !== replyTo.join() || base.cc.join() !== replyCc.join());
+  };
+  const saveReplyDraft = (to = replyTo, cc = replyCc) => {
+    // Une liste retouchée avant de connaître toutes les copies reste à vérifier au retour.
+    const chosen =
+      chosenRef.current === "user" ? true : chosenRef.current === "draft" ? undefined : recipientsTouched() ? allCcKnown || undefined : false;
+    saveAutoDraft({ key: threadDraftKey(thread.id), body: replyBody, to, cc, from: replyFrom, chosen });
+  };
   // Une réponse déjà entamée garde les destinataires choisis.
   const replySenderOnly = () => {
     if (!replyBody.trim()) {
+      chosenRef.current = "user";
       setReplyTo(replyAll.to ? [replyAll.to] : []);
       setReplyCc([]);
     }
@@ -571,12 +627,16 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   // recharge la liste) : seule l'instance vivante de CE fil relit le brouillon sauvé.
   useEffect(() => {
     const restore = (e: Event) => {
-      if (!(e instanceof CustomEvent) || e.detail !== thread.id) return;
+      const detail = (e as CustomEvent<ReplyRestore>).detail;
+      if (detail.threadId !== thread.id) return;
       const saved = loadAutoDraft(threadDraftKey(thread.id));
       if (!saved) return;
+      chosenRef.current = "user";
       setReplyBody(saved.body);
       if (saved.to?.length) setReplyTo(saved.to);
       setReplyCc(saved.cc ?? []);
+      setReplyFrom(saved.from ?? "");
+      setReplyAttachments(detail.attachments);
       setReplyFieldsOpen(Boolean(saved.cc?.length));
       setReplyOpen(true);
     };
@@ -585,47 +645,103 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   }, [thread.id]);
 
   useEffect(() => {
+    setSummary(null);
+    setSummaryOpen(false);
+    setSuggestedQuadrant(null);
+    setGridHidden(false);
+    // Même fil relu (un autre message vient de partir) : la réponse en cours reste intacte.
+    if (recipientDefaultsRef.current?.id === thread.id) return;
     // Réponse en cours non envoyée : on la retrouve en revenant sur le fil
     // (fermer le fil ou recharger l'onglet ne perd plus la frappe).
     // Sans texte, l'entrée n'est que l'enregistrement auto des destinataires par défaut : elle ne fige rien.
     const loaded = loadAutoDraft(threadDraftKey(thread.id));
     const saved = loaded?.body.trim() ? loaded : null;
+    const defaults = { to: replyAll.to ? [replyAll.to] : [], cc: replyAll.cc };
+    recipientDefaultsRef.current = { id: thread.id, ...defaults, from: full };
+    // Une relance retrouvée ne repart pas vers le dernier expéditeur.
+    const kept = saved && saved.chosen !== false ? saved : null;
+    chosenRef.current = kept ? (kept.chosen ? "user" : "draft") : null;
     setReplyBody(saved?.body ?? "");
-    // Les destinataires reviennent avec le texte : une relance retrouvée ne repart pas vers le dernier expéditeur.
-    const recipients = {
-      id: thread.id,
-      to: saved?.to?.length ? saved.to : replyAll.to ? [replyAll.to] : [],
-      cc: saved?.cc ?? replyAll.cc,
-    };
-    // Une version plus fraîche du même fil ne remplace que des destinataires restés tels quels (« Répondre » = expéditeur seul tient).
-    const prev = recipientDefaultsRef.current;
-    const chosen = prev?.id === thread.id && (prev.to.join() !== replyTo.join() || prev.cc.join() !== replyCc.join());
-    recipientDefaultsRef.current = recipients;
-    if (!chosen) {
-      setReplyTo(recipients.to);
-      setReplyCc(recipients.cc);
-    }
+    setReplyTo(kept?.to?.length ? kept.to : defaults.to);
+    setReplyCc(kept?.cc ?? defaults.cc);
     setReplyCcInput("");
     setReplyToInput("");
-    setReplyFrom("");
+    setReplyFrom(saved?.from ?? "");
     setReplyFieldsOpen(Boolean(saved?.cc?.length));
     setReplyOpen(false);
-    setReplyAttachments([]);
-    setSummary(null);
-    setSummaryOpen(false);
-    setSuggestedQuadrant(null);
-    setGridHidden(false);
+    const files = unsentFiles.get(thread.id);
+    unsentFiles.delete(thread.id);
+    setReplyAttachments(files ?? []);
+    setReplyNotice(files ? { tone: "warning", text: "Cette réponse n'est pas partie : tu as quitté le fil avant la vérification des copies." } : null);
     setFollowed(new Set());
     gridUsedRef.current = false;
+    setAfterCc(null);
+    setCcArmed(false);
   }, [thread]);
+
+  // Version plus complète ou plus fraîche du fil : met à jour les destinataires par défaut, puis reprend l'envoi en attente.
+  useEffect(() => {
+    const base = recipientDefaultsRef.current;
+    if (!base || base.id !== thread.id || base.from === full) return;
+    const defaults = { to: replyAll.to ? [replyAll.to] : [], cc: replyAll.cc };
+    const known = new Set([...base.to, ...base.cc, ...replyTo, ...replyCc].map((e) => e.toLowerCase()));
+    let added: string[] = [];
+    if (chosenRef.current === null) {
+      added = [...defaults.to, ...defaults.cc].filter((e) => !known.has(e.toLowerCase()));
+      if (!recipientsTouched()) {
+        setReplyTo(defaults.to);
+        setReplyCc(defaults.cc);
+      } else if (added.length > 0) setReplyCc((prev) => dedupeEmails([...prev, ...added]));
+    }
+    recipientDefaultsRef.current = { id: thread.id, ...defaults, from: full };
+    if (!afterCc || !allCcKnown) return;
+    setAfterCc(null);
+    if (added.length > 0) {
+      setReplyNotice({ tone: "warning", text: `Ajouté en copie : ${added.join(", ")}. Vérifie la liste, puis envoie de nouveau.` });
+    } else if (afterCc.body !== replyBody) {
+      setReplyNotice({ tone: "warning", text: "Copies vérifiées. Ton texte a changé entre-temps : envoie de nouveau." });
+    } else void submitReply(afterCc.mode, afterCc.sendAt);
+  }, [full]);
+
+  const missingKey = missingFromDraft.join(", ");
+  useEffect(() => {
+    setReplyNotice((n) =>
+      missingKey
+        ? n?.text.startsWith(MISSING_FROM_DRAFT + missingKey)
+          ? n
+          : { tone: "warning", text: `${MISSING_FROM_DRAFT}${missingKey}. « Répondre à tous » les ajoute.` }
+        : n?.text.startsWith(MISSING_FROM_DRAFT)
+          ? null
+          : n,
+    );
+  }, [missingKey]);
+
+  // Fil quitté pendant la vérification des copies : rien ne part, on le dit et on garde tout.
+  const onLeaveRef = useRef<() => void>(() => undefined);
+  onLeaveRef.current = () => {
+    if (!afterCc) return;
+    saveReplyDraft(
+      dedupeEmails([...replyTo, ...parseRecipientInput(replyToInput)]),
+      dedupeEmails([...replyCc, ...parseRecipientInput(replyCcInput)]),
+    );
+    unsentFiles.set(thread.id, replyAttachments);
+    toast({
+      title: "Réponse non envoyée",
+      description: `${replyParams.subject} : tu as quitté le fil avant la vérification des copies. Ton texte y est gardé.`,
+      variant: "warning",
+      duration: 20_000,
+      action: { label: "Revenir au fil", onClick: () => navigate(`/mail?thread=${encodeURIComponent(thread.id)}`) },
+    });
+  };
+  useEffect(() => () => onLeaveRef.current(), []);
 
   // Sauvegarde automatique de la réponse en cours (débattue).
   useEffect(() => {
     const id = setTimeout(() => {
-      saveAutoDraft({ key: threadDraftKey(thread.id), body: replyBody, to: replyTo, cc: replyCc });
+      saveReplyDraft();
     }, 500);
     return () => clearTimeout(id);
-  }, [thread.id, replyBody, replyTo, replyCc]);
+  }, [thread.id, replyBody, replyTo, replyCc, replyFrom]);
 
   /**
    * Insère une image DANS la réponse : pièce jointe inline (Content-ID) +
@@ -701,7 +817,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   const [gridArmed, setGridArmed] = useState(false);
   useEffect(() => setGridArmed(false), [replyBody]);
   // Participants du fil seulement : un oubli de « répondre à tous » est le cas visé, et pas de chargement en plus.
-  const threadPeople = useMemo(() => thread.messages.flatMap((m) => [m.from, ...m.to, ...(m.cc ?? [])]), [thread.messages]);
+  const threadPeople = useMemo(() => full.messages.flatMap((m) => [m.from, ...m.to, ...(m.cc ?? [])]), [full.messages]);
   const [presendArmed, setPresendArmed] = useState(false);
   const presendNotice = useRef<string | null>(null);
   useEffect(() => {
@@ -888,10 +1004,12 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   const clearReply = () => {
     clearAutoDraft(threadDraftKey(thread.id));
     setReplyBody("");
+    chosenRef.current = null;
     setReplyCc(replyAll.cc);
     setReplyCcInput("");
     setReplyTo(replyAll.to ? [replyAll.to] : []);
     setReplyToInput("");
+    setReplyFrom("");
     setReplyFieldsOpen(false);
     setReplyAttachments([]);
     setFollowed(new Set());
@@ -907,6 +1025,24 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
     if (!to.length) {
       setReplyFieldsOpen(true);
       setReplyNotice({ tone: "warning", text: "Ajoute au moins un destinataire." });
+      return;
+    }
+    if (missingFromDraft.length > 0 && !ccArmed) {
+      setCcArmed(true);
+      setReplyNotice({ tone: "warning", text: `${MISSING_FROM_DRAFT}${missingKey}. « Répondre à tous » les ajoute ; envoyer de nouveau part sans eux.` });
+      return;
+    }
+    if (!allCcKnown && chosenRef.current !== "user" && !ccArmed) {
+      setReplyNotice(null);
+      setAfterCc({ mode, sendAt, body: replyBody });
+      if (await completeCc()) return;
+      if (liveRef.current.id !== thread.id || liveRef.current.allCcKnown) return;
+      setAfterCc(null);
+      setCcArmed(true);
+      setReplyNotice({
+        tone: "warning",
+        text: "Personnes en copie non vérifiées : Gmail ne répond pas. Envoyer de nouveau pour partir avec la liste affichée.",
+      });
       return;
     }
     const from = replyFrom || undefined;
@@ -979,8 +1115,8 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
               label: toFollow.length ? `Réponse envoyée · ${toFollow.length} promesse${plural} suivie${plural}` : "Réponse envoyée",
               onCancel: () => {
                 void following.done?.then((f) => (f ? unfollowPromises(followTarget, f) : undefined));
-                saveAutoDraft({ key: threadDraftKey(thread.id), body: typed, to: replyTo, cc });
-                window.dispatchEvent(new CustomEvent(REPLY_RESTORE_EVENT, { detail: thread.id }));
+                saveAutoDraft({ key: threadDraftKey(thread.id), body: typed, to, cc, from: replyFrom, chosen: true });
+                window.dispatchEvent(new CustomEvent<ReplyRestore>(REPLY_RESTORE_EVENT, { detail: { threadId: thread.id, attachments: replyAttachments } }));
               },
             },
           ),
@@ -1013,15 +1149,19 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   // Transférer : pré-remplit le compose à partir du dernier message du fil
   // (objet « Fwd: … » + bloc « Message transféré » cité). Délégué à l'appelant
   // qui possède le ComposeModal. Destinataire laissé vide.
-  const onForwardClick = () => {
-    if (!onForward) return;
-    const last = thread.messages[thread.messages.length - 1];
-    if (!last) return;
+  const forwardingRef = useRef(false);
+  const onForwardClick = async () => {
+    const shown = thread.messages[thread.messages.length - 1];
+    if (!onForward || !shown || forwardingRef.current) return;
+    forwardingRef.current = true;
+    // Un ancien miroir ignore aussi quelles images sont affichées dans le corps.
+    const source = await completeCc();
+    forwardingRef.current = false;
+    const last = source?.messages.find((m) => m.id === shown.id) ?? shown;
     onForward({
       subject: buildForwardSubject(last.subject || thread.messages[0]?.subject || ""),
-      body: buildForwardedBody(last),
+      ...forwardContent(last),
       thread: { threadId: thread.id, ...replyHeaders(thread) },
-      attachments: last.attachments.filter((a) => !a.inline),
     });
   };
 
@@ -1183,6 +1323,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   // callbacks qu'il expose (closures à jour), et AVANT le garde « fil vide » —
   // un hook ne doit jamais se trouver après un `return` conditionnel.
   const remind = (emails: string[]) => {
+    chosenRef.current = "user";
     setReplyTo(emails);
     setReplyCc([]);
     setReplyBody((prev) =>
@@ -1212,7 +1353,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
       openLabelPicker: openPicker,
       toggleStar: () => void onToggleStar(),
       markUnread: () => void onMarkUnread(),
-      forward: onForwardClick,
+      forward: () => void onForwardClick(),
       fileTodo: (quadrant) => void convertToTodo(quadrant),
     }),
     // `openPicker` / `onForwardClick` / `onToggleStar` / `onMarkUnread` sont
@@ -1265,7 +1406,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   const addrGroups = [
     { label: "De", list: [headerMsg.from] },
     { label: "À", list: headerMsg.to },
-    { label: "Cc", list: headerMsg.cc ?? [] },
+    { label: "Cc", list: full.messages.find((m) => m.id === headerMsg.id)?.cc ?? [] },
   ].filter((g) => g.list.some((a) => a.email));
 
   return (
@@ -1571,7 +1712,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
                           variant="ghost"
                           onPress={() => {
                             setMoreOpen(false);
-                            onForwardClick();
+                            void onForwardClick();
                           }}
                           className={MENU_ROW}
                           aria-label="Transférer le message"
@@ -1961,7 +2102,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
               <ComposeAction label="Répondre" shortcut={shortcutKey("reply")} onPress={replyToSender}>
                 <ArrowBendUpLeft size={14} aria-hidden />
               </ComposeAction>
-              {hasCc && (
+              {(hasCc || !allCcKnown) && (
                 <ComposeAction
                   label="Répondre à tous"
                   shortcut={shortcutKey("replyAll")}
@@ -1974,7 +2115,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
                 </ComposeAction>
               )}
               {onForward && (
-                <ComposeAction label="Transférer" shortcut={shortcutKey("forward")} onPress={onForwardClick}>
+                <ComposeAction label="Transférer" shortcut={shortcutKey("forward")} onPress={() => void onForwardClick()}>
                   <ArrowBendUpRight size={14} aria-hidden />
                 </ComposeAction>
               )}
@@ -2241,10 +2382,32 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
                   }}
                 >
                   <span className="truncate">
-                    À : {replyTo.join(", ") || "—"}
+                    {replyFrom && `De : ${replyFrom} · `}À : {replyTo.join(", ") || "—"}
                     {replyCc.length > 0 && ` · Cc : ${replyCc.join(", ")}`}
                   </span>
                 </Button>
+              )}
+              {!allCcKnown && chosenRef.current !== "user" && (
+                <span role="status" className="flex shrink-0 items-center gap-1" style={{ color: "var(--color-warning-700)" }}>
+                  {ccFailedId === thread.id ? (
+                    <>
+                      Copies non vérifiées
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="sn-hit h-6 min-h-6 px-1.5 text-xs"
+                        onPress={() => void completeCc()}
+                      >
+                        Réessayer
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <Spinner size="sm" />
+                      Recherche des personnes en copie…
+                    </>
+                  )}
+                </span>
               )}
               <span className="hidden shrink-0 md:inline">⌘/Ctrl+↵ pour envoyer</span>
             </div>
@@ -2252,20 +2415,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
               <div className="flex basis-full flex-col">
                 <div className="flex items-center gap-2 border-b border-[var(--border-subtle)] py-0.5">
                   <span className="w-6 shrink-0 text-xs text-[var(--text-muted)]">De</span>
-                  {fromChoices.length > 1 ? (
-                    <Select
-                      aria-label="Adresse d'envoi"
-                      options={fromChoices.map((e) => ({ key: e, label: e }))}
-                      selectedKey={replyFrom || fromChoices[0]}
-                      onSelectionChange={(k) => setReplyFrom(k === fromChoices[0] ? "" : k)}
-                      className="min-w-0 flex-1"
-                      triggerClassName="h-8 border-0 bg-transparent px-0 font-mono text-xs shadow-none"
-                    />
-                  ) : (
-                    <span className="font-mono text-xs" style={{ color: "var(--text-secondary)" }}>
-                      {fromChoices[0]}
-                    </span>
-                  )}
+                  <FromSelect choices={fromChoices} value={replyFrom} onChange={setReplyFrom} />
                 </div>
                 <div className="sn-motion-colors flex items-start gap-2 border-b border-[var(--border-subtle)] focus-within:border-[var(--border-focus)]">
                   <label htmlFor={replyToId} className="w-6 shrink-0 pt-2 text-xs text-[var(--text-muted)]">
@@ -2273,7 +2423,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
                   </label>
                   <ReplyCcField
                     id={replyToId}
-                    messages={thread.messages}
+                    messages={full.messages}
                     value={replyTo}
                     onChange={setReplyTo}
                     input={replyToInput}
@@ -2286,7 +2436,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
                   </label>
                 <ReplyCcField
                   id={replyCcId}
-                  messages={thread.messages}
+                  messages={full.messages}
                   value={replyCc}
                   onChange={setReplyCc}
                   input={replyCcInput}
@@ -2538,164 +2688,6 @@ function ColorMenu({
 export function senderTint(key: string): { bg: string; border: string; ink: string } {
   const h = senderHue(key);
   return { bg: `hsl(${h} 70% 50% / 0.14)`, border: `hsl(${h} 70% 50% / 0.35)`, ink: `color-mix(in oklab, hsl(${h} 65% 48%) 70%, var(--text-primary))` };
-}
-
-const MAIL_FRAME_CSS = `
-html, body { margin: 0; padding: 0; overflow: hidden; }
-body { font-size: 14px; line-height: 1.5; overflow-wrap: break-word; }
-#sn-root { transform-origin: 0 0; box-sizing: border-box; }
-img { max-width: 100%; height: auto; }
-pre { white-space: pre-wrap; word-break: break-word; }
-blockquote { margin: 0.5em 0; padding-left: 0.75em; border-left: 2px solid rgb(128 128 128 / 0.4); }
-::highlight(${MAIL_MARK}) { background-color: rgb(250 204 21 / 0.45); color: inherit; }
-`;
-
-/**
- * Corps HTML d'un mail, déjà sanitizé, dans une iframe sandboxée : son CSS reste
- * confiné, ses media queries voient la largeur réelle. Pas de `allow-scripts`, donc
- * `allow-same-origin` sert juste au parent à mesurer le document. Un gabarit plus
- * large que la place disponible est réduit à l'échelle (comme Gmail mobile) plutôt
- * que tronqué ; la hauteur suit le contenu, images comprises.
- */
-function MailHtmlFrame({
-  html,
-  styles,
-  templated,
-  className,
-  style,
-  marks,
-  onSelectText,
-}: {
-  html: string;
-  styles: string;
-  templated: boolean;
-  className?: string;
-  style?: React.CSSProperties;
-  /** Passages surlignés, joints par \u0000 : une chaîne garde l'effet stable d'un rendu à l'autre. */
-  marks?: string;
-  onSelectText?: (text: string) => void;
-}) {
-  const ref = useRef<HTMLIFrameElement>(null);
-  const [height, setHeight] = useState(0);
-  const [docVersion, setDocVersion] = useState(0);
-  const onSelectRef = useRef(onSelectText);
-  onSelectRef.current = onSelectText;
-  const srcDoc = useMemo(
-    () =>
-      `<!doctype html><html><head><meta charset="utf-8"><base target="_blank"><style>${MAIL_FRAME_CSS}</style>${styles}</head><body><div id="sn-root" style="padding:0 12px">${html}</div></body></html>`,
-    [html, styles],
-  );
-
-  useEffect(() => {
-    const iframe = ref.current;
-    if (!iframe) return;
-    let cleanup = () => {};
-    const setup = () => {
-      cleanup();
-      const doc = iframe.contentDocument;
-      const root = doc?.getElementById("sn-root");
-      if (!doc || !root) return;
-      const cs = getComputedStyle(iframe);
-      if (templated) {
-        doc.documentElement.style.colorScheme = "light";
-        doc.body.style.background = "#fff";
-        doc.body.style.color = "#000";
-      } else {
-        // Mail simple : prend la typo et les couleurs de l'app. Même color-scheme que
-        // la page, sinon Chrome peint l'iframe en blanc opaque.
-        doc.documentElement.style.colorScheme = cs.colorScheme;
-        doc.body.style.color = cs.color;
-        doc.body.style.fontFamily = cs.fontFamily;
-        const accent = cs.getPropertyValue("--accent").trim();
-        if (accent) doc.head.insertAdjacentHTML("beforeend", `<style>a{color:${accent}}</style>`);
-      }
-      doc.body.style.fontFamily ||= cs.fontFamily;
-      const fit = () => {
-        root.style.width = "";
-        root.style.transform = "";
-        const avail = iframe.clientWidth;
-        // scrollWidth s'arrête au bord droit du contenu : on rend la marge droite du conteneur,
-        // sinon le gabarit mis à l'échelle déborde d'autant et perd sa symétrie.
-        const padRight = parseFloat(getComputedStyle(root).paddingRight) || 0;
-        const natural = root.scrollWidth > root.offsetWidth ? root.scrollWidth + padRight : root.offsetWidth;
-        const scale = natural > avail && avail > 0 ? avail / natural : 1;
-        if (scale < 1) {
-          root.style.width = `${natural}px`;
-          root.style.transform = `scale(${scale})`;
-        }
-        setHeight(Math.ceil(root.offsetHeight * scale));
-      };
-      fit();
-      const View = doc.defaultView?.ResizeObserver ?? ResizeObserver;
-      const inner = new View(fit);
-      inner.observe(root);
-      const outer = new ResizeObserver(fit);
-      outer.observe(iframe);
-      doc.querySelectorAll("img").forEach((img) => img.addEventListener("load", fit));
-      // Un clic dans le corps donne le focus à l'iframe : sans ce relais, ses frappes n'atteignent jamais les raccourcis de la page.
-      const relayKey = (e: KeyboardEvent) => {
-        const relayed = new KeyboardEvent("keydown", {
-          key: e.key,
-          code: e.code,
-          shiftKey: e.shiftKey,
-          ctrlKey: e.ctrlKey,
-          altKey: e.altKey,
-          metaKey: e.metaKey,
-          repeat: e.repeat,
-          bubbles: true,
-          cancelable: true,
-        });
-        if (!iframe.dispatchEvent(relayed)) e.preventDefault();
-      };
-      doc.addEventListener("keydown", relayKey);
-      const relaySelection = () => onSelectRef.current?.(selectionWithin(root, doc.getSelection()));
-      doc.addEventListener("selectionchange", relaySelection);
-      setDocVersion((v) => v + 1);
-      cleanup = () => {
-        inner.disconnect();
-        outer.disconnect();
-        doc.removeEventListener("keydown", relayKey);
-        doc.removeEventListener("selectionchange", relaySelection);
-      };
-    };
-    iframe.addEventListener("load", setup);
-    const initialDoc = iframe.contentDocument;
-    if (initialDoc?.readyState === "complete") setup();
-    // `load` attend toutes les images : un serveur lent laisserait le texte masqué.
-    // Borné : remonté sur un document déjà chargé, aucun nouveau document ne viendra.
-    const deadline = performance.now() + 5000;
-    let frame = requestAnimationFrame(function whenParsed(now) {
-      const doc = iframe.contentDocument;
-      if (doc && doc !== initialDoc && doc.readyState !== "loading") setup();
-      else if (now < deadline) frame = requestAnimationFrame(whenParsed);
-    });
-    const stopWaiting = () => cancelAnimationFrame(frame);
-    iframe.addEventListener("load", stopWaiting);
-    return () => {
-      stopWaiting();
-      iframe.removeEventListener("load", stopWaiting);
-      iframe.removeEventListener("load", setup);
-      cleanup();
-    };
-  }, [srcDoc, templated]);
-
-  useEffect(() => {
-    const doc = ref.current?.contentDocument;
-    const root = doc?.getElementById("sn-root");
-    if (!marks || !root) return undefined;
-    return paintHighlights(doc?.defaultView, findTextRanges(root, marks.split("\u0000")));
-  }, [marks, docVersion]);
-
-  return (
-    <iframe
-      ref={ref}
-      title="Contenu du message"
-      sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
-      srcDoc={srcDoc}
-      className={`block w-full border-0 ${className ?? ""}`}
-      style={{ height, ...style }}
-    />
-  );
 }
 
 /** Adresse de l'en-tête : clic = copie, clic droit = menu (copier, fiche contact). */

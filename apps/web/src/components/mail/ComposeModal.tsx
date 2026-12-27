@@ -31,17 +31,21 @@ import { useCreateDraft } from "@/components/notes/useCreateDraft";
 import { useDeferredSend } from "./useDeferredSend";
 import { useSettings } from "@/components/settings/SettingsContext";
 import { ComposerToolbar } from "./ComposerToolbar";
+import { ForwardedPreview } from "./ForwardedPreview";
+import { FromSelect } from "./FromSelect";
 import { SendLaterButton } from "./SendLaterButton";
 import { useSnippetAutocomplete, SnippetPopup } from "./SnippetAutocomplete";
 import { firstName } from "@/lib/mail-snippets";
 import { markdownToHtml, hasMarkup } from "@/lib/mail-markdown";
 import { presendWarnings } from "@/lib/mail-presend";
 import { withSignature } from "@/lib/mail-signature";
-import type { ForwardThread } from "@/lib/mail-forward";
+import { forwardDocument, type ForwardedOriginal, type ForwardThread } from "@/lib/mail-forward";
 import {
   loadAutoDraft,
   saveAutoDraft,
   clearAutoDraft,
+  forwardDraftKey,
+  recipientDraftKey,
   COMPOSE_DRAFT_KEY,
 } from "@/lib/mail-draft-store";
 import {
@@ -65,6 +69,7 @@ import { OrgRecipientPicker } from "./OrgRecipientPicker";
 const SUCCESS_BEFORE_CLOSE_MS = 600;
 
 export interface ComposeRestore {
+  from?: string;
   to: string[];
   cc: string[];
   bcc: string[];
@@ -72,6 +77,10 @@ export interface ComposeRestore {
   body: string;
   attachments: PendingAttachment[];
   thread?: ForwardThread;
+  forwarded?: ForwardedOriginal;
+  originalInBody?: boolean;
+  /** Brouillon enregistré d'où venait le message : l'édition y reprend. */
+  draftKey: string;
 }
 
 /**
@@ -87,6 +96,8 @@ export function ComposeModal({
   initialBody = "",
   thread,
   initialAttachments,
+  missingAttachments,
+  forwarded,
   correspondents = [],
   restore,
   onSendCancelled,
@@ -100,6 +111,10 @@ export function ComposeModal({
   thread?: ForwardThread | undefined;
   /** Transfert : fichiers du message d'origine, déjà chargés. */
   initialAttachments?: PendingAttachment[] | undefined;
+  /** Transfert : fichiers d'origine qui n'ont pas pu être chargés, à dire avant l'envoi. */
+  missingAttachments?: string[] | undefined;
+  /** Transfert d'un mail HTML : l'original part entier sous le texte écrit. */
+  forwarded?: ForwardedOriginal | undefined;
   /** Expéditeurs déjà vus (liste mail chargée), proposés en autocomplétion. */
   correspondents?: EmailAddress[];
   /** Message rendu à l'édition après « Annuler l'envoi », pièces jointes comprises. */
@@ -108,10 +123,23 @@ export function ComposeModal({
 }) {
   const { settings } = useSettings();
   const signature = settings.gmail.signature ?? "";
+  // Un message pré-rempli (transfert, fiche contact, désabonnement) a son propre brouillon : le « Nouveau message » en cours reste intact.
+  const draftKey =
+    restore?.draftKey ??
+    (thread
+      ? forwardDraftKey(thread)
+      : initialTo || initialSubject || initialBody
+        ? recipientDraftKey(parseRecipientInput(initialTo), initialSubject)
+        : COMPOSE_DRAFT_KEY);
+  const startBody = withSignature(initialBody, signature);
   const { createDraft } = useCreateDraft();
   const { scheduleSend, undoSeconds } = useDeferredSend();
   const { templates, upsert, remove } = useMailTemplates();
 
+  const fromChoices = dedupeEmails([settings.gmail.connectedEmail, ...settings.gmail.aliases]);
+  const [wantedFrom, setFrom] = useState("");
+  // Alias retiré des réglages depuis : retour au compte connecté, comme affiché.
+  const from = fromChoices.includes(wantedFrom) ? wantedFrom : "";
   const [recipients, setRecipients] = useState<string[]>(() => parseRecipientInput(initialTo));
   const [toInput, setToInput] = useState("");
   const [ccList, setCcList] = useState<string[]>([]);
@@ -130,8 +158,15 @@ export function ComposeModal({
   // « success » bloque aussi : la coche reste visible avant la fermeture, sans double envoi.
   const busy = draftFb.state === "pending" || draftFb.state === "success" || sendFb.state === "pending" || sendFb.state === "success";
   const [notice, setNotice] = useState<{ tone: "danger" | "warning"; text: string } | null>(null);
+  const noticeRef = useRef<HTMLDivElement>(null);
   const [managerOpen, setManagerOpen] = useState(false);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
+  // Original recopié dans le corps pour être retouché : il ne part plus en HTML.
+  const [originalInBody, setOriginalInBody] = useState(false);
+  const original = originalInBody ? undefined : forwarded;
+  const missingText = missingAttachments?.length
+    ? `Pièces du message d'origine non reprises : ${missingAttachments.join(", ")}. Le transfert partirait sans elles.`
+    : null;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
@@ -144,13 +179,13 @@ export function ComposeModal({
   // Clavier ouvert, la zone de geste iOS est sous le clavier : sa marge serait perdue.
   const keyboardOpen = useKeyboardOpen();
 
-  // Ouverture : on restaure le brouillon auto-sauvegardé s'il y en a un et que
-  // l'appelant n'impose pas de contenu (transfert, modèle…). Sinon champs
-  // neufs, avec la signature déjà en place.
+  // Ouverture : on restaure le brouillon auto-sauvegardé de ce message s'il y en
+  // a un. Sinon champs neufs, avec la signature déjà en place.
   useEffect(() => {
     if (!isOpen) return;
-    const prefilled = Boolean(restore || initialTo || initialSubject || initialBody);
-    const draft = prefilled ? null : loadAutoDraft(COMPOSE_DRAFT_KEY);
+    const draft = restore ? null : loadAutoDraft(draftKey);
+    setFrom((restore ?? draft)?.from ?? "");
+    setOriginalInBody((restore ?? draft)?.originalInBody ?? false);
     if (restore) {
       setRecipients(restore.to);
       setCcList(restore.cc);
@@ -167,7 +202,7 @@ export function ComposeModal({
       setCcOpen(Boolean(draft.cc?.length || draft.bcc?.length));
       setSubject(draft.subject ?? "");
       setBody(draft.body);
-      setAttachments([]);
+      setAttachments(initialAttachments ?? []);
       setRestored(true);
     } else {
       setRecipients(parseRecipientInput(initialTo));
@@ -175,7 +210,7 @@ export function ComposeModal({
       setBccList([]);
       setCcOpen(false);
       setSubject(initialSubject);
-      setBody(withSignature(initialBody, signature));
+      setBody(startBody);
       setAttachments(initialAttachments ?? []);
       setRestored(false);
     }
@@ -183,32 +218,52 @@ export function ComposeModal({
     setCcInput("");
     setBccInput("");
     setOrgOpen(false);
-    setNotice(null);
-  }, [isOpen, restore, initialTo, initialSubject, initialBody, initialAttachments, signature]);
+    const tooBig = !restore && initialAttachments && exceedsAttachmentLimit(initialAttachments);
+    const warning = missingText ?? (tooBig ? overLimitText(initialAttachments) : null);
+    setNotice(warning ? { tone: "warning", text: warning } : null);
+  }, [isOpen, restore, initialTo, initialSubject, initialBody, initialAttachments, signature, draftKey]);
 
   // Sauvegarde automatique pendant la frappe : fermer la fenêtre ou recharger
   // l'onglet ne perd plus le message en cours. Débattue pour ne pas écrire à
   // chaque caractère.
   useEffect(() => {
-    if (!isOpen) return undefined;
+    // Pendant l'envoi, une sauvegarde en attente recréerait le brouillon qu'on vient de purger.
+    if (!isOpen || busy) return undefined;
+    const untouched =
+      !from &&
+      subject === initialSubject &&
+      body === startBody &&
+      recipients.join() === parseRecipientInput(initialTo).join() &&
+      ccList.length + bccList.length === 0;
     const id = setTimeout(() => {
+      if (untouched) {
+        clearAutoDraft(draftKey);
+        return;
+      }
       saveAutoDraft({
-        key: COMPOSE_DRAFT_KEY,
+        key: draftKey,
         subject,
         body,
         to: recipients,
         cc: ccList,
         bcc: bccList,
+        from,
+        ...(originalInBody ? { originalInBody } : {}),
       });
     }, 500);
     return () => clearTimeout(id);
-  }, [isOpen, subject, body, recipients, ccList, bccList]);
+  }, [isOpen, busy, subject, body, recipients, ccList, bccList, from, originalInBody, draftKey, initialTo, initialSubject, startBody]);
 
   useEffect(() => {
     setConfirmArmed(false);
     setPresendArmed(false);
     setNotice((n) => (n && n.text === presendNotice.current ? null : n));
   }, [isOpen, recipients, toInput, ccList, ccInput, bccList, bccInput, subject, body, attachments]);
+
+  // Sous un long transfert, l'avertissement s'ouvrait hors écran et le 2e appui confirmait un texte jamais lu.
+  useEffect(() => {
+    if (notice || confirmArmed) noticeRef.current?.scrollIntoView({ block: "center" });
+  }, [notice, confirmArmed]);
 
   // Inclut une adresse tapée mais non encore validée (pas de perte silencieuse).
   const pendingRecipients = () => ({
@@ -217,21 +272,26 @@ export function ComposeModal({
     bcc: dedupeEmails([...bccList, ...parseRecipientInput(bccInput)]),
   });
 
-  /** Corps prêt à partir : signature ajoutée si elle manque. */
-  const finalBody = useCallback(() => withSignature(body, signature), [body, signature]);
-
   /**
-   * Part HTML à envoyer, ou `undefined` pour rester en texte pur. On n'en
-   * génère une QUE s'il y a de la mise en forme ou une image inline — un
-   * message simple part en texte, comme avant.
+   * Corps prêt à partir, signature ajoutée si elle manque. Part HTML seulement
+   * s'il y a de la mise en forme, une image inline ou un original transféré : un
+   * message simple part en texte.
    */
-  const finalHtml = useCallback(
-    (text: string): string | undefined => {
-      const inline = attachments.some((a) => a.contentId);
-      return hasMarkup(text) || inline ? markdownToHtml(text) : undefined;
-    },
-    [attachments],
-  );
+  const finalContent = (): { body: string; html?: string } => {
+    const typed = withSignature(body, signature);
+    if (original) return { body: `${typed}\n\n${original.text}`, html: forwardDocument(markdownToHtml(typed), original) };
+    return hasMarkup(typed) || attachments.some(shownInBody) ? { body: typed, html: markdownToHtml(typed) } : { body: typed };
+  };
+
+  // Une image inline que le corps ne montre plus serait invisible chez le destinataire : elle part en pièce jointe.
+  const shownInBody = (a: PendingAttachment) => Boolean(a.contentId && (original || body.includes(`cid:${a.contentId}`)));
+  const outgoingFiles = () => toOutgoing(attachments.map((a) => (shownInBody(a) ? a : { ...a, contentId: undefined })));
+
+  const editOriginal = () => {
+    if (!original) return;
+    setBody((prev) => (prev.trim() ? `${prev}\n\n${original.text}` : original.text));
+    setOriginalInBody(true);
+  };
 
   /**
    * Insère une image DANS le corps : pièce jointe `inline` (Content-ID) +
@@ -259,7 +319,7 @@ export function ComposeModal({
         if (exceedsAttachmentLimit(next)) {
           setNotice({
             tone: "warning",
-            text: `Pièces jointes : ${formatBytes(totalAttachmentsSize(next))} au total, au-delà de ${formatBytes(MAX_ATTACHMENTS_BYTES)} l'envoi Gmail risque d'échouer.`,
+            text: overLimitText(next),
           });
         }
         return next;
@@ -313,24 +373,22 @@ export function ComposeModal({
     setNotice(null);
     const url = await draftFb.run(
       async () => {
-        const text = finalBody();
-        const html = finalHtml(text);
         const res = await createDraft({
+          ...(from ? { from } : {}),
           to: allTo.length ? allTo : undefined,
           ...(cc.length ? { cc } : {}),
           ...(bcc.length ? { bcc } : {}),
           subject,
-          body: text,
-          ...(html ? { html } : {}),
+          ...finalContent(),
           ...thread,
-          attachments: attachments.length ? toOutgoing(attachments) : undefined,
+          attachments: attachments.length ? outgoingFiles() : undefined,
         });
         return res.url;
       },
       (message) => setNotice({ tone: "danger", text: `Échec du brouillon : ${message}` }),
     );
     if (!url) return;
-    clearAutoDraft(COMPOSE_DRAFT_KEY);
+    clearAutoDraft(draftKey);
     window.open(url, "_blank", "noopener,noreferrer");
     await new Promise((resolve) => setTimeout(resolve, SUCCESS_BEFORE_CLOSE_MS));
     onClose();
@@ -350,13 +408,13 @@ export function ComposeModal({
       return;
     }
     if (!presendArmed) {
-      const warnings = presendWarnings({
+      const warnings = [...(missingText ? [missingText] : []), ...presendWarnings({
         text: body,
         attachmentCount: attachments.length,
         recipients: [...allTo, ...cc, ...bcc],
         people: allSuggestions,
         selfEmails: [settings.gmail.connectedEmail, ...settings.gmail.aliases],
-      });
+      })];
       if (warnings.length > 0) {
         setPresendArmed(true);
         presendNotice.current = `${warnings.join(" ")} Appuie de nouveau sur Envoyer pour confirmer.`;
@@ -371,35 +429,32 @@ export function ComposeModal({
     }
     setNotice(null);
     const result = await sendFb.run(
-      () => {
-        const text = finalBody();
-        const html = finalHtml(text);
-        return scheduleSend(
+      () =>
+        scheduleSend(
           {
             kind: thread ? "reply" : "message",
             ...thread,
+            ...(from ? { from } : {}),
             to: allTo,
             ...(cc.length ? { cc } : {}),
             ...(bcc.length ? { bcc } : {}),
             subject,
-            body: text,
-            ...(html ? { html } : {}),
-            ...(attachments.length ? { attachments: toOutgoing(attachments) } : {}),
+            ...finalContent(),
+            ...(attachments.length ? { attachments: outgoingFiles() } : {}),
           },
           {
             ...(sendAt !== undefined ? { sendAt } : {}),
             onCancel: () => {
-              // Texte aussi sur disque : si /mail a été quitté, le prochain composeur le retrouve.
-              saveAutoDraft({ key: COMPOSE_DRAFT_KEY, subject, body, to: allTo, cc, bcc });
-              onSendCancelled?.({ to: allTo, cc, bcc, subject, body, attachments, ...(thread ? { thread } : {}) });
+              // Texte aussi sur disque : si /mail a été quitté, rouvrir ce message le retrouve.
+              saveAutoDraft({ key: draftKey, subject, body, to: allTo, cc, bcc, from, ...(originalInBody ? { originalInBody } : {}) });
+              onSendCancelled?.({ from, to: allTo, cc, bcc, subject, body, attachments, draftKey, ...(thread ? { thread } : {}), ...(forwarded ? { forwarded, originalInBody } : {}) });
             },
           },
-        );
-      },
+        ),
       (message) => setNotice({ tone: "danger", text: `Échec de l'envoi : ${message}` }),
     );
     if (!result) return;
-    clearAutoDraft(COMPOSE_DRAFT_KEY);
+    clearAutoDraft(draftKey);
     await new Promise((resolve) => setTimeout(resolve, SUCCESS_BEFORE_CLOSE_MS));
     onClose();
   };
@@ -488,10 +543,14 @@ export function ComposeModal({
                         variant="ghost"
                         className="ml-auto h-7 min-h-7 px-2 text-xs"
                         onPress={() => {
-                          clearAutoDraft(COMPOSE_DRAFT_KEY);
-                          setRecipients([]);
-                          setSubject("");
-                          setBody(withSignature("", signature));
+                          clearAutoDraft(draftKey);
+                          setFrom("");
+                          setRecipients(parseRecipientInput(initialTo));
+                          setCcList([]);
+                          setBccList([]);
+                          setSubject(initialSubject);
+                          setBody(startBody);
+                          setOriginalInBody(false);
                           setRestored(false);
                         }}
                       >
@@ -500,6 +559,7 @@ export function ComposeModal({
                     </div>
                   )}
 
+                  <div ref={noticeRef}>
                   {notice && (
                     <div
                       role="alert"
@@ -532,6 +592,14 @@ export function ComposeModal({
                     >
                       <WarningCircle size={13} weight="bold" aria-hidden />
                       Envoi immédiat, sans annulation possible : appuie de nouveau sur Envoyer.
+                    </div>
+                  )}
+                  </div>
+
+                  {fromChoices.length > 1 && (
+                    <div className={`${fieldRow} items-center`}>
+                      <span className={fieldLabel}>De</span>
+                      <FromSelect choices={fromChoices} value={from} onChange={setFrom} />
                     </div>
                   )}
 
@@ -657,6 +725,8 @@ export function ComposeModal({
                       }}
                     />
                   </div>
+
+                  {original && <ForwardedPreview original={original} attachments={attachments} onEdit={editOriginal} />}
 
                   {attachments.length > 0 && (
                     <div className="flex flex-wrap gap-1.5 border-t border-[var(--border-subtle)] py-3">
@@ -899,6 +969,10 @@ export function RecipientField({
       </div>
     </div>
   );
+}
+
+function overLimitText(attachments: PendingAttachment[]): string {
+  return `Pièces jointes : ${formatBytes(totalAttachmentsSize(attachments))} au total, au-delà de ${formatBytes(MAX_ATTACHMENTS_BYTES)} l'envoi Gmail risque d'échouer.`;
 }
 
 function errorText(err: unknown): string {

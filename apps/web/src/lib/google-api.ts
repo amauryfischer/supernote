@@ -131,8 +131,12 @@ export function noteGoogleApiFailure(
   text: string,
   label = "Google API",
 ): GoogleApiError {
-  const error = new GoogleApiError(status, `${label} ${status}: ${text.slice(0, 300)}`);
-  if (status === 429 || (status === 403 && /rateLimit|quota/i.test(text))) {
+  const overQuota = status === 429 || (status === 403 && /rateLimit|quota/i.test(text));
+  const error = new GoogleApiError(
+    status,
+    overQuota ? `quota Google atteint (${label}), réessaie dans quelques minutes` : `${label} ${status}: ${text.slice(0, 300)}`,
+  );
+  if (overQuota) {
     const now = Date.now();
     const prev = readQuotaBlock(family);
     if (prev && prev.until > now) return error;

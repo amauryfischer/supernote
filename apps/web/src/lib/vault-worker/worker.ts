@@ -227,6 +227,18 @@ async function initSqlite(handle: FileSystemDirectoryHandle): Promise<Database> 
     console.warn("[vault-worker] mail_thread AI columns migration failed (non-fatal)", e);
   }
 
+  // Sans valeur par défaut : NULL distingue « copies inconnues » (ancienne ligne) de « aucune copie ».
+  try {
+    const cols = database.exec(`PRAGMA table_info("mail_message")`);
+    const names: string[] =
+      cols.length > 0 ? cols[0]!.values.map((row) => row[1] as string) : [];
+    if (names.length > 0 && !names.includes("ccJson")) {
+      database.run(`ALTER TABLE "mail_message" ADD COLUMN "ccJson" TEXT;`);
+    }
+  } catch (e) {
+    console.warn("[vault-worker] mail_message.ccJson migration failed (non-fatal)", e);
+  }
+
   // Coffres d'avant la planification des tâches ; une table absente est créée complète par SCHEMA_SQL.
   try {
     const cols = database.exec(`PRAGMA table_info("cal_event")`);

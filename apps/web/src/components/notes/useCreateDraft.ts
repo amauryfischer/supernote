@@ -3,6 +3,7 @@ import { useSettings } from "@/components/settings/SettingsContext";
 import { createDraft, buildGmailDraftUrl, type OutgoingAttachment } from "@/lib/gmail";
 
 export interface CreateDraftOptions {
+  from?: string;
   to?: string | string[];
   subject: string;
   body: string;
