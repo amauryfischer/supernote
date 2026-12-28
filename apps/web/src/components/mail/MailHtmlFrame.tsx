@@ -13,6 +13,15 @@ blockquote { margin: 0.5em 0; padding-left: 0.75em; border-left: 2px solid rgb(1
 ::highlight(${MAIL_MARK}) { background-color: rgb(250 204 21 / 0.45); color: inherit; }
 `;
 
+/** Sur carte blanche, seules valent les règles claires du mail : ses couleurs pour fond sombre y seraient illisibles. */
+function keepLightRules(sheet: { media?: MediaList; cssRules: CSSRuleList }): void {
+  if (sheet.media)
+    sheet.media.mediaText = sheet.media.mediaText
+      .replace(/\(\s*prefers-color-scheme\s*:\s*dark\s*\)/gi, "(max-width: 0px)")
+      .replace(/\(\s*prefers-color-scheme\s*:\s*light\s*\)/gi, "(min-width: 0px)");
+  for (const rule of sheet.cssRules) if ("cssRules" in rule) keepLightRules(rule as CSSGroupingRule);
+}
+
 /**
  * Corps HTML d'un mail, déjà sanitizé, dans une iframe sandboxée : son CSS reste
  * confiné, ses media queries voient la largeur réelle. Pas de `allow-scripts`, donc
@@ -73,6 +82,7 @@ export function MailHtmlFrame({
       };
       const theme = new MutationObserver(wearTheme);
       if (templated) {
+        for (const sheet of doc.styleSheets) keepLightRules(sheet);
         doc.documentElement.style.colorScheme = "light";
         doc.body.style.background = "#fff";
         doc.body.style.color = "#000";

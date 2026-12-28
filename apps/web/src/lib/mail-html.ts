@@ -378,8 +378,6 @@ export function isTemplatedHtml(html: string): boolean {
 
 // ── Mail écrit à la main, lu dans l'encre de l'app ───────────────────────────
 const SIGNATURE_MAX = 400;
-/** Part du texte à partir de laquelle un bleu Office est l'encre du mail, et non une réponse entre les lignes. */
-const MAIN_INK_SHARE = 0.9;
 
 /** Aucun fond, ou le blanc que les messageries collent derrière un texte ordinaire. */
 function isBareBackground(style: CSSStyleDeclaration): boolean {
@@ -429,14 +427,20 @@ const hasBorder = (cell: HTMLElement) => parseFloat(cell.style.borderTopWidth) >
 const isDataTable = (table: HTMLTableElement) =>
   Number(table.getAttribute("border")) > 0 || [...table.querySelectorAll<HTMLElement>("td, th")].some(hasBorder);
 
+/** Poids CSS d'un sélecteur sans pseudo-classe. */
+function specificity(selector: string): number {
+  const bare = selector.replace(/\[[^\]]*\]/g, ".x");
+  const count = (re: RegExp) => bare.match(re)?.length ?? 0;
+  return count(/#/g) * 1e6 + count(/\./g) * 1e3 + count(/(^|[\s>+~])[a-z]/gi);
+}
+
 /**
  * Rend les couleurs qui distinguent (correction en rouge, réponses entre les lignes) sur un corps dont l'encre
  * a été retirée ; le reste prend l'encre de l'app. Faux si l'une d'elles ne peut pas se lire sur le fond teinté.
  */
 function paintInks(root: Element, inks: ReadonlyMap<Element, string>, signed: (el: Element) => boolean): boolean {
-  const total = new Map<string, number>();
+  const written = new Set<string>();
   const sources = new Map<Element, string>();
-  let written = 0;
   for (const text of textNodes(root)) {
     const parent = text.parentElement;
     if (!parent || parent.closest("a")) continue;
@@ -444,15 +448,11 @@ function paintInks(root: Element, inks: ReadonlyMap<Element, string>, signed: (e
     while (source && !inks.has(source)) source = source.parentElement;
     const color = source ? inks.get(source)! : "";
     const rgb = isDarkInk(color) ? null : rgbOf(color);
-    const key = rgb && isOfficeInk(rgb) ? rgb.join() : "";
-    const length = text.data.trim().length;
-    if (!signed(parent)) {
-      written += length;
-      total.set(key, (total.get(key) ?? 0) + length);
-    }
+    if (!signed(parent)) written.add(rgb && isOfficeInk(rgb) ? rgb.join() : "");
     if (source) sources.set(source, color);
   }
-  const main = [...total].find(([key, n]) => key && n >= written * MAIN_INK_SHARE)?.[0];
+  // Un bleu Office seul est l'encre du mail ; à côté d'une autre, il distingue celui qui répond.
+  const main = written.size === 1 ? [...written][0] : undefined;
   const painted = new Set<Element>();
   for (const [el, color] of sources) {
     if (isDarkInk(color)) continue;
@@ -490,6 +490,7 @@ export function plainMailHtml(html: string, styles: string, aside = false): { ht
 
   // Couleur posée sur chaque élément, dans l'ordre de la cascade : attribut, feuille, style en ligne.
   const inks = new Map<Element, string>();
+  const weights = new Map<Element, number>();
   const probe = doc.createElement("i").style;
   for (const el of root.querySelectorAll("[color], [bgcolor], [background]")) {
     probe.cssText = "";
@@ -500,6 +501,10 @@ export function plainMailHtml(html: string, styles: string, aside = false): { ht
     if (probe.color) inks.set(el, probe.color);
   }
 
+  const setInk = (el: Element, color: string) => {
+    if (color === "inherit" || color === "currentcolor" || color === "unset") inks.delete(el);
+    else inks.set(el, color);
+  };
   const sheet = new CSSStyleSheet();
   sheet.replaceSync([...styles.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map((m) => m[1]).join("\n"));
   const readRules = (rules: CSSRuleList, always: boolean): boolean =>
@@ -513,15 +518,25 @@ export function plainMailHtml(html: string, styles: string, aside = false): { ht
       if (color || !dark || !bare) {
         const target = rule.selectorText.replace(/::?[a-z-]+(\([^)]*\))?/gi, "");
         let hit: Element[];
+        let weigh: (el: Element) => number;
         try {
           hit = [...doc.querySelectorAll(target)];
+          const parts = target.split(",").map((part) => [part, specificity(part)] as const);
+          weigh = (el) => Math.max(...parts.map(([part, weight]) => (el.matches(part) ? weight : 0)));
+          hit.forEach(weigh);
         } catch {
           return false;
         }
         const sure = always && target === rule.selectorText && !rule.style.getPropertyPriority("color");
         if ((!dark || (!sure && !isDarkInk(color))) && hit.some(inkCounts)) return false;
         if (!bare && hit.some(backgroundCounts)) return false;
-        if (color && sure) for (const el of hit) inks.set(el, color);
+        if (color && sure)
+          for (const el of hit) {
+            const weight = weigh(el);
+            if (weight < (weights.get(el) ?? 0)) continue;
+            weights.set(el, weight);
+            setInk(el, color);
+          }
       }
       dropInk(rule.style);
       return true;
@@ -532,8 +547,7 @@ export function plainMailHtml(html: string, styles: string, aside = false): { ht
     if (inkCounts(el) && !isDarkInk(fillOf(el.style))) return null;
     if (backgroundCounts(el) && !isBareBackground(el.style)) return null;
     const { color } = el.style;
-    if (color === "inherit" || color === "currentcolor" || color === "unset") inks.delete(el);
-    else if (color) inks.set(el, color);
+    if (color) setInk(el, color);
     dropInk(el.style);
     if (el.tagName === "A") el.style.removeProperty("text-decoration");
     for (const name of ["color", "bgcolor", "background", "face"]) el.removeAttribute(name);
