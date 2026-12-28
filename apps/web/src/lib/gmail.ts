@@ -923,6 +923,7 @@ function buildThreadListItem(
         const p = parseGmailMessage(m);
         return {
           from: p.from,
+          to: ["To", "Cc", "Bcc"].map((name) => header(m.payload, name)).join(),
           at: Date.parse(p.date) || 0,
           order: Number(m.internalDate) || 0,
           mine: !!m.labelIds?.includes("SENT"),
@@ -935,7 +936,7 @@ function buildThreadListItem(
   };
 }
 
-const THREAD_METADATA_QS = "format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date";
+const THREAD_METADATA_QS = "format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Bcc";
 
 /** Métadonnées légères (batch) d'un ensemble de threads — voir `buildThreadListItem`. */
 async function getThreadListItemsBatch(
@@ -1015,7 +1016,7 @@ export async function listUnansweredSent(
     clientId,
     page.items.map(({ id }) => ({
       id,
-      path: `/threads/${encodeURIComponent(id)}?${THREAD_METADATA_QS}&metadataHeaders=To`,
+      path: `/threads/${encodeURIComponent(id)}?${THREAD_METADATA_QS}`,
     })),
     "idle",
   );

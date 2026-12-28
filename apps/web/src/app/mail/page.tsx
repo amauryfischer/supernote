@@ -81,9 +81,10 @@ import { SwipeableRow, type SwipeAction } from "@/components/mail/SwipeableRow";
 import type { ForwardPrefill } from "@/lib/mail-forward";
 import { heldText, holdKeys } from "@/components/command/HeldKeys";
 import { ownsKeyboard, useMailKeyboard } from "@/components/mail/useMailKeyboard";
-import { useMailList, DEFAULT_MAIL_QUERY } from "@/components/mail/useMailList";
+import { useMailList, DEFAULT_MAIL_QUERY, rowKeyOf } from "@/components/mail/useMailList";
 import { openClientPanel, openTicketPanel, type ClientPanelTarget } from "@/lib/numerisk/panel";
 import { useMailAnnotations } from "@/components/mail/useMailAnnotations";
+import { useDigestBackfill } from "@/components/mail/useDigestBackfill";
 import { useMailMirror } from "@/components/mail/useMailMirror";
 import { useMailDrafts } from "@/components/mail/useMailDrafts";
 import { MAIL_COMPOSE_EVENT, shortcutKey, type MailActionId, type MailContext } from "@/lib/mail-shortcuts";
@@ -151,7 +152,7 @@ import { isWorkerReady } from "@/lib/trpc/browser-link";
 import { hasWorkerBackend, trpcVanillaClient } from "@/lib/trpc/client";
 import { TODO_TYPE_ID } from "@/hooks/useTodoSync";
 import { isAiConfigured } from "@/lib/mail-ai";
-import { toggleRowSelection, pruneSelection } from "@/lib/mail-selection";
+import { cursorAfter, rowThreadIds, toggleRowSelection, pruneSelection } from "@/lib/mail-selection";
 import {
   muteThread,
   loadMutedThreads,
@@ -396,6 +397,8 @@ export default function MailPage() {
   // Navigation clavier desktop : index de la ligne « curseur » dans `rows`
   // (distinct du fil ouvert). -1 = aucune sélection.
   const [selectedRowIndex, setSelectedRowIndex] = useState(-1);
+  // Fil rendu par une annulation : le curseur y revient, sinon le geste suivant viserait son voisin.
+  const undoneRef = useRef<string | null>(null);
   // Curseur clavier DANS un groupe ouvert (pane2).
   const [groupCursor, setGroupCursor] = useState(0);
   // Groupe ouvert : volet qui reçoit ↑/↓/↵ et les actions (← / → pour basculer).
@@ -668,7 +671,6 @@ export default function MailPage() {
     clientId,
     accountId,
     buildRows,
-    onResetSelection: resetSelection,
   });
   const {
     rows,
@@ -690,6 +692,25 @@ export default function MailPage() {
     addLabel,
     removeLabel,
   } = list;
+  /** Changer de vue ferme ce qui est ouvert ; relire la même (`loadList`) n'y touche pas. */
+  const loadView = useCallback(
+    (q: string) => {
+      resetSelection();
+      void loadList(q);
+    },
+    [resetSelection, loadList],
+  );
+  // Groupe ouvert : une synchro y ajoute les nouveaux fils et rafraîchit les autres sur place, sans le fermer.
+  useEffect(() => {
+    setSelectedGroup((g) => {
+      const row = g && rows.find((r): r is GroupRow => r.kind === "group" && r.key === g.key);
+      if (!row) return g;
+      const known = new Set(g.items.map((it) => it.id));
+      const current = new Map(row.items.map((it) => [it.id, it]));
+      const items = [...row.items.filter((it) => !known.has(it.id)), ...g.items.map((it) => current.get(it.id) ?? it)];
+      return items.length === g.items.length && items.every((it, i) => it === g.items[i]) ? g : { ...g, items, count: items.length };
+    });
+  }, [rows]);
   const correspondents = useMemo(() => cumItems.map((it) => it.from), [cumItems]);
   const selfNotes = useSelfNotes(clientId, selfAddresses[0] ?? "", cumItems.length > 0);
 
@@ -751,6 +772,32 @@ export default function MailPage() {
   // Squelette, erreur, Todo, En attente : `displayRows` n'est pas à l'écran, rien ne doit la viser.
   const listShown = !listLoading && !listError && mailTab !== "todo" && mailTab !== "waiting";
   const shownRows = listShown ? displayRows : NO_ROWS;
+  // ⚠️ Pendant le rendu, pas dans un effet : un geste groupé ne doit jamais atteindre un fil qui a quitté l'écran.
+  if (selectedThreadIds.size > 0) {
+    // Un groupe ouvert prend la place de la liste, sauf dans une vue large de bureau.
+    const listCovered = selectedGroup !== null && (isMobile || (dossier && (flat || selectedThreadId !== null)));
+    const onScreen = pruneSelection(selectedThreadIds, [...(listCovered ? NO_ROWS : shownRows), ...(selectedGroup ? [selectedGroup] : [])]);
+    if (onScreen.size < selectedThreadIds.size) setSelectedThreadIds(onScreen);
+  }
+  // Avant le premier geste, le curseur reste en tête : à l'ouverture, la liste se recompose plusieurs fois.
+  const [handled, setHandled] = useState(false);
+  useEffect(() => {
+    const gestures = new AbortController();
+    for (const type of ["keydown", "pointerdown"])
+      window.addEventListener(type, () => setHandled(true), { once: true, capture: true, signal: gestures.signal });
+    return () => gestures.abort();
+  }, []);
+  const [cursorRows, setCursorRows] = useState(displayRows);
+  if (cursorRows !== displayRows) {
+    setCursorRows(displayRows);
+    if (handled) setSelectedRowIndex((cur) => cursorAfter(cursorRows.map(rowKeyOf), cur, displayRows.map(rowKeyOf)));
+  }
+  const [cursorGroup, setCursorGroup] = useState(selectedGroup);
+  if (cursorGroup !== selectedGroup) {
+    setCursorGroup(selectedGroup);
+    const ids = (g: GroupRow | null) => g?.items.map((it) => it.id) ?? [];
+    setGroupCursor((cur) => (cursorGroup?.key === selectedGroup?.key ? cursorAfter(ids(cursorGroup), cur, ids(selectedGroup)) : 0));
+  }
   /** Voisins du fil ouvert dans l'ordre affiché : le suivant d'abord, puis le précédent. */
   const neighborIds = useMemo(() => {
     if (!selectedThreadId) return NO_IDS;
@@ -850,6 +897,19 @@ export default function MailPage() {
     };
   }, [connected, clientId, accountId, refreshList, loadList, rereadMirror]);
 
+  useDigestBackfill(
+    connected ? clientId : "",
+    accountId,
+    () =>
+      [...document.querySelectorAll<HTMLElement>("[data-mail-row-index]")].flatMap((el) => {
+        const row = shownRows[Number(el.dataset["mailRowIndex"])];
+        return row ? rowThreadIds(row) : [];
+      }),
+    () => {
+      if (refreshStateRef.current.idle) void rereadMirror().catch(() => undefined);
+    },
+  );
+
   // ── Ouverture d'un fil ──────────────────────────────────────────────────────
   // Intention différée : `r` / `a` / `f` / `l` sur une ligne de la LISTE ouvrent
   // le fil puis exécutent l'action une fois le fil monté.
@@ -874,15 +934,27 @@ export default function MailPage() {
         if (reqId === reqRef.current) setThread(t);
       };
       let partial = false;
+      let done = false;
+      const read = () =>
+        ensureThread(clientId, accountId, threadId, {
+          onCached: (t) => {
+            if (done) return;
+            partial = true;
+            show(t);
+          },
+        });
       try {
-        show(
-          await ensureThread(clientId, accountId, threadId, {
-            onCached: (t) => {
-              partial = true;
-              show(t);
-            },
-          }),
-        );
+        // Lien direct, app fermée : Gmail répond souvent avant que le coffre soit prêt ; hors ligne ou sans jeton, seul le coffre a le fil.
+        const t = await (hasWorkerBackend() && !isWorkerReady()
+          ? Promise.any([
+              read(),
+              new Promise((ready) => window.addEventListener("supernote:vault-ready", ready, { once: true })).then(read),
+            ]).catch((err: AggregateError) => {
+              throw err.errors.at(-1);
+            })
+          : read());
+        done = true;
+        show(t);
       } catch (err) {
         if (reqId !== reqRef.current || partial) return;
         releaseKeysRef.current(FIELD_FOCUS_MS);
@@ -1404,6 +1476,7 @@ export default function MailPage() {
         .then(() => {
           pushOutboxNow();
           // Sans relire la vue sur Gmail : elle coûterait autant que l'ouvrir.
+          undoneRef.current = targets[0]!.id;
           putBack(before, targets.map((t) => t.id));
           // Encore sur le fil ouvert à sa place : on revient à celui qu'on vient de rendre.
           if (next && selectedThreadIdRef.current === next) void openThread(targets[0]!.id, before.items[0]);
@@ -1510,8 +1583,7 @@ export default function MailPage() {
       const next =
         id === selectedThreadId && !selectedGroup && !isMobile && !labelIds?.includes("SPAM") ? neighborIds[0] : undefined;
       if (next) {
-        const rowOf = (tid: string) => shownRows.findIndex((r) => r.kind === "single" && r.item.id === tid);
-        setSelectedRowIndex(rowOf(next) - (rowOf(next) > rowOf(id) ? 1 : 0));
+        setSelectedRowIndex(shownRows.findIndex((r) => r.kind === "single" && r.item.id === next));
         void openThread(next);
       }
       void triageThreads([id], action, until, undefined, next);
@@ -1953,6 +2025,7 @@ export default function MailPage() {
       try {
         await deleteLabel(clientId, id);
         removeLabel(id);
+        setSelectedGroup((g) => (g?.key.replace(/#star$/, "") === `label:${id}` ? null : g));
         void loadList(query);
       } catch (err) {
         labelError("Suppression du label échouée", err);
@@ -2041,7 +2114,6 @@ export default function MailPage() {
   }, [connected, clientId, loadTodoLabels, loadList, query]);
 
   // ── Réponse envoyée : re-fetch fil + liste ─────────────────────────────────
-  // Pas de loadList : il vide la sélection, le fil se fermait puis se rouvrait vide à chaque envoi.
   // shortcut: refreshList relit la boîte de réception, d'où le garde idle ; une liste de recherche garde sa ligne d'avant jusqu'à la prochaine recherche.
   const handleReplied = useCallback((sentIn: string | undefined) => {
     if (refreshStateRef.current.idle) void refreshList();
@@ -2089,7 +2161,10 @@ export default function MailPage() {
 
   // ── Curseurs clavier ───────────────────────────────────────────────────────
   useEffect(() => {
+    const undone = undoneRef.current ? displayRows.findIndex((r) => r.kind === "single" && r.item.id === undoneRef.current) : -1;
+    undoneRef.current = null;
     setSelectedRowIndex((cur) => {
+      if (undone >= 0) return undone;
       if (displayRows.length === 0) return -1;
       if (cur < 0) {
         return !isMobile && !selectedThreadId && !selectedGroup ? 0 : cur;
@@ -2098,18 +2173,6 @@ export default function MailPage() {
     });
   }, [displayRows, isMobile, selectedThreadId, selectedGroup]);
 
-  const selectedGroupKey = selectedGroup?.key ?? null;
-  useEffect(() => {
-    setGroupCursor(0);
-  }, [selectedGroupKey]);
-
-  // Un triage retire l'item du groupe : sans ce bornage, le curseur pointe
-  // dans le vide et les raccourcis suivants ne visent plus rien.
-  const selectedGroupSize = selectedGroup?.items.length ?? 0;
-  useEffect(() => {
-    setGroupCursor((c) => Math.min(c, Math.max(selectedGroupSize - 1, 0)));
-  }, [selectedGroupSize]);
-
   useEffect(() => {
     if (!selectedGroup || pane !== "group") return;
     const el = groupScrollRef.current?.querySelector<HTMLElement>(
@@ -2117,14 +2180,6 @@ export default function MailPage() {
     );
     if (el) followCursor(el, "[data-mail-group-index]");
   }, [groupCursor, selectedGroup, pane]);
-
-  useEffect(() => {
-    setSelectedThreadIds((prev) => {
-      if (prev.size === 0) return prev;
-      const next = pruneSelection(prev, rows);
-      return next.size === prev.size ? prev : next;
-    });
-  }, [rows]);
 
   useEffect(() => {
     if (selectedRowIndex < 0) return;
@@ -2152,7 +2207,7 @@ export default function MailPage() {
         setRemoteSearch(false);
         if (query !== DEFAULT_MAIL_QUERY) {
           setQuery(DEFAULT_MAIL_QUERY);
-          void loadList(DEFAULT_MAIL_QUERY);
+          loadView(DEFAULT_MAIL_QUERY);
         } else {
           // La boîte se re-dérive des items déjà chargés ; cet appel écarte une recherche encore en vol.
           void searchLocal("");
@@ -2167,7 +2222,7 @@ export default function MailPage() {
         });
       }, 120);
     },
-    [query, loadList, searchLocal],
+    [query, loadView, searchLocal],
   );
 
   const submitSearch = useCallback(
@@ -2179,7 +2234,7 @@ export default function MailPage() {
         setLocalCount(null);
         setRemoteSearch(false);
         setQuery(DEFAULT_MAIL_QUERY);
-        void loadList(DEFAULT_MAIL_QUERY);
+        loadView(DEFAULT_MAIL_QUERY);
         return;
       }
       if (!mailFolderOf(q)) pushSearchHistory(q);
@@ -2187,9 +2242,9 @@ export default function MailPage() {
       setRemoteSearch(true);
       setLocalCount(0);
       setQuery(q);
-      void loadList(q);
+      loadView(q);
     },
-    [loadList],
+    [loadView],
   );
 
   const clearSearch = useCallback(() => {
@@ -2197,8 +2252,8 @@ export default function MailPage() {
     setLocalCount(null);
     setRemoteSearch(false);
     setQuery(DEFAULT_MAIL_QUERY);
-    void loadList(DEFAULT_MAIL_QUERY);
-  }, [loadList]);
+    loadView(DEFAULT_MAIL_QUERY);
+  }, [loadView]);
 
   const openFolder = useCallback(
     (q: string) => {
@@ -2247,10 +2302,6 @@ export default function MailPage() {
   const kbContext: MailContext = selectedThreadId ? "thread" : selectedGroup ? "group" : "list";
   // Groupe qui a la main au clavier ; null quand ← a rendu la main à la liste.
   const activeGroup = pane === "group" ? selectedGroup : null;
-
-  useEffect(() => {
-    if (!listShown && !selectedGroup) setSelectedThreadIds((prev) => (prev.size > 0 ? new Set() : prev));
-  }, [listShown, selectedGroup]);
 
   /** Fil visé par une action : le fil ouvert, sinon l'item sous le curseur. */
   const targetThreadId = useCallback((): string | null => {
@@ -2378,6 +2429,7 @@ export default function MailPage() {
       },
       close: () => {
         if (dossier && columns.floating && columns.dossierOpen) columns.closeDossier();
+        else if (selectedThreadIds.size > 0) clearSelection();
         else if (selectedThreadId) closeThread();
         else if (selectedGroup) setSelectedGroup(null);
       },

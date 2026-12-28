@@ -11,11 +11,15 @@ export interface ThreadDigest {
   people: Array<EmailAddress & { fresh?: true }>;
   /** Premier message de la dernière série du même côté : l'attente part de là, pas de la dernière relance. */
   turnAt: number;
+  /** Quand tous les messages sont de moi : à qui d'autre ils sont allés. Absent, c'est une note à moi. */
+  to?: string[];
   file?: true;
 }
 
 export interface DigestMessage {
   from: EmailAddress;
+  /** Texte qui contient les adresses des destinataires, en-têtes ou JSON. */
+  to: string;
   at: number;
   order?: number;
   mine: boolean;
@@ -25,6 +29,7 @@ export interface DigestMessage {
 
 // Un fil de liste de diffusion peut en compter des dizaines, et le condensé voyage dans le salon.
 const MAX_PEOPLE = 12;
+const ADDRESS = /[^\s<>,;:"\\]+@[^\s<>,;:"\\]+/g;
 
 /** ⚠️ Même texte JSON que `digestOf` de `mail-mirror-backend.mjs`, sinon serveur et appareils se republient l'un l'autre. */
 export function digestOf(messages: readonly DigestMessage[]): ThreadDigest | undefined {
@@ -39,12 +44,15 @@ export function digestOf(messages: readonly DigestMessage[]): ThreadDigest | und
     people.set(key, { name: known?.name || m.from.name, email: m.from.email, ...(fresh ? { fresh: true as const } : {}) });
   }
   const turn = messages[messages.findLastIndex((m) => m.mine !== last.mine) + 1]!;
+  const to = new Set(messages.every((m) => m.mine) ? messages.flatMap((m) => m.to.toLowerCase().match(ADDRESS) ?? []) : []);
+  for (const email of people.keys()) to.delete(email);
   return {
     at: last.at,
     ...(last.order ? { order: last.order } : {}),
     count: messages.length,
     people: [...people.values()],
     turnAt: turn.at,
+    ...(to.size > 0 ? { to: [...to].slice(0, MAX_PEOPLE) } : {}),
     ...(messages.some((m) => m.file) ? { file: true as const } : {}),
   };
 }

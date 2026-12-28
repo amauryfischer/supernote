@@ -13,6 +13,8 @@ import { PersonFace } from "./ConversationList";
 const FULL_DATE = new Intl.DateTimeFormat("fr-FR", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
 const timeOf = (m: EmailMessage | undefined) => Date.parse(m?.date ?? "") || 0;
 
+const FOLD_BUTTON = "h-8 min-h-8 min-w-0 gap-1.5 rounded-none text-[13px] font-normal max-md:h-11 max-md:min-h-11";
+
 /** « Dimanche 13 décembre, 19:05 » */
 function fullDate(iso: string): string {
   const at = Date.parse(iso);
@@ -24,11 +26,12 @@ function fullDate(iso: string): string {
 /** Les messages d'un fil : une ligne pour ceux qu'on a lus, le dernier ouvert, une couleur par personne. */
 export function ThreadFeed({ feed }: { feed: ThreadFeedProps }) {
   const { messages, selfEmail, highlights, focus } = feed;
-  const { open, toggle, listRef, marksOf } = useOpenMessages({ messages, highlights, focus });
+  const { open, toggle, openAll, listRef, marksOf } = useOpenMessages({ messages, highlights, focus });
   const [older, setOlder] = useState(false);
   // Un seul message masqué ne vaut pas la ligne qui le remplacerait ; un message ouvert par un saut doit se voir.
   const middle = messages.slice(1, -2);
   const folded = !older && middle.length > 1 && !middle.some((m) => open.has(m.id));
+  const closed = messages.filter((m) => !open.has(m.id)).length;
   const shown = folded ? [messages[0]!, ...messages.slice(-2)] : messages;
 
   return (
@@ -45,15 +48,25 @@ export function ThreadFeed({ feed }: { feed: ThreadFeedProps }) {
           isLast={m === messages.at(-1)}
           onToggle={() => toggle(m.id)}
           after={
-            folded && i === 0 ? (
-              <Button
-                variant="ghost"
-                onPress={() => setOlder(true)}
-                className="my-[3px] h-8 min-h-8 w-full gap-1.5 rounded-none border-y text-[13px] font-normal max-md:h-11 max-md:min-h-11"
-                style={{ color: "var(--text-secondary)", borderColor: "var(--border-subtle)" }}
-              >
-                <b className="font-semibold">{middle.length}</b> messages plus anciens
-              </Button>
+            i === 0 && (folded || closed > 2) ? (
+              <div className="my-[3px] flex border-y" style={{ borderColor: "var(--border-subtle)" }}>
+                {folded && (
+                  <Button variant="ghost" onPress={() => setOlder(true)} className={`${FOLD_BUTTON} flex-1`} style={{ color: "var(--text-secondary)" }}>
+                    <b className="font-semibold">{middle.length}</b> messages plus anciens
+                  </Button>
+                )}
+                <Button
+                  variant="ghost"
+                  onPress={() => {
+                    setOlder(true);
+                    openAll();
+                  }}
+                  className={`${FOLD_BUTTON} ml-auto px-3`}
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  Tout déplier
+                </Button>
+              </div>
             ) : null
           }
         />

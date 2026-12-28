@@ -37,6 +37,7 @@ import { avatarColor } from "@/lib/mail-avatar";
 import { PUBLIC_DOMAINS, awaitsMyReply, isSelfAddress } from "@/lib/mail-awaiting";
 import { ContactAvatar } from "@/components/contacts/ContactAvatar";
 import { SwipeableRow, type SwipeAction } from "./SwipeableRow";
+import { isSelfNote } from "./dossier/MailWait";
 import { LabelMarker, RowLabelChips, labelChipSoftStyle } from "./LabelMarker";
 import { useSettings } from "@/components/settings/SettingsContext";
 import { RowTickets } from "@/components/projets/RowTickets";
@@ -582,7 +583,11 @@ function MailSectionHeader({
               selected.size > 0 ? "" : "opacity-0 focus-visible:opacity-100 group-hover/section:opacity-100"
             }`}
             aria-label={pickLabel}
-            onPress={() => onSelect(marker.threadIds, !allPicked)}
+            onPress={() => {
+              // Seuls les fils à l'écran se cochent : une section repliée s'ouvre d'abord.
+              if (marker.collapsed) onToggle?.(marker.id);
+              onSelect(marker.threadIds, !allPicked);
+            }}
           >
             <PickIcon size={14} weight={picked > 0 ? "fill" : "regular"} aria-hidden style={{ color: picked > 0 ? "var(--accent)" : "var(--text-muted)" }} />
           </Button>
@@ -716,7 +721,7 @@ function MailRowView({ row, idx, shared }: { row: OverlayRow; idx: number; share
         {row.subject && <UsersThree size={12} aria-hidden className="shrink-0" />}
         <span className="truncate">{title.replace(/^Supernote\//, "")}</span>
       </span>
-    ) : row.kind === "single" && selfNoteIds?.has(row.item.id) ? (
+    ) : row.kind === "single" && isSelfNote(row.item, selfEmails, selfNoteIds) ? (
       <span className="truncate" style={{ color: "var(--text-muted)" }} title="Note que tu t'es envoyée">
         Note à moi
       </span>
@@ -736,7 +741,7 @@ function MailRowView({ row, idx, shared }: { row: OverlayRow; idx: number; share
   const awaiting = awaitingCount > 0;
   const waitMs = Date.now() - new Date(date).getTime();
   const heat = heatLevel(waitMs);
-  const lastFromMe = Boolean(singleItem && isSelfAddress(singleItem.from.email, selfEmails) && !selfNoteIds?.has(singleItem.id));
+  const lastFromMe = Boolean(singleItem && isSelfAddress(singleItem.from.email, selfEmails) && !isSelfNote(singleItem, selfEmails, selfNoteIds));
   // Demande à plusieurs encore ouverte : son ancienneté se lit sur la ligne, comme une balle en jeu.
   const followed = Boolean(tally) && row.kind === "single";
   const age = awaiting || lastFromMe || followed ? spanLabel(waitMs) : "";

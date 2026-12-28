@@ -60,6 +60,8 @@ type QueuedMessage = {
   input: unknown;
 };
 let messageQueue: QueuedMessage[] = [];
+// Expirées côté client mais sans réponse : le worker les exécute peut-être encore.
+const lateRequests = new Set<string>();
 let vaultReady = false;
 // True while we're between `terminateVaultWorker()` and the next
 // VAULT_READY — used to tell the Provider that the upcoming refresh is a
@@ -196,6 +198,7 @@ function getWorker(): Worker {
     const m = event.data;
     if (!m || !("id" in m)) return; // Bootstrap messages, not RPC responses
 
+    lateRequests.delete(m.id);
     const pending = pendingRequests.get(m.id);
     if (!pending) return;
     pendingRequests.delete(m.id);
@@ -257,6 +260,7 @@ export function browserVaultLink(): TRPCLink<AppRouter> {
           // and silently dropped messages), reject so the caller can fall back.
           setTimeout(() => {
             if (pendingRequests.delete(id)) {
+              if (vaultReady) lateRequests.add(id);
               reject(new Error(`RPC timeout after ${RPC_TIMEOUT_MS}ms: ${op.path}`));
             }
           }, RPC_TIMEOUT_MS);
@@ -344,6 +348,7 @@ export function terminateVaultWorker(): void {
   vaultReady = false;
   _workerReady = false;
   messageQueue = [];
+  lateRequests.clear();
   // Flag the next VAULT_READY as a vault switch so the Provider knows to
   // wipe TanStack Query cache (not just invalidate) — otherwise the user
   // would see stale rows from the previous vault flash on screen until
@@ -371,23 +376,24 @@ export function terminateVaultWorker(): void {
 
 /**
  * Ask the worker to synchronously flush any pending DB writes. Returns a
- * promise that resolves when the bytes are on disk. No-op if the worker
- * was never spawned. Used on navigation / `beforeunload` so we don't drop
+ * promise that resolves `true` once the bytes are on disk, `false` if the
+ * worker did not confirm in time. No-op if the worker was never spawned.
+ * Used on navigation / `beforeunload` so we don't drop
  * an in-flight debounced persist.
  */
-export function flushVaultWorker(): Promise<void> {
+export function flushVaultWorker(): Promise<boolean> {
   // If no worker has been created yet, there is nothing to flush — and
   // we deliberately do NOT spawn one here.
-  if (!workerInstance) return Promise.resolve();
-  if (!_workerReady) return Promise.resolve();
+  if (!workerInstance) return Promise.resolve(true);
+  if (!_workerReady) return Promise.resolve(true);
   const id = nextId();
-  const promise = new Promise<void>((resolve) => {
+  const promise = new Promise<boolean>((resolve) => {
     pendingRequests.set(id, {
-      resolve: () => resolve(),
-      reject: () => resolve(), // Best-effort: never reject the flush.
+      resolve: () => resolve(true),
+      reject: () => resolve(false), // Best-effort: never reject the flush.
     });
     setTimeout(() => {
-      if (pendingRequests.delete(id)) resolve();
+      if (pendingRequests.delete(id)) resolve(false);
     }, 2_000);
   });
   workerInstance.postMessage({ type: "FLUSH", id });
@@ -425,6 +431,10 @@ export function setWorkerReady(ready: boolean): void {
   if (ready) drainMessageQueue();
   else messageQueue = [];
 }
+export function hasPendingVaultRequests(): boolean {
+  return pendingRequests.size > 0 || lateRequests.size > 0;
+}
+
 export function isWorkerReady(): boolean {
   return _workerReady;
 }

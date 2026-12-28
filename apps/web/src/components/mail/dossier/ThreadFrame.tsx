@@ -110,7 +110,7 @@ export function ThreadFrame({ parts, item, messages, selfEmails, selfNoteIds, sc
         aria-label={label}
         isLoading={busy}
         onPress={onPress}
-        className="h-8 min-h-8 w-8 min-w-8 max-md:h-10 max-md:min-h-10 max-md:w-10 max-md:min-w-10"
+        className="h-8 min-h-8 w-8 min-w-8 max-md:h-10 max-md:min-h-10 max-md:w-9 max-md:min-w-9"
         style={{ color: "var(--text-secondary)" }}
       >
         {icon}
@@ -122,7 +122,7 @@ export function ThreadFrame({ parts, item, messages, selfEmails, selfNoteIds, sc
   const forward = composer?.forward && { run: composer.forward, key: shortcutKey("forward"), icon: <ArrowBendUpRight size={15} aria-hidden style={ic} /> };
   const event = messages.at(-1);
   const bar = (
-    <div className="flex w-full items-center gap-2" role="toolbar" aria-label={note ? "Ce que devient cette note" : "Répondre au fil"}>
+    <div className={`flex w-full items-center gap-2 ${note ? "max-md:gap-1 max-md:[&_button]:gap-1 max-md:[&_button]:px-1.5" : ""}`} role="toolbar" aria-label={note ? "Ce que devient cette note" : "Répondre au fil"}>
       {note ? (
         <>
           {onTicket && action("Ticket", shortcutKey("ticket"), <Kanban size={15} aria-hidden style={ic} />, onTicket)}

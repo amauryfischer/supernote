@@ -125,9 +125,9 @@ export const MAIL_SHORTCUTS: MailBinding[] = [
     id: "close",
     keys: [["Escape"], ["u"]],
     display: "Échap / u",
-    label: "Revenir à la liste",
+    label: "Tout décocher, puis revenir à la liste",
     group: "Navigation",
-    contexts: ["group", "thread"],
+    contexts: ALL,
   },
   {
     id: "paneGroup",
