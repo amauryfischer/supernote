@@ -12,6 +12,7 @@ export {
   useMobileHeaderActions,
   useMobileBack,
   useMobileBottomBar,
+  useRightPanelClosed,
   useMobileTopBar,
   usePagePanel,
   type MobileFabConfig,

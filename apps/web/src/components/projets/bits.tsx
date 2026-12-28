@@ -38,22 +38,6 @@ export function dayIn(days: number): string {
 /** Prochain vendredi, aujourd'hui exclu. */
 export const nextFriday = () => dayIn(((5 - new Date().getDay() + 6) % 7) + 1);
 
-export function DueDate({ date, done = false }: { date: string; done?: boolean }) {
-  if (!date) return null;
-  const late = !done && date < isoDay(new Date());
-  const label =
-    date === dayIn(0) ? "aujourd'hui" : date === dayIn(1) ? "demain" : new Date(`${date}T12:00`).toLocaleDateString("fr-FR", { day: "numeric", month: "short" });
-  return (
-    <span
-      className="shrink-0 whitespace-nowrap text-[11px] tabular-nums"
-      style={{ color: late ? "var(--color-danger)" : "var(--text-muted)" }}
-      title={late ? "Échéance dépassée" : "Échéance"}
-    >
-      {label}
-    </span>
-  );
-}
-
 /** Seules les priorités hautes méritent l'œil. */
 export function PriorityMark({ priority }: { priority: string }) {
   if (priority !== "HAUTE" && priority !== "CRITIQUE") return null;

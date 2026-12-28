@@ -117,7 +117,7 @@ export function TicketForm({
   const peopleOptions = useMemo(() => (people.data ?? []).map((p) => ({ id: p.id, label: p.name })), [people.data]);
   const story = stories.some((s) => s.id === draft.parentId) ? draft.parentId : "";
 
-  const missing = !draft.title.trim() ? "Il manque un titre." : !epicOptions.some((e) => e.id === draft.epicId) ? "Choisis un epic." : draft.parentId && !epic.data && epic.isFetching ? "Les user stories se chargent encore." : "";
+  const missing = !draft.title.trim() ? "Il manque un titre." : !epicOptions.some((e) => e.id === draft.epicId) ? "Choisis un epic." : draft.parentId && !epic.data ? (epic.isFetching ? "Les user stories se chargent encore." : "Les user stories n'ont pas pu être lues.") : "";
 
   /** Le ticket existe : le lier aux mails, puis fermer. */
   const conclude = async (key: string) => {
@@ -275,6 +275,7 @@ export function TicketForm({
           />
         </div>
 
+        {epic.error && !epic.data && <p role="status" className="text-xs" style={{ color: "var(--text-muted)" }}>Les user stories de cet epic n'ont pas pu être lues.</p>}
         {stories.length > 0 && (
           <PickField
             label="User story"

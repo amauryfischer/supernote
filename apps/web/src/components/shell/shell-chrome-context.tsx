@@ -128,6 +128,7 @@ interface ShellChromeContextValue {
   rightPanelVisible: boolean;
   toggleRightPanel: () => void;
   setRightPanelVisible: (next: boolean) => void;
+  setPanelHere: (visible: boolean | null) => void;
 
   /**
    * Accent CSS-variable overrides published by deep child routes (e.g. the
@@ -225,7 +226,20 @@ export function ShellChromeProvider({ children }: { children: React.ReactNode })
   // Default to true on the server / first paint to avoid a flash of "panel
   // hidden" before we can read localStorage. The effect below reconciles
   // with the persisted user preference on mount.
-  const [rightPanelVisible, setRightPanelVisibleState] = useState(true);
+  const [panelPreferred, setRightPanelVisibleState] = useState(true);
+  /** Choix de la page affichée, le temps qu'elle est montée ; jamais enregistré. */
+  const [panelHere, setPanelHere] = useState<boolean | null>(null);
+  const rightPanelVisible = panelHere ?? panelPreferred;
+  const pageRules = useRef(false);
+  pageRules.current = panelHere !== null;
+  const changePanel = useCallback((pick: (visible: boolean) => boolean) => {
+    if (pageRules.current) return setPanelHere((v) => pick(v ?? false));
+    setRightPanelVisibleState((v) => {
+      const next = pick(v);
+      writeRightPanelPreference(next);
+      return next;
+    });
+  }, []);
   const [accentOverride, setAccentOverrideState] = useState<Record<string, string> | null>(null);
   const [newNoteHandlers] = useState(() => new Set<() => void>());
 
@@ -337,15 +351,11 @@ export function ShellChromeProvider({ children }: { children: React.ReactNode })
     if (typeof window === "undefined") return;
     const onToggle = () => {
       if (pagePanelRef.current) return pagePanelRef.current.toggle();
-      setRightPanelVisibleState((v) => {
-        const next = !v;
-        writeRightPanelPreference(next);
-        return next;
-      });
+      changePanel((v) => !v);
     };
     window.addEventListener("supernote:toggle-right-panel", onToggle);
     return () => window.removeEventListener("supernote:toggle-right-panel", onToggle);
-  }, []);
+  }, [changePanel]);
 
   // Ouverture du side-peek depuis des surfaces hors du provider (bloc inline
   // `databaseView`, carte, etc.) sans prop-drilling : un CustomEvent window
@@ -370,18 +380,8 @@ export function ShellChromeProvider({ children }: { children: React.ReactNode })
     setFocusModeState((v) => !v);
   }, []);
 
-  const setRightPanelVisible = useCallback((next: boolean) => {
-    setRightPanelVisibleState(next);
-    writeRightPanelPreference(next);
-  }, []);
-
-  const toggleRightPanel = useCallback(() => {
-    setRightPanelVisibleState((v) => {
-      const next = !v;
-      writeRightPanelPreference(next);
-      return next;
-    });
-  }, []);
+  const setRightPanelVisible = useCallback((next: boolean) => changePanel(() => next), [changePanel]);
+  const toggleRightPanel = useCallback(() => changePanel((v) => !v), [changePanel]);
 
   // Stable identity per (vars-shape) so AppShell's `style={...}` doesn't
   // get a fresh object on every parent render — keeps the merge cheap.
@@ -471,6 +471,7 @@ export function ShellChromeProvider({ children }: { children: React.ReactNode })
       rightPanelVisible,
       toggleRightPanel,
       setRightPanelVisible,
+      setPanelHere,
       accentOverride,
       setAccentOverride,
       requestNewNote,
@@ -598,6 +599,17 @@ export function useShellChrome(): ShellChromeContextValue {
     );
   }
   return ctx;
+}
+
+/** Panneau droit fermé en arrivant sur la page ; son bouton l'ouvre sans toucher à la préférence des autres pages. */
+export function useRightPanelClosed(): void {
+  const ctx = useContext(ShellChromeContext);
+  useLayoutEffect(() => {
+    if (!ctx) return warnMissingProvider("useRightPanelClosed");
+    ctx.setPanelHere(false);
+    return () => ctx.setPanelHere(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 }
 
 /** Estompe le titre de la barre mobile tant que `hidden` (motif « grand titre » : il revient au défilement). */

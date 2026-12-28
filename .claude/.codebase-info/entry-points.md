@@ -42,7 +42,7 @@ La boîte mail est l'accueil : `/` et le repli `*` redirigent vers `/mail` par u
 
 `/agenda` (`app/agenda/page.tsx`) : vues jour, semaine, mois, liste, sur le miroir Google Agenda ; `?new=1` ouvre l'éditeur (commande de palette « Nouvel événement »). Le panneau « Aujourd'hui » de `/mail` (`components/agenda/TodayPanel.tsx`) n'y charge pas les checklists des notes, pour ne pas lire toutes les notes sur l'accueil.
 
-`/projets` (`app/projets/page.tsx`) : mes tickets Numérisk en échéancier et les epics en trames (`components/projets/Trame.tsx`, une maille par ticket) ; `?epic=`, `?ticket=`, et `?vue=epics` sur téléphone. `/numerisk/callback` reçoit le retour OAuth. `TicketPanelHost` (monté dans `RootLayout.tsx`) ouvre le panneau de lien et de création depuis n'importe quelle page via `openTicketPanel`.
+`/projets` (`app/projets/page.tsx`) : l'écran `/admin/projets` de Numérisk, même disposition. `?vue=tableau` (`Tableau.tsx`), `?vue=moi` (`MyTickets.tsx`), `?epic=` ouvre la fiche (`EpicPage.tsx`), `?ticket=` le tiroir (`TicketDrawer.tsx`) par-dessus ; ce que Supernote ne fait pas s'ouvre dans Numérisk (`OutLink`). `/numerisk/callback` reçoit le retour OAuth. `TicketPanelHost` (monté dans `RootLayout.tsx`) ouvre le panneau de lien et de création depuis n'importe quelle page via `openTicketPanel`.
 
 ## Les portes de navigation ne protègent rien
 

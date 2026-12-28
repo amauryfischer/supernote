@@ -9,7 +9,7 @@
  */
 
 import { useEffect, useState, type ReactNode } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type Query, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { trpc, createTrpcReactClient } from "./client";
 import { isWorkerReady } from "./browser-link";
 import { breadcrumb } from "@/lib/diagnostics/freeze-watchdog";
@@ -92,11 +92,13 @@ export function TrpcProvider({ children }: TrpcProviderProps) {
       // First boot / re-grant: reset error queries so `enabled` queries
       // that errored will refetch even if not "stale" yet (errors don't
       // expire on time), then invalidate the rest.
+      // Numérisk ne dépend pas du coffre, et ses lectures sont comptées : remise
+      // à zéro sans relecture, son erreur deviendrait « jamais lu ».
+      const isLocal = (q: Query) => q.queryKey[0] !== "numerisk";
       queryClient.resetQueries({
-        predicate: (q) => q.state.status === "error",
+        predicate: (q) => q.state.status === "error" && isLocal(q),
       });
-      // Numérisk ne dépend pas du coffre, et ses lectures sont comptées.
-      void queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] !== "numerisk" });
+      void queryClient.invalidateQueries({ predicate: isLocal });
     };
     // Cover the race where the worker emitted VAULT_READY BEFORE the
     // Provider mounted its listener (single full-page VAULT_READY arrives

@@ -1,0 +1,56 @@
+/* Couleurs de /admin/projets, posées sur les rôles de Supernote pour cette page et ses fenêtres seulement. */
+.projets-root {
+  --surface-0: #ffffff;
+  --surface-1: #f9fafb;
+  --surface-2: #f3f4f6;
+  --surface-3: #dadbdb;
+  --text-primary: #0f1010;
+  --text-secondary: #5a5b5b;
+  --text-muted: #6d6e6e;
+  --border: #dadbdb;
+  --border-subtle: #dadbdb;
+  --border-strong: #737474;
+  --accent: #1975d2;
+  --accent-hover: #1561ae;
+  --accent-active: #1561ae;
+  --accent-subtle: #ecf5fd;
+  --accent-foreground: #ffffff;
+  --border-focus: #1975d2;
+  --btn-primary-bg: #1975d2;
+  --btn-primary-bg-hover: #1561ae;
+  --btn-primary-fg: #ffffff;
+  --color-primary: #1975d2;
+  --color-primary-foreground: #ffffff;
+  --color-danger: #ba123b;
+  --projets-lien: #1561ae;
+  --projets-survol: color-mix(in srgb, #1975d2 12%, #ffffff);
+  color: var(--text-primary);
+}
+
+[data-theme="dark"] .projets-root,
+[data-theme="dark"].projets-root {
+  color-scheme: dark;
+  --surface-0: oklch(0.185 0.008 265);
+  --surface-1: oklch(0.212 0.009 265);
+  --surface-2: oklch(0.248 0.01 265);
+  --surface-3: oklch(0.33 0.012 265);
+  --text-primary: oklch(0.97 0.004 265);
+  --text-secondary: oklch(0.76 0.01 265);
+  --text-muted: oklch(0.67 0.01 265);
+  --border: oklch(0.32 0.01 265);
+  --border-subtle: oklch(0.32 0.01 265);
+  --border-strong: oklch(0.55 0.01 265);
+  --accent: #6db3f2;
+  --accent-hover: #93c7f6;
+  --accent-active: #93c7f6;
+  --accent-subtle: #1b3450;
+  --accent-foreground: #0b1a28;
+  --border-focus: #6db3f2;
+  --btn-primary-bg: #1975d2;
+  --btn-primary-bg-hover: #2b86e0;
+  --color-primary: #6db3f2;
+  --color-primary-foreground: #0b1a28;
+  --color-danger: #ff8fa6;
+  --projets-lien: #8cc3f5;
+  --projets-survol: color-mix(in srgb, #6db3f2 16%, oklch(0.185 0.008 265));
+}
