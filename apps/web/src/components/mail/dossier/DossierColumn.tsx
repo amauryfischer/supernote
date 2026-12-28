@@ -4,24 +4,19 @@ import type { ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import type { CalEventRow } from "@supernote/ipc";
 import { Button, Checkbox, Kbd, Tooltip } from "@supernote/ui";
-import { CalendarBlank, CaretRight, Checks, Kanban, SidebarSimple, X } from "@phosphor-icons/react";
+import { CalendarBlank, Checks, Kanban, SidebarSimple, X } from "@phosphor-icons/react";
 import { MailTickets } from "@/components/projets/MailTickets";
-import { StateIcon } from "@/components/projets/bits";
 import { TodayPanel } from "@/components/agenda/TodayPanel";
 import { TODO_TYPE_ID } from "@/hooks/useTodoSync";
 import type { EntityRef } from "@/lib/dossier";
 import type { EmailThread } from "@/lib/gmail";
 import { meetingWhen, type MeetingAgenda } from "@/lib/mail-agenda";
 import { shortcutKey } from "@/lib/mail-shortcuts";
-import { useLinksOf } from "@/lib/numerisk/links";
 import { trpc, trpcVanillaClient } from "@/lib/trpc/client";
 import { EmailToEventButton } from "../EmailToEventButton";
 import { ThreadDossier } from "../ThreadDossier";
 
-/**
- * Colonne de droite de l'écran mail. Contenu provisoire : l'écran n'en connaît que
- * `DossierColumn`, `DossierRail` et `DossierGist`, à remplacer ensemble.
- */
+/** Colonne de droite de l'écran mail. */
 export interface DossierProps {
   thread: EmailThread | null;
   accountId: string;
@@ -188,41 +183,6 @@ export function DossierRail({ onOpen, onTicket, onTask, thread }: Pick<DossierPr
         </EmailToEventButton>
       )}
     </aside>
-  );
-}
-
-/** Sans colonne de droite, l'essentiel du dossier tient sous l'objet et l'ouvre. */
-export function DossierGist({ thread, accountId, note, onOpen }: Pick<DossierProps, "accountId" | "note"> & { thread: EmailThread; onOpen: () => void }) {
-  const tickets = useLinksOf(accountId, thread.id);
-  const { tasks } = useThreadTasks(thread.id);
-  const ticket = tickets.find((t) => t.category !== "TERMINE") ?? tickets[0];
-  const open = tasks.filter((t) => t.fields["done"] !== true).length;
-  if (note && !ticket && open === 0) return null;
-  return (
-    <Button
-      variant="outline"
-      onPress={onOpen}
-      aria-label="Ouvrir le dossier"
-      className="-mt-1 mb-3 h-10 min-h-10 w-full justify-start gap-2.5 rounded-lg px-2.5 text-[13px] font-normal max-md:h-[52px] max-md:min-h-[52px] max-md:text-[14px]"
-      style={{ background: "var(--surface-1)", color: "var(--text-secondary)" }}
-    >
-      {ticket ? (
-        <>
-          <StateIcon category={ticket.category} size={13} />
-          <span className="shrink-0 font-mono text-[11.5px]">{ticket.key}</span>
-          <span className="min-w-0 truncate" style={{ color: "var(--text-primary)" }}>{ticket.title}</span>
-        </>
-      ) : (
-        <b className="font-semibold" style={{ color: "var(--text-primary)" }}>Ticket, tâche, agenda</b>
-      )}
-      {open > 0 && (
-        <span className="inline-flex shrink-0 items-center gap-1 text-[12px]">
-          <Checks aria-hidden style={{ width: 13, height: 13 }} />
-          {open}
-        </span>
-      )}
-      <CaretRight aria-hidden className="ml-auto shrink-0" style={{ width: 13, height: 13 }} />
-    </Button>
   );
 }
 

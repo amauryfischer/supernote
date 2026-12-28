@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, forwardRef, useImperativeHandle, type ComponentProps, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, forwardRef, useImperativeHandle, type ComponentProps, type ReactNode } from "react";
 import { spanLabel } from "@/lib/mail-age";
 import { ArrowSquareOut, Plus, X, PaperPlaneTilt, Quotes, Paperclip, Star, Envelope, ArrowBendUpRight, Sparkle, MagicWand, ArrowsClockwise, CaretUp, DotsThreeVertical, Copy, Image as ImageIcon, SpeakerSlash, UserMinus, UserPlus, WarningCircle, ShareNetwork, ArrowBendUpLeft, ArrowBendDoubleUpLeft, FilePlus, ListChecks, Database, CaretRight, NotePencil, PencilSimple, HighlighterCircle, Kanban, WarningOctagon } from "@phosphor-icons/react";
 import { ThreadAnnotations, ThreadHighlights, type AnnotationEditing } from "./ThreadAnnotations";
@@ -124,7 +124,7 @@ import { calendarAccount } from "@/lib/calendar-sync";
 import { mirrorAvailable } from "@/lib/mail-mirror";
 import { useQuickReplies } from "./useQuickReplies";
 import { useIsMobile } from "@/hooks/useIsMobile";
-import { createPortal, flushSync } from "react-dom";
+import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { useMobileBottomBar } from "@/components/shell/shell-chrome-context";
 import { LabelPicker } from "./LabelPicker";
@@ -244,50 +244,8 @@ export interface EmailThreadHandle {
   fileTodo: (quadrant: EisenhowerQuadrant) => void;
 }
 
-/** Morceaux d'un fil déjà branchés, pour une autre mise en page que celle d'`EmailThreadView`. */
-export interface ThreadParts {
-  title: string;
-  starred: boolean;
-  toggleStar: () => void;
-  quadrantPicker: ReactNode;
-  moreMenu: ReactNode;
-  addressList: ReactNode;
-  labels: {
-    items: readonly GmailLabel[];
-    edit: (label: GmailLabel, rect: DOMRect) => void;
-    remove: (id: string) => void;
-    add: () => void;
-    addRef: RefObject<HTMLButtonElement | null>;
-  };
-  annotationBlock: ReactNode;
-  highlightBlock: ReactNode;
-  topSlot: ReactNode;
-  /** `null` tant que le résumé n'a pas été demandé. */
-  summaryBlock: ReactNode;
-  tourBlock: ReactNode;
-  feed: ThreadFeedProps;
-  afterThread: ReactNode;
-  /** `null` quand personne n'est à qui répondre. */
-  composer: null | {
-    ref: RefObject<HTMLDivElement | null>;
-    writing: boolean;
-    /** Clavier du téléphone ouvert : le composeur couvre l'écran au-dessus. */
-    overlay: CSSProperties | null;
-    body: ReactNode;
-    reply: () => void;
-    replyAll: (() => void) | null;
-    forward: (() => void) | null;
-    aiDraft: { run: () => void; busy: boolean } | null;
-    questions: number;
-  };
-  /** Fenêtres et menus du fil, à monter tels quels. */
-  dialogs: ReactNode;
-}
-
 interface EmailThreadViewProps {
   thread: EmailThread;
-  /** Autre mise en page du même fil. */
-  frame?: (parts: ThreadParts) => ReactNode;
   selfEmail?: string;
   enableShortcuts?: boolean;
   /**
@@ -363,7 +321,6 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   function EmailThreadView(
     {
       thread,
-      frame,
       selfEmail,
       enableShortcuts = true,
       embedded = false,
@@ -659,7 +616,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   });
   const isMobile = useIsMobile();
   // Sur téléphone, les actions du fil prennent la place de la nav du bas (au pouce).
-  const bottomSlot = useMobileBottomBar(isMobile && !embedded && !frame);
+  const bottomSlot = useMobileBottomBar(isMobile && !embedded);
   const inBottomBar = (node: ReactNode) => (bottomSlot ? createPortal(node, bottomSlot) : node);
   // Mobile, clavier ouvert depuis la réponse : le composeur couvre la zone visible
   // au-dessus du clavier, jusqu'à ce qu'il se referme (pas au blur : un tap sur
@@ -865,7 +822,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
     (thread.messages[thread.messages.length - 1]?.from.email ?? "").toLowerCase() ===
     (selfEmail ?? "").toLowerCase();
   const composerIdle = !replyOpen && !replyBody.trim() && replyAttachments.length === 0;
-  const composerCompact = isMobile && composerIdle && !frame;
+  const composerCompact = isMobile && composerIdle;
   // Desktop : une barre d'actions tant qu'on n'écrit pas, la lecture garde la hauteur.
   const composerCollapsed = !isMobile && composerIdle;
   const canReply = !embedded && !!clientId && !!replyParams.to;
@@ -2382,63 +2339,6 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
     onTicket: numerisk && !embedded && selfEmail ? (text) => openTicketPanel({ thread: ticketThread, selection: text, mode: "create" }) : undefined,
     focus: messageFocus,
   };
-
-  if (frame) {
-    return frame({
-      title: annotation?.title || subject || "(sans objet)",
-      starred,
-      toggleStar: () => void onToggleStar(),
-      quadrantPicker,
-      moreMenu,
-      addressList,
-      labels: {
-        items: current,
-        edit: (l, rect) => setColorEdit({ id: l.id, color: l.color, rect }),
-        remove: (id) => void mutate(id, "remove"),
-        add: openPicker,
-        addRef: triggerRef,
-      },
-      annotationBlock,
-      highlightBlock,
-      topSlot,
-      summaryBlock: summaryOpen || summaryBusy ? summaryBlock : null,
-      tourBlock,
-      feed,
-      afterThread,
-      composer:
-        clientId && replyParams.to
-          ? {
-              ref: composerRef,
-              writing: !composerIdle,
-              overlay: replyOverlay,
-              body: composerBody,
-              reply: () => {
-                // Le champ doit exister dans le geste même : iOS n'ouvre le clavier que là.
-                flushSync(() => setReplyOpen(true));
-                replyToSender();
-              },
-              replyAll:
-                hasCc || !allCcKnown
-                  ? () => {
-                      flushSync(() => setReplyOpen(true));
-                      applyReplyAll();
-                      focusComposer();
-                    }
-                  : null,
-              forward: onForward ? () => void onForwardClick() : null,
-              aiDraft: aiConfigured && onGenerateDrafts ? { run: onGenerateDrafts, busy: draftsBusy } : null,
-              questions: gridAvailable ? questions.length : 0,
-            }
-          : null,
-      dialogs: (
-        <>
-          {contactDialogs}
-          {shareDialog}
-          {labelMenus}
-        </>
-      ),
-    });
-  }
 
   return (
     // En pane (non-embed) : on remplit la hauteur du conteneur scrollable pour
