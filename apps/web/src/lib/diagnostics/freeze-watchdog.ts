@@ -216,7 +216,7 @@ function parseLastAlive(raw: string | null): number | null {
 }
 
 /**
- * À appeler une fois au boot, AVANT le rendu React. Calcule le rapport de la
+ * À appeler une fois, quand cette fenêtre prend la base et avant le rendu de l'app. Calcule le rapport de la
  * session précédente, démarre une session propre, et branche l'observer.
  */
 export function installFreezeWatchdog(): void {
