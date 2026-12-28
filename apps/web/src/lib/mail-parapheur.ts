@@ -425,7 +425,7 @@ export async function followPromises(target: FollowTarget, promises: readonly Dr
 
 /** Envoi annulé à temps : la promesse n'a pas été faite, ses traces disparaissent. */
 export async function unfollowPromises(target: FollowTarget, followed: FollowedPromises): Promise<void> {
-  await Promise.allSettled(followed.todoIds.map((id) => trpcVanillaClient.entities.delete.mutate({ id })));
+  await Promise.allSettled(followed.todoIds.map((id) => trpcVanillaClient.entities.delete.mutate({ id, moveToTrash: false })));
   try {
     const latest = await loadThreadCommitments(target.accountId, target.threadId);
     if (!latest) return;

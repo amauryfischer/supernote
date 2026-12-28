@@ -45,6 +45,7 @@
     "routines": "Routines",
     "variables": "Variables",
     "pomodoro": "Pomodoro",
+    "trash": "Vault trash",
     "settings": "Settings",
     "groups": {
       "navigation": "Navigation",
@@ -230,7 +231,7 @@
     "viewTemplates": "View templates",
     "active": "{count, plural, one {# active} other {# active}}",
     "degradedMode": "degraded mode",
-    "deleteConfirm": "Delete this routine?",
+    "deleteConfirm": "Delete this routine? It stays in the vault trash for 30 days.",
     "triggerTypes": {
       "cron": "Scheduled",
       "event": "Event",

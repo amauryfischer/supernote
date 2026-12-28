@@ -89,3 +89,4 @@ export * from "./schemas/mail.js";
 export * from "./schemas/calendar.js";
 export * from "./schemas/push.js";
 export * from "./schemas/drive-sync.js";
+export * from "./schemas/trash.js";

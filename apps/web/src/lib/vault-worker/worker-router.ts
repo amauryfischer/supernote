@@ -17,6 +17,7 @@ import { buildDriveSyncRoutes } from "./drive-sync-routes";
 import { buildChecklistRoutes } from "./checklists";
 import { buildMailRoutes } from "./mail-routes";
 import { buildSyncRoutes } from "./sync-routes";
+import { buildTrash } from "./trash";
 import {
   now,
   buildFtsMatch,
@@ -49,7 +50,6 @@ import {
   readVaultFileBinary,
   writeVaultFileBinary,
   deleteVaultFile,
-  deleteVaultDirectory,
   deleteEmptyVaultDirectory,
   hashContent,
   generateId,
@@ -206,6 +206,18 @@ export function buildRouter(
   const sameFileByCase = async (oldPath: string, newPath: string): Promise<boolean> =>
     oldPath !== newPath && oldPath.toLowerCase() === newPath.toLowerCase() && (await onDisk(newPath));
   const CASE_ONLY_ERROR = "Ce disque ne distingue pas majuscules et minuscules : passez par un autre nom.";
+
+  /** Fichiers d'un dossier en cours de déplacement : sans cette liste, le reindex adopterait les copies comme de nouvelles pièces jointes. */
+  const movingPaths = new Set<string>();
+
+  const trash = buildTrash(db, vaultHandle, vaultId, {
+    runSerialized,
+    fileExistsAt,
+    movingPaths,
+    onRestored: async (id) => {
+      try { hooks.onEntityCreated?.(await entitiesGet({ id })); } catch (e) { console.warn("[hook] onEntityCreated", e); }
+    },
+  });
 
   // ── vault.* ────────────────────────────────────────────────────────────────
 
@@ -447,9 +459,6 @@ export function buildRouter(
 
   const pathInDb = (p: string): boolean =>
     !!row(db.exec(`SELECT 1 FROM entity WHERE vaultId = ? AND filePath = ? LIMIT 1`, [vaultId, p]));
-
-  /** Fichiers d'un dossier en cours de déplacement : sans cette liste, le reindex adopterait les copies comme de nouvelles pièces jointes. */
-  const movingPaths = new Set<string>();
 
   const sumAt = async (path: string): Promise<string> =>
     sha256Hex(await readVaultFileBinary(vaultHandle, path.split("/")));
@@ -714,33 +723,21 @@ export function buildRouter(
    * .md files lingered on disk.
    */
   const foldersDelete = async (input: unknown): Promise<FolderEntry[]> => {
-    const { path } = (input ?? {}) as { path?: string };
+    const { path, moveToTrash } = (input ?? {}) as { path?: string; moveToTrash?: boolean };
     const cleaned = sanitizeFolderPath(path ?? "");
     if (!cleaned) throw new Error("Invalid folder path");
     if (isSystemFolder(cleaned)) {
       throw new Error(`Cannot delete system folder: ${cleaned}`);
     }
 
-    // 1. Find every note inside the folder (including all sub-folders).
-    const affected = entitiesInFolder(cleaned);
+    // Refusé avant d'avoir commencé : chaque entité montée le serait une à une.
+    if (isMountedPath(cleaned)) throw new Error("Lecture seule : ce dossier appartient à un coffre monté.");
 
-    // 2. Delete each note's .md file, DB row and search-index entry.
-    for (const r of affected) {
-      const id = r["id"] as string;
-      const filePath = r["filePath"] as string;
-      const previous = await entitiesGet({ id }).catch(() => null);
-      try {
-        await deleteVaultFile(vaultHandle, filePath.split("/"));
-      } catch {
-        // File may already be gone; keep going so the DB stays consistent.
-      }
-      const deletedAt = nextTs(db, id, r["sourceVaultId"] as string | null);
-      db.run(`DELETE FROM entity WHERE id = ?`, [id]);
-      ftsRemove(db, id);
-      mentionsRemove(db, id);
-      tombstoneAdd(db, id, r["sourceVaultId"] as string | null, deletedAt); // block reindex resurrection if the .md survived
-      try { hooks.onEntityDeleted?.(id, previous); } catch (e) { console.warn("[hook] onEntityDeleted", e); }
-    }
+    // 1. Un fichier déposé ou collé à l'instant n'a pas encore de ligne : l'adopter d'abord, pour qu'il passe par la corbeille.
+    await reindexVault();
+
+    // 2. Delete every entity inside the folder (including all sub-folders).
+    for (const r of entitiesInFolder(cleaned)) await entitiesDelete({ id: r["id"], moveToTrash });
 
     // 3. Drop the folder + every nested folder from the explicit list.
     const explicit = readExplicitFolders().filter(
@@ -748,9 +745,9 @@ export function buildRouter(
     );
     writeExplicitFolders(explicit);
 
-    // 4. Remove the actual directory on disk (recursive, idempotent).
+    // 4. Seulement ce qui est vide : un fichier que l'app ne sait pas lire n'a pas de copie dans la corbeille.
     try {
-      await deleteVaultDirectory(vaultHandle, cleaned.split("/"));
+      await deleteEmptyVaultDirectory(vaultHandle, cleaned.split("/"));
     } catch (err) {
       console.warn("[folders.delete] could not remove directory", cleaned, err);
     }
@@ -1139,6 +1136,7 @@ export function buildRouter(
     };
 
     await runSerialized(createLockKey, resolveAndWrite);
+    await trash.forget(id);
 
     const created = await entitiesGet({ id });
     try { hooks.onEntityCreated?.(created); } catch (e) { console.warn("[hook] onEntityCreated", e); }
@@ -1600,11 +1598,15 @@ export function buildRouter(
   };
 
   const entitiesDelete = async (input: unknown): Promise<unknown> => {
-    const { id } = input as { id: string };
+    const { id, moveToTrash = true } = input as { id: string; moveToTrash?: boolean };
     return runSerialized(id, async () => {
     const existing = row(db.exec(`SELECT filePath, sourceVaultId FROM entity WHERE id = ?`, [id]));
+    if (existing?.["sourceVaultId"]) {
+      throw new Error("Lecture seule : cet élément appartient à un coffre monté, supprimez-le depuis ce coffre.");
+    }
     const previousForHook = existing ? await entitiesGet({ id }).catch(() => null) : null;
     if (existing) {
+      const recordTrash = moveToTrash ? await trash.capture(id) : null;
       const filePath = (existing["filePath"] as string) ?? "";
       try {
         await deleteVaultFile(vaultHandle, filePath.split("/"));
@@ -1616,11 +1618,12 @@ export function buildRouter(
       // Le tombstone doit partir avec le DELETE : sans lui, un kill entre les deux
       // laissait le reindex ressusciter la note si le .md avait survécu.
       runInTransaction(db, () => {
-        const deletedAt = nextTs(db, id, existing["sourceVaultId"] as string | null);
+        const deletedAt = nextTs(db, id);
         db.run(`DELETE FROM entity WHERE id = ?`, [id]);
         ftsRemove(db, id);
         mentionsRemove(db, id);
-        tombstoneAdd(db, id, existing["sourceVaultId"] as string | null, deletedAt);
+        tombstoneAdd(db, id, null, deletedAt);
+        recordTrash?.();
       });
     }
     try { hooks.onEntityDeleted?.(id, previousForHook); } catch (e) { console.warn("[hook] onEntityDeleted", e); }
@@ -3455,6 +3458,11 @@ export function buildRouter(
 
   const reindexVault = async (): Promise<{ indexed: number; removed?: number }> => {
     await resumeFolderMoves();
+    try {
+      await trash.sweep();
+    } catch (err) {
+      console.warn("[trash] purge impossible", err);
+    }
     // Walk the vault folder first — if this throws (no permission, handle
     // expired, …) we abort BEFORE deleting anything so a transient FSA error
     // can't wipe legitimate DB rows.
@@ -4263,7 +4271,8 @@ export function buildRouter(
     }),
     ...buildChecklistRoutes(db, vaultId),
     ...mail.routes,
-    ...buildSyncRoutes(db, vaultHandle, vaultId, mail.mirror, { runSerialized, fileExistsAt, sameFileByCase }),
+    ...trash.routes,
+    ...buildSyncRoutes(db, vaultHandle, vaultId, mail.mirror, { runSerialized, fileExistsAt, sameFileByCase, trash }),
   };
 }
 

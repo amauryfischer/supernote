@@ -27,6 +27,7 @@ import type { FieldValue } from "@supernote/ipc";
 import { SkeletonCard, Button, Input, useToast } from "@supernote/ui";
 import { useTranslations } from "next-intl";
 import { trpc } from "@/lib/trpc/client";
+import { useDeleteFailure } from "@/components/trash/useTrash";
 import { usePrompt, useConfirm } from "@/hooks/usePrompt";
 
 type ViewMode = "table" | "gallery";
@@ -128,6 +129,7 @@ export default function ContactsPage() {
   const confirm = useConfirm();
   const gmailConnected = useGmailConnected();
   const { toast } = useToast();
+  const deleteFailed = useDeleteFailure();
   const showError = useCallback(
     (title: string) => toast({ title, variant: "danger" }),
     [toast],
@@ -224,16 +226,21 @@ export default function ContactsPage() {
   const handleBulkDelete = async () => {
     const ok = await confirm({
       title: `Supprimer ${selectedIds.length} contact(s) ?`,
-      description: "Cette action déplace les contacts sélectionnés dans la corbeille.",
+      description: "Ils partent dans la corbeille du coffre, où vous pourrez les restaurer pendant 30 jours.",
       destructive: true,
       confirmLabel: "Supprimer",
     });
     if (!ok) return;
     const failed: string[] = [];
+    let reason: unknown;
     for (const id of selectedIds) {
-      try { await deleteMutation.mutateAsync({ id }); } catch { failed.push(id); }
+      try { await deleteMutation.mutateAsync({ id }); } catch (err) { reason = err; failed.push(id); }
     }
-    if (failed.length > 0) showError(`${failed.length} contact(s) non supprimé(s).`);
+    if (failed.length > 0) {
+      deleteFailed(`${failed.length} contact(s) non supprimé(s)`, reason, () =>
+        Promise.all(failed.map((id) => deleteMutation.mutateAsync({ id, moveToTrash: false }))),
+      );
+    }
     setSelectedIds(failed);
   };
 

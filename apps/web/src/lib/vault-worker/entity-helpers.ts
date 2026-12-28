@@ -533,3 +533,30 @@ export function rememberOriginType(db: Database, vaultId: string, entityId: stri
     );
   }
 }
+
+/** Base d'ici où ranger une fiche : la sienne, sinon celle à qui son id est déjà rattaché, sinon l'homonyme (même base créée à la main sur deux appareils). */
+export function localEntityType(db: Database, vaultId: string, type: { id: string; name: string }): SqlRow | null {
+  return (
+    row(db.exec(`SELECT id, name, fields FROM entity_type WHERE id = ?`, [type.id])) ??
+    row(db.exec(`SELECT t.id, t.name, t.fields FROM setting s JOIN entity_type t ON t.id = s.value WHERE s.id = ?`, [`${TYPE_ALIAS}${type.id}`])) ??
+    row(db.exec(`SELECT id, name, fields FROM entity_type WHERE vaultId = ? AND name = ?`, [vaultId, type.name || type.id]))
+  );
+}
+
+/**
+ * Crée la base absente ici AVEC ses colonnes : la clé étrangère d'`entity` l'exige, et une base perso garde son schéma.
+ * Une base d'ici restée sans colonnes les reçoit ; un schéma local non vide n'est jamais remplacé.
+ */
+export function ensureEntityType(db: Database, vaultId: string, local: SqlRow | null, type: { id: string; name: string; fields: unknown[] }): void {
+  const ts = now();
+  if (!local) {
+    const name = type.name || type.id;
+    db.run(
+      `INSERT OR IGNORE INTO entity_type (id, vaultId, name, plural, fields, isSystem, createdAt, updatedAt)
+       VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
+      [type.id, vaultId, name, name, JSON.stringify(type.fields), ts, ts],
+    );
+  } else if (type.fields.length > 0 && parseTypeFieldsBlob(local["fields"]).length === 0) {
+    db.run(`UPDATE entity_type SET fields = ?, updatedAt = ? WHERE id = ?`, [JSON.stringify(type.fields), ts, local["id"] as string]);
+  }
+}

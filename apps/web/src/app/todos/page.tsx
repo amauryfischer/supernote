@@ -30,6 +30,7 @@ import {
 } from "@/components/shell";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useConfirm } from "@/hooks/usePrompt";
+import { useDeleteFailure, useOfferUndo } from "@/components/trash/useTrash";
 import { trpc, trpcVanillaClient } from "@/lib/trpc/client";
 import {
   CheckSquare,
@@ -387,6 +388,8 @@ export default function TodosPage() {
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
 
+  const offerUndo = useOfferUndo();
+  const deleteFailed = useDeleteFailure();
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(null), 4000);
@@ -783,12 +786,14 @@ export default function TodosPage() {
         await trpcVanillaClient.entities.delete.mutate({ id: row.id });
         await utils.entities.list.invalidate({ typeId: TODO_TYPE_ID });
         setEditing(null);
-        showToast("Tâche supprimée");
-      } catch {
-        showToast("Erreur lors de la suppression");
+        offerUndo([row.id], "Tâche supprimée");
+      } catch (err) {
+        deleteFailed("Suppression impossible", err, () =>
+          trpcVanillaClient.entities.delete.mutate({ id: row.id, moveToTrash: false }),
+        );
       }
     },
-    [utils, showToast],
+    [utils, offerUndo, deleteFailed],
   );
 
   // ── Bulk selection ──────────────────────────────────────────────────────
@@ -884,28 +889,29 @@ export default function TodosPage() {
     if (rows.length === 0) return;
     const ok = await confirm({
       title: `Supprimer ${rows.length} tâche${rows.length > 1 ? "s" : ""} ?`,
-      description: "Cette action est définitive pour les tâches autonomes sélectionnées.",
+      description: "Elles partent dans la corbeille du coffre, où vous pourrez les restaurer pendant 30 jours.",
       destructive: true,
       confirmLabel: "Supprimer",
     });
     if (!ok) return;
     const failed: string[] = [];
+    let reason: unknown;
     for (const row of rows) {
       try {
         await trpcVanillaClient.entities.delete.mutate({ id: row.id });
-      } catch {
+      } catch (err) {
+        reason = err;
         failed.push(row.id);
       }
     }
     await utils.entities.list.invalidate({ typeId: TODO_TYPE_ID });
     if (failed.length > 0) setSelectedIds(new Set(failed));
     else clearSelection();
-    showToast(
-      failed.length > 0
-        ? `Échec : ${failed.length} tâche${failed.length > 1 ? "s" : ""} sur ${rows.length} non supprimée${failed.length > 1 ? "s" : ""}.`
-        : "Tâches supprimées",
+    if (failed.length === 0) return showToast("Tâches supprimées");
+    deleteFailed(`${failed.length} tâche${failed.length > 1 ? "s" : ""} sur ${rows.length} non supprimée${failed.length > 1 ? "s" : ""}`, reason, () =>
+      Promise.all(failed.map((id) => trpcVanillaClient.entities.delete.mutate({ id, moveToTrash: false }))),
     );
-  }, [selectedRows, confirm, utils, clearSelection, showToast]);
+  }, [selectedRows, confirm, utils, clearSelection, showToast, deleteFailed]);
 
   const handleQuickImportance = useCallback(
     async (row: UiTodoRow, importance: TodoImportance) => {

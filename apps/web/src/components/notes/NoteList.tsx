@@ -368,6 +368,7 @@ export function NoteList({
       onPin: (pinned: boolean) => togglePin(note.id, pinned),
       onDuplicate: () => duplicateAndOpen(note),
       onMove: () => setMoveTarget(note),
+      onDelete: onDeleteNote ? () => onDeleteNote(note.id) : undefined,
     };
   };
 
@@ -524,7 +525,6 @@ export function NoteList({
                     onClick={() => onSelectNote(note.id)}
                     onHover={() => prefetchNote(note.id)}
                     getPreview={fetchNotePreview}
-                    onDelete={onDeleteNote ? () => onDeleteNote(note.id) : undefined}
                     onRename={onRenameNote ? (t) => onRenameNote(note.id, t) : undefined}
                     onArchive={onArchiveNote ? (a) => onArchiveNote(note.id, a) : undefined}
                     onDragNote={onDragNote}
@@ -565,7 +565,6 @@ export function NoteList({
                     onClick={() => onSelectNote(note.id)}
                     onHover={() => prefetchNote(note.id)}
                     getPreview={fetchNotePreview}
-                    onDelete={onDeleteNote ? () => onDeleteNote(note.id) : undefined}
                     onRename={onRenameNote ? (t) => onRenameNote(note.id, t) : undefined}
                     onArchive={onArchiveNote ? (a) => onArchiveNote(note.id, a) : undefined}
                     onDragNote={onDragNote}

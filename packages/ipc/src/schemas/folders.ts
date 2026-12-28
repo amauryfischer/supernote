@@ -35,6 +35,8 @@ export type RenameFolderInput = z.infer<typeof RenameFolderInput>;
 
 export const DeleteFolderInput = z.object({
   path: FolderPath,
+  /** `false` : sans copie dans la corbeille. */
+  moveToTrash: z.boolean().optional(),
 });
 export type DeleteFolderInput = z.infer<typeof DeleteFolderInput>;
 

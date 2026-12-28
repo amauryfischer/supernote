@@ -33,6 +33,7 @@ const ROUTE_LABELS: Record<string, string> = {
   "/pomodoro": "Pomodoro",
   "/notes": "Notes",
   "/archive": "Archive",
+  "/corbeille": "Corbeille du coffre",
   "/todos": "Todos",
   "/habits": "Habitudes",
   "/contacts": "Contacts",
@@ -68,6 +69,7 @@ const TOP_LEVEL = new Set([
   "/templates",
   "/parametres",
   "/archive",
+  "/corbeille",
   "/schemas",
 ]);
 

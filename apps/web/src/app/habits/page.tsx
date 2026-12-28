@@ -228,7 +228,7 @@ export default function HabitsPage() {
     async (habit: Habit) => {
       const ok = await confirm({
         title: `Supprimer « ${habit.name} » ?`,
-        body: "L'historique de cette habitude sera perdu.",
+        body: "Elle part dans la corbeille du coffre avec son historique. Vous pourrez la restaurer pendant 30 jours.",
         confirmLabel: "Supprimer",
         variant: "danger",
       });

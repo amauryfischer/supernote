@@ -27,6 +27,9 @@ Le DDL vit dans `apps/web/src/lib/vault-worker/db-schema.ts`. Il reproduit en SQ
 | Miroir courriel | `mail_thread`, `mail_message`, `mail_label`, `mail_sync_state`, `mail_outbox` |
 | Miroir agenda | `cal_calendar`, `cal_event`, `cal_sync_state`, `cal_outbox` |
 | Recherche | `entity_fts` (table virtuelle FTS5) |
+| Corbeille | `trash` (liste locale, hors op-log) |
+
+`trash` n'est qu'un index : le contenu supprimé vit dans `.supernote/trash/<id>/` du coffre (`vault-worker/trash.ts`), parce qu'un changement de coffre efface la base et son miroir. Toute suppression d'entité passe par `entities.delete`, qui y copie avant d'effacer ; `moveToTrash: false` est réservé aux annulations de création et aux données techniques.
 
 ## Le point structurant : les champs sont du JSON, pas des colonnes
 

@@ -18,6 +18,7 @@ import {
   Keyboard,
   type Icon as PhosphorIcon,
   Kanban,
+  Trash,
 } from "@phosphor-icons/react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
@@ -55,6 +56,7 @@ const ICON_MAP: Record<string, PhosphorIcon> = {
   "book-open": BookOpen,
   keyboard: Keyboard,
   kanban: Kanban,
+  trash: Trash,
 };
 
 function CommandIcon({ name, size = 15 }: { name?: string; size?: number }) {

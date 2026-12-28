@@ -45,6 +45,7 @@
     "routines": "Routines",
     "variables": "Variables",
     "pomodoro": "Pomodoro",
+    "trash": "Corbeille du coffre",
     "settings": "Paramètres",
     "groups": {
       "navigation": "Navigation",
@@ -230,7 +231,7 @@
     "viewTemplates": "Voir les templates",
     "active": "{count, plural, one {# active} other {# actives}}",
     "degradedMode": "mode dégradé",
-    "deleteConfirm": "Supprimer cette routine ?",
+    "deleteConfirm": "Supprimer cette routine ? Elle reste 30 jours dans la corbeille du coffre.",
     "triggerTypes": {
       "cron": "Planifiée",
       "event": "Événement",

@@ -6,6 +6,7 @@
 import type { Database } from "./sqlite-adapter";
 import type { RouteHandler } from "./worker-router";
 import type { MailMirror } from "./mail-routes";
+import type { Trash } from "./trash";
 import { row, rows, runInTransaction, type SqlRow, type SqlValue } from "./sql";
 import {
   parseFrontmatter,
@@ -48,8 +49,9 @@ import {
   safeParseFieldsBlob,
   applyEntityTags,
   ORIGIN_TYPE_SQL,
-  TYPE_ALIAS,
   rememberOriginType,
+  localEntityType,
+  ensureEntityType,
 } from "./entity-helpers";
 
 export function buildSyncRoutes(
@@ -61,9 +63,10 @@ export function buildSyncRoutes(
     runSerialized: <T>(key: string, fn: () => Promise<T>) => Promise<T>;
     fileExistsAt: (path: string) => Promise<boolean>;
     sameFileByCase: (oldPath: string, newPath: string) => Promise<boolean>;
+    trash: Trash;
   },
 ): Record<string, RouteHandler> {
-  const { runSerialized, fileExistsAt, sameFileByCase } = io;
+  const { runSerialized, fileExistsAt, sameFileByCase, trash } = io;
   const { MAIL_STATE_THREAD_ID, dropMirroredThread, adoptSharedMailState, upsertSharedMailThread } = mail;
 
   // ── sync.* (online realtime sync) ────────────────────────────────────────────
@@ -234,6 +237,8 @@ export function buildSyncRoutes(
           // Date absente ou hors calendrier : la suppression compte quand même.
           const deletedAt = op.ts > 0 && op.ts < 8.64e15 ? new Date(op.ts).toISOString() : now();
           if (existing) {
+            // Copie impossible (stockage plein) : lève, l'op est refusée puis rejouée par le client, rien n'est effacé.
+            const recordTrash = await trash.capture(op.entityId, deletedAt);
             const filePath = (existing["filePath"] as string) ?? "";
             if (filePath) {
               try {
@@ -249,6 +254,7 @@ export function buildSyncRoutes(
               ftsRemove(db, op.entityId);
               mentionsRemove(db, op.entityId);
               tombstoneAdd(db, op.entityId, provenance, deletedAt); // block reindex resurrection
+              recordTrash?.();
               if (existing["typeId"] === EMAIL_AI_CACHE_TYPE_ID) dropMirroredThread(existing["fields"]);
             });
             return "applied";
@@ -266,11 +272,7 @@ export function buildSyncRoutes(
         // Column defs carried by the op (`entity_type.fields`). Empty for
         // delete ops, older producers, or system types with no custom columns.
         const opTypeFields = Array.isArray(payload.typeFields) ? payload.typeFields : [];
-        // Même base créée à la main sur deux appareils : un nom, deux ids. La fiche se range sous l'id d'ici.
-        const typeRow =
-          row(db.exec(`SELECT id, name, fields FROM entity_type WHERE id = ?`, [payload.typeId])) ??
-          row(db.exec(`SELECT t.id, t.name, t.fields FROM setting s JOIN entity_type t ON t.id = s.value WHERE s.id = ?`, [`${TYPE_ALIAS}${payload.typeId}`])) ??
-          row(db.exec(`SELECT id, name, fields FROM entity_type WHERE vaultId = ? AND name = ?`, [vaultId, payload.typeName || payload.typeId]));
+        const typeRow = localEntityType(db, vaultId, { id: payload.typeId, name: payload.typeName });
         const typeId = (typeRow?.["id"] as string | undefined) ?? payload.typeId;
         const typeName = (typeRow?.["name"] as string | undefined) ?? (payload.typeName || payload.typeId);
         // Mounted ops store under `@mounts/<slug>/…`; native ops keep their path.
@@ -371,31 +373,7 @@ export function buildSyncRoutes(
         // l'hydratation du batch, et les gardes LWW/pathOwner ci-dessus dépendent
         // des ops précédentes. Le .md est déjà écrit : l'I/O reste hors transaction.
         runInTransaction(db, () => {
-          if (!typeRow) {
-            // Unknown entity type on this device — recreate it WITH the columns
-            // the producer transported, so a synced custom base keeps its schema
-            // instead of arriving with an empty `[]` (the old data-loss bug). Any
-            // mounted/freshly-synced entity then satisfies the FK with full defs.
-            const nowIso = now();
-            db.run(
-              `INSERT OR IGNORE INTO entity_type (id, vaultId, name, plural, fields, isSystem, createdAt, updatedAt)
-               VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
-              [payload.typeId, vaultId, typeName, typeName, JSON.stringify(opTypeFields), nowIso, nowIso],
-            );
-          } else if (opTypeFields.length > 0) {
-            // The type already exists locally but may have been created earlier
-            // with an empty `[]` (a minimal stub from before columns travelled, or
-            // an op that arrived in a different order). Backfill the columns when
-            // the op carries them and the local copy is still empty — never clobber
-            // a non-empty local schema (LWW on entities, not on type defs here).
-            const localFields = parseTypeFieldsBlob(typeRow["fields"]);
-            if (localFields.length === 0) {
-              db.run(
-                `UPDATE entity_type SET fields = ?, updatedAt = ? WHERE id = ?`,
-                [JSON.stringify(opTypeFields), now(), typeId],
-              );
-            }
-          }
+          ensureEntityType(db, vaultId, typeRow, { id: payload.typeId, name: payload.typeName, fields: opTypeFields });
 
           if (existing) {
             db.run(
@@ -513,6 +491,7 @@ export function buildSyncRoutes(
           else if (!attachment) await moveExcalidrawSibling(vaultHandle, oldPath, storedPath);
         }
 
+        if (provenance === null) await trash.forget(op.entityId);
         return "applied";
         });
       } catch (err) {
