@@ -121,6 +121,7 @@ import {
 import { buildMailOverlay, type OverlayRow } from "@/lib/mail-overlay";
 import { useNumerisk } from "@/lib/numerisk/session";
 import { DossierColumn, DossierFlyout, DossierRail, type DossierProps } from "@/components/mail/dossier/DossierColumn";
+import { MeetingPanelHost } from "@/components/mail/dossier/MeetingPanel";
 import { ClientPanelHost } from "@/components/mail/dossier/ClientPanel";
 import { isSelfNote, itemOfThread } from "@/lib/mail-self-note";
 import { useMailColumns } from "@/components/mail/dossier/useMailColumns";
@@ -3280,7 +3281,6 @@ export default function MailPage() {
     note: openNote,
     contact: threadContact,
     agendas,
-    events: agendaEvents,
     now: agendaNow,
     onOpenThread: (id) => void openThread(id),
     onTicket: numerisk && selectedThreadId ? () => keyboardHandlers.ticket?.() : null,
@@ -3417,6 +3417,12 @@ export default function MailPage() {
   const overlays = (
     <>
       <ClientPanelHost />
+      <MeetingPanelHost
+        selfAddresses={selfAddresses}
+        openThreadId={thread?.id ?? null}
+        onArchive={dossierProps.onArchive}
+        onDraft={(id, text) => whenThreadMounted(id, (h) => h.loadDraft(text))}
+      />
       {gallery && clientId && (
         <AttachmentGallery
           clientId={clientId}

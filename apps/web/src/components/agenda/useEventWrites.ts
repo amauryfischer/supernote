@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from "react";
 import type { CalEventInput, CalEventRow } from "@supernote/ipc";
 import { calApplyLocalMutation, calListCalendars, newCalendarOpId } from "@/lib/calendar-mirror";
+import { appendTopic, plainDescription } from "@/lib/agenda/description";
 import { taskSourceUrl } from "@/lib/agenda/task-ref";
 import { canEditCalendar } from "./EventBlock";
 import type { GcalEventBody } from "@/lib/gcal";
@@ -124,7 +125,9 @@ export function useEventWrites(accountId: string) {
     async (ev: CalEventRow, draft: EventDraft) => {
       // L'éditeur ne montre pas l'utilisateur lui-même : il reste invité.
       const selfEmails = ev.attendees.filter((a) => a.self).map((a) => a.email);
-      const d = { ...draft, attendees: [...new Set([...draft.attendees, ...selfEmails])] };
+      // L'éditeur montre du texte : une description HTML qu'on n'a pas touchée garde sa mise en forme.
+      const description = draft.description === plainDescription(ev.description) ? ev.description : draft.description;
+      const d = { ...draft, description, attendees: [...new Set([...draft.attendees, ...selfEmails])] };
       await calApplyLocalMutation({
         accountId,
         opId: newCalendarOpId(),
@@ -133,6 +136,21 @@ export function useEventWrites(accountId: string) {
         eventId: ev.id,
         event: rowOf(ev, d, ev.id),
         payload: { body: bodyOf(d, ev), etag: ev.etag },
+      });
+    },
+    [accountId],
+  );
+
+  const addTopic = useCallback(
+    async (ev: CalEventRow, topic: string, notify: boolean) => {
+      await calApplyLocalMutation({
+        accountId,
+        opId: newCalendarOpId(),
+        kind: "patch",
+        calendarId: ev.calendarId,
+        eventId: ev.id,
+        event: { ...toInput(ev), description: appendTopic(ev.description, topic) },
+        payload: { append: topic, sendUpdates: notify ? "all" : "none" },
       });
     },
     [accountId],
@@ -216,7 +234,7 @@ export function useEventWrites(accountId: string) {
   );
 
   return useMemo(
-    () => ({ create, update, move, remove, rsvp, scheduleTask }),
-    [create, update, move, remove, rsvp, scheduleTask],
+    () => ({ create, update, addTopic, move, remove, rsvp, scheduleTask }),
+    [create, update, addTopic, move, remove, rsvp, scheduleTask],
   );
 }

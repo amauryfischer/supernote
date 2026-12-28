@@ -3,11 +3,12 @@
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import type { CalCalendarRow, CalEventRow } from "@supernote/ipc";
-import { ArrowSquareOut, CalendarX, CheckSquare, MapPin, NotePencil, PencilSimple, Trash, VideoCamera, X } from "@phosphor-icons/react";
+import { ArrowSquareOut, CalendarX, CheckSquare, EnvelopeSimple, MapPin, NotePencil, PencilSimple, Trash, VideoCamera, X } from "@phosphor-icons/react";
 import { Button, Tooltip, useToast } from "@supernote/ui";
 import { trpc } from "@/lib/trpc/client";
 import { buildMeetingNote } from "@/lib/meeting-note";
 import { emitCalendarChanged } from "@/lib/calendar-mirror";
+import { mailsIn, plainDescription } from "@/lib/agenda/description";
 import { formatDayLong, formatSpan } from "@/lib/agenda/dates";
 import { taskSourcePath } from "@/lib/agenda/task-ref";
 import { calendarColor, canEditCalendar } from "./EventBlock";
@@ -39,6 +40,7 @@ export function EventDetail({ event, calendars, onClose, onEdit, onDelete, onRsv
   const self = event.attendees.find((a) => a.self);
   const invited = !!self && !self.organizer;
   const others = event.attendees.filter((a) => !a.self);
+  const mails = useMemo(() => mailsIn(event.description), [event.description]);
   const taskPath = event.sourceRef ? taskSourcePath(event.sourceRef) : null;
 
   const contactsQuery = trpc.entities.listSummaries.useQuery(
@@ -172,8 +174,20 @@ export function EventDetail({ event, calendars, onClose, onEdit, onDelete, onRsv
 
       {event.description && (
         <p className="whitespace-pre-wrap break-words text-sm" style={{ color: "var(--text-secondary)" }}>
-          {event.description.replace(/<[^>]+>/g, "")}
+          {plainDescription(event.description)}
         </p>
+      )}
+
+      {mails.length > 0 && (
+        <div className="flex flex-col items-start gap-1.5">
+          <span className="sn-eyebrow sn-eyebrow--compact">Mails à aborder</span>
+          {mails.map((m) => (
+            <Button key={m.threadId} variant="outline" size="sm" className="max-w-full" onPress={() => navigate(`/mail?thread=${encodeURIComponent(m.threadId)}`)}>
+              <EnvelopeSimple size={16} aria-hidden className="shrink-0" />
+              <span className="truncate">{m.label || "Ouvrir le mail"}</span>
+            </Button>
+          ))}
+        </div>
       )}
 
       {event.recurringEventId && (

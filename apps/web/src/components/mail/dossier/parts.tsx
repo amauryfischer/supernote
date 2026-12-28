@@ -1,6 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
+import { PencilSimple } from "@phosphor-icons/react";
 import { Button, Kbd, Tooltip } from "@supernote/ui";
 
 export const ICON = { width: 16, height: 16, color: "var(--text-secondary)", flexShrink: 0 };
@@ -42,10 +43,14 @@ export function IconTool({ label, shortcut, icon, onPress, placement, isOn = fal
   );
 }
 
+/** Crayon à côté d'un rendez-vous : y noter le sujet du mail sans quitter l'écran. */
+export const TopicTool = ({ onPress }: { onPress: (() => void) | null }) =>
+  onPress && <IconTool label="Y noter ce mail, ou modifier la réunion" icon={<PencilSimple size={14} aria-hidden />} onPress={onPress} className="-mr-2 -mt-1.5" />;
+
 /** Bouton court d'une rangée de gestes ; le libellé entier est dans l'infobulle. */
-export function QuickAction({ text, label, shortcut, icon, onPress }: { text: string; label: string; shortcut: string; icon: ReactNode; onPress: () => void }) {
+export function QuickAction({ text, label, shortcut, icon, onPress }: { text: string; label: string; shortcut?: string; icon: ReactNode; onPress: () => void }) {
   return (
-    <Tooltip content={`${label} (${shortcut})`}>
+    <Tooltip content={shortcut ? `${label} (${shortcut})` : label}>
       <Button variant="ghost" size="sm" aria-label={`${text} : ${label}`} onPress={onPress}>
         {icon}
         {text}

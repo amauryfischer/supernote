@@ -179,6 +179,10 @@ export async function patchEvent(
   );
 }
 
+export async function getEvent(clientId: string, calendarId: string, eventId: string): Promise<GcalEventResource> {
+  return json(await googleRequest(clientId, CALENDAR_EVENTS_SCOPE, eventUrl(calendarId, eventId), {}, "Calendar get"));
+}
+
 export async function deleteEvent(clientId: string, calendarId: string, eventId: string): Promise<void> {
   try {
     await googleRequest(

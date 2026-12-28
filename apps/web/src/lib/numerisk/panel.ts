@@ -37,3 +37,16 @@ export const CLIENT_PANEL_EVENT = "supernote:client-panel";
 
 export const openClientPanel = (target: ClientPanelTarget) =>
   window.dispatchEvent(new CustomEvent<ClientPanelTarget>(CLIENT_PANEL_EVENT, { detail: target }));
+
+export interface MeetingPanelTarget {
+  accountId: string;
+  thread: EmailThread;
+  note: boolean;
+  /** Réunion choisie d'avance (crayon à côté d'un rendez-vous). */
+  eventId?: string;
+}
+
+export const MEETING_PANEL_EVENT = "supernote:meeting-panel";
+
+export const openMeetingPanel = (target: MeetingPanelTarget) =>
+  window.dispatchEvent(new CustomEvent<MeetingPanelTarget>(MEETING_PANEL_EVENT, { detail: target }));

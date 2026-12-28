@@ -1,25 +1,28 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import type { CalEventRow } from "@supernote/ipc";
 import { Button, Tooltip } from "@supernote/ui";
 import { Buildings, CalendarBlank, Checks, DownloadSimple, Kanban, SidebarSimple, X } from "@phosphor-icons/react";
+import { canEditCalendar } from "@/components/agenda/EventBlock";
 import { TodayPanel } from "@/components/agenda/TodayPanel";
+import { mailsIn } from "@/lib/agenda/description";
 import type { EntityRef } from "@/lib/dossier";
 import type { EmailThread } from "@/lib/gmail";
 import { meetingWhen, type MeetingAgenda } from "@/lib/mail-agenda";
 import { shortcutKey } from "@/lib/mail-shortcuts";
 import type { Exchange } from "@/lib/numerisk/clients";
-import { openClientPanel } from "@/lib/numerisk/panel";
+import { openClientPanel, openMeetingPanel } from "@/lib/numerisk/panel";
 import { useNumerisk } from "@/lib/numerisk/session";
 import { EmailToEventButton } from "../EmailToEventButton";
 import { ThreadDossier } from "../ThreadDossier";
 import { ClientBlock, ClientSkeleton } from "./ClientBlock";
 import { Exchanges } from "./Exchanges";
 import { MailBlock } from "./MailBlock";
-import { ICON, IconTool, Section } from "./parts";
+import { ICON, IconTool, Section, TopicTool } from "./parts";
 import { eventsWith, useClientData, useDossierClient } from "./useDossierClient";
+import { useUpcoming } from "./useUpcoming";
 import { useThreadTasks } from "./useThreadTasks";
 
 const NO_EXCHANGES: readonly Exchange[] = [];
@@ -31,7 +34,6 @@ export interface DossierProps {
   note: boolean;
   contact: EntityRef | null;
   agendas: readonly MeetingAgenda[];
-  events: readonly CalEventRow[];
   now: number;
   onOpenThread: (threadId: string) => void;
   /** Absents quand le geste ne s'applique pas (Numérisk éteint, brouillon…). */
@@ -44,13 +46,17 @@ export function DossierColumn(props: DossierProps) {
   return props.thread ? <Dossier {...props} thread={props.thread} /> : <TodayPanel />;
 }
 
-function Dossier({ thread, accountId, note, contact, agendas, events, now, onOpenThread, onTicket, onTask, onArchive }: DossierProps & { thread: EmailThread }) {
+function Dossier({ thread, accountId, note, contact, agendas, now, onOpenThread, onTicket, onTask, onArchive }: DossierProps & { thread: EmailThread }) {
   const navigate = useNavigate();
   const tasks = useThreadTasks(thread.id);
   const dossier = useDossierClient(thread, accountId, note);
   const { sheet, exchanges, denied, error, at } = useClientData(dossier);
   const meetings = agendas.filter((a) => thread.labelIds.includes(a.labelId));
-  const planned = eventsWith(events, now, thread, dossier, sheet.data).filter((e) => !meetings.some((a) => a.event.id === e.id));
+  const { ready, events, calendars } = useUpcoming(now);
+  const noted = useMemo(() => events.filter((e) => mailsIn(e.description).some((m) => m.threadId === thread.id)), [events, thread.id]);
+  const planned = eventsWith(events, now, thread, dossier, sheet.data).filter((e) => !meetings.some((a) => a.event.id === e.id) && !noted.includes(e));
+  const onTopic = (e: CalEventRow) =>
+    ready && canEditCalendar(calendars, e.calendarId) && !e.id.startsWith("local-") ? () => openMeetingPanel({ accountId, thread, note, eventId: e.id }) : null;
   const { client } = dossier;
   return (
     <div className="pb-5 text-[13px] leading-[19px] max-md:-mx-3.5" style={{ color: "var(--text-primary)" }}>
@@ -67,9 +73,12 @@ function Dossier({ thread, accountId, note, contact, agendas, events, now, onOpe
         error={error}
         at={at}
         tasks={tasks}
+        onMeeting={ready ? () => openMeetingPanel({ accountId, thread, note }) : null}
+        noted={noted}
+        now={now}
       />
       {meetings.map((a) => (
-        <Section key={`${a.event.id}:${a.labelId}`} title={a.event.summary} aside={<span className="text-[12px]" style={{ color: "var(--text-muted)" }}>{meetingWhen(a.event.startAt, now, a.event.endAt)}</span>}>
+        <Section key={`${a.event.id}:${a.labelId}`} title={a.event.summary} aside={<><span className="text-[12px]" style={{ color: "var(--text-muted)" }}>{meetingWhen(a.event.startAt, now, a.event.endAt)}</span>{a.event.endAt > now && <TopicTool onPress={onTopic(a.event)} />}</>}>
           {a.items.slice(0, 7).map((it) => (
             <Button
               key={it.id}
@@ -87,23 +96,25 @@ function Dossier({ thread, accountId, note, contact, agendas, events, now, onOpe
       {dossier.finding ? (
         <ClientSkeleton />
       ) : (
-        <ClientBlock key={thread.id} thread={thread} accountId={accountId} note={note} dossier={dossier} query={sheet} denied={denied} planned={planned} now={now} contact={contact} />
+        <ClientBlock key={thread.id} thread={thread} accountId={accountId} note={note} dossier={dossier} query={sheet} denied={denied} planned={planned} now={now} contact={contact} onTopic={onTopic} />
       )}
       {client && !denied && <Exchanges key={client.id} client={client} sure={!dossier.guess} query={exchanges} />}
       {!client && planned.length > 0 && (
         <Section title="Agenda">
           {planned.slice(0, 3).map((e) => (
+            <div key={e.id} className="flex items-center">
             <Button
-              key={e.id}
               variant="ghost"
               size="sm"
               onPress={() => navigate(`/agenda?event=${encodeURIComponent(e.id)}&at=${e.startAt}`)}
-              className="-mx-2 h-9 min-h-9 w-[calc(100%+16px)] justify-start gap-2 rounded-md px-2 text-[13px] font-normal max-md:h-11 max-md:min-h-11"
+              className="-ml-2 h-9 min-h-9 min-w-0 flex-1 justify-start gap-2 rounded-md px-2 text-[13px] font-normal max-md:h-11 max-md:min-h-11"
             >
               <CalendarBlank style={ICON} aria-hidden />
               <span className="min-w-0 flex-1 truncate text-left">{e.summary || "(sans titre)"}</span>
               <span className="shrink-0 text-[12px]" style={{ color: "var(--text-muted)" }}>{meetingWhen(e.startAt, now)}</span>
             </Button>
+            <TopicTool onPress={onTopic(e)} />
+            </div>
           ))}
         </Section>
       )}
@@ -117,9 +128,10 @@ function Dossier({ thread, accountId, note, contact, agendas, events, now, onOpe
 }
 
 /** Dossier replié : le rouvrir, et ses gestes. */
-export function DossierRail({ onOpen, onTicket, onTask, thread, accountId, note }: Pick<DossierProps, "onTicket" | "onTask" | "thread" | "accountId" | "note"> & { onOpen: () => void }) {
+export function DossierRail({ onOpen, onTicket, onTask, thread, accountId, note, now }: Pick<DossierProps, "onTicket" | "onTask" | "thread" | "accountId" | "note" | "now"> & { onOpen: () => void }) {
   const { enabled } = useNumerisk();
   const dossier = useDossierClient(thread, accountId, note);
+  const { ready } = useUpcoming(now);
   const last = thread?.messages.at(-1);
   const { client, guess } = dossier;
   return (
@@ -134,7 +146,8 @@ export function DossierRail({ onOpen, onTicket, onTask, thread, accountId, note 
       {thread && !note && client && !guess && (
         <IconTool placement="left" label="Verser dans les Échanges, visible de l'équipe" shortcut={shortcutKey("pour")} icon={<DownloadSimple size={16} />} onPress={() => openClientPanel({ accountId, thread, note, mode: "pour" })} />
       )}
-      {last && (
+      {thread && ready && <IconTool placement="left" label="En parler en réunion" icon={<CalendarBlank size={16} />} onPress={() => openMeetingPanel({ accountId, thread, note })} />}
+      {last && !ready && (
         <EmailToEventButton message={last} size="icon">
           <span className="sr-only">Rendez-vous</span>
         </EmailToEventButton>

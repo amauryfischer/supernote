@@ -90,7 +90,7 @@ export function meetingWhen(startAt: number, now: number, endAt?: number): strin
   if (startAt <= now) return "en cours";
   if (diff === 0) return `aujourd'hui ${time}`;
   if (diff === 1) return `demain ${time}`;
-  return `${new Date(startAt).toLocaleDateString("fr-FR", { weekday: "short" })} ${time}`;
+  return `${new Date(startAt).toLocaleDateString("fr-FR", diff < 7 ? { weekday: "short" } : { weekday: "short", day: "numeric", month: "short" })} ${time}`;
 }
 
 const SEE_WITH = /^(?:a )?voir avec\s+(.+)$/;

@@ -16,7 +16,7 @@ import { linkClient, type LinkScope } from "@/lib/numerisk/client-links";
 import type { ClientRef, ClientSheet, Quote } from "@/lib/numerisk/clients";
 import { openClientPanel } from "@/lib/numerisk/panel";
 import { NumeriskError, useNumerisk } from "@/lib/numerisk/session";
-import { DASHED, Fine, IconTool, Offer, Section, Small } from "./parts";
+import { DASHED, Fine, IconTool, Offer, Section, Small, TopicTool } from "./parts";
 import type { DossierClient } from "./useDossierClient";
 
 const QUOTE: Record<string, string> = { draft: "brouillon", sent: "envoyé", read: "lu par le client" };
@@ -79,7 +79,7 @@ export function ClientSkeleton() {
   );
 }
 
-export function ClientBlock({ thread, accountId, note, dossier, query, denied, planned, now, contact }: {
+export function ClientBlock({ thread, accountId, note, dossier, query, denied, planned, now, contact, onTopic }: {
   thread: EmailThread;
   accountId: string;
   note: boolean;
@@ -90,6 +90,8 @@ export function ClientBlock({ thread, accountId, note, dossier, query, denied, p
   planned: readonly CalEventRow[];
   now: number;
   contact: EntityRef | null;
+  /** `null` : réunion qu'on ne peut pas modifier. */
+  onTopic: (event: CalEventRow) => (() => void) | null;
 }) {
   const navigate = useNavigate();
   const { status } = useNumerisk();
@@ -169,12 +171,12 @@ export function ClientBlock({ thread, accountId, note, dossier, query, denied, p
         {planned.length > 0 && (
           <Fact name="Agenda">
             {planned.slice(0, 2).map((e) => (
+              <div key={e.id} className="flex items-start">
               <Button
-                key={e.id}
                 variant="ghost"
                 size="sm"
                 onPress={() => navigate(`/agenda?event=${encodeURIComponent(e.id)}&at=${e.startAt}`)}
-                className="sn-hit -mx-1 h-auto min-h-0 justify-start whitespace-normal rounded px-1 py-0 text-left text-[13px] font-normal leading-[19px] max-md:min-h-10"
+                className="sn-hit -mx-1 h-auto min-h-0 min-w-0 flex-1 justify-start whitespace-normal rounded px-1 py-0 text-left text-[13px] font-normal leading-[19px] max-md:min-h-10"
                 style={{ color: "var(--text-primary)" }}
               >
                 <span>
@@ -182,6 +184,8 @@ export function ClientBlock({ thread, accountId, note, dossier, query, denied, p
                   <Small mono>{meetingWhen(e.startAt, now)}</Small>
                 </span>
               </Button>
+              <TopicTool onPress={onTopic(e)} />
+              </div>
             ))}
           </Fact>
         )}

@@ -8,6 +8,7 @@ import { GOOGLE_TOKEN_EVENT } from "@/lib/google-drive";
 import { CALENDAR_OUTBOX_EVENT } from "@/lib/calendar-mirror";
 import {
   CALENDAR_CONFLICT_EVENT,
+  CALENDAR_TOPIC_LOST_EVENT,
   calendarAccount,
   hasCalendarToken,
   isCalendarConnected,
@@ -46,6 +47,12 @@ export function CalendarRunner() {
         description: "Ta modification n'a pas été appliquée.",
         variant: "warning",
       });
+    const onTopicLost = (e: Event) =>
+      toast({
+        title: "Sujet non ajouté à la réunion",
+        description: `Google l'a refusé. Ton texte : ${(e as CustomEvent<string>).detail}`,
+        variant: "danger",
+      });
     run();
     const id = window.setInterval(run, TICK_MS);
     document.addEventListener("visibilitychange", run);
@@ -53,6 +60,7 @@ export function CalendarRunner() {
     window.addEventListener(GOOGLE_TOKEN_EVENT, soon);
     window.addEventListener(CALENDAR_OUTBOX_EVENT, soon);
     window.addEventListener(CALENDAR_CONFLICT_EVENT, onConflict);
+    window.addEventListener(CALENDAR_TOPIC_LOST_EVENT, onTopicLost);
     return () => {
       window.clearInterval(id);
       window.clearTimeout(debounce);
@@ -61,6 +69,7 @@ export function CalendarRunner() {
       window.removeEventListener(GOOGLE_TOKEN_EVENT, soon);
       window.removeEventListener(CALENDAR_OUTBOX_EVENT, soon);
       window.removeEventListener(CALENDAR_CONFLICT_EVENT, onConflict);
+      window.removeEventListener(CALENDAR_TOPIC_LOST_EVENT, onTopicLost);
     };
   }, [clientId, accountId, toast]);
 

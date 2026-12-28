@@ -3,11 +3,13 @@
 import { useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { Buildings, CheckCircle, Checks, DownloadSimple, Kanban, LinkSimple, WarningCircle } from "@phosphor-icons/react";
+import { Buildings, CalendarBlank, CalendarCheck, CheckCircle, Checks, DownloadSimple, Kanban, LinkSimple, PencilSimple, WarningCircle } from "@phosphor-icons/react";
 import { Button, Checkbox, Kbd } from "@supernote/ui";
 import { ConnectNotice, TicketKey, dayIn, errorText } from "@/components/projets/bits";
 import { useMailTickets } from "@/components/projets/useMailTickets";
 import { FeedbackIcon, useActionFeedback } from "@/lib/action-feedback";
+import type { CalEventRow } from "@supernote/ipc";
+import { meetingWhen } from "@/lib/mail-agenda";
 import { formatAgo } from "@/lib/dateFormat";
 import { parseEmailBody } from "@/lib/email-quote";
 import type { EmailThread } from "@/lib/gmail";
@@ -16,7 +18,7 @@ import type { TicketItem } from "@/lib/numerisk/api";
 import { pourSlot, whyNotPour, type ClientSheet, type Exchange } from "@/lib/numerisk/clients";
 import { linkTicket } from "@/lib/numerisk/links";
 import { usePendingSend } from "@/lib/numerisk/once";
-import { openClientPanel, openTicketPanel } from "@/lib/numerisk/panel";
+import { openClientPanel, openMeetingPanel, openTicketPanel } from "@/lib/numerisk/panel";
 import { ROOT, useEpic } from "@/lib/numerisk/queries";
 import { NumeriskError, useNumerisk } from "@/lib/numerisk/session";
 import { likelyTicket } from "@/lib/numerisk/text";
@@ -71,7 +73,7 @@ function Trouble({ error, at }: { error: unknown; at: number }) {
 }
 
 /** « Ce mail » : ses tickets, ses tâches, et le verser chez le client. */
-export function MailBlock({ thread, accountId, note, onTicket, onTask, onArchive, dossier, sheet, exchanges, error, at, tasks }: Pick<DossierProps, "accountId" | "note" | "onTicket" | "onTask" | "onArchive"> & {
+export function MailBlock({ thread, accountId, note, onTicket, onTask, onArchive, dossier, sheet, exchanges, error, at, tasks, onMeeting, noted, now }: Pick<DossierProps, "accountId" | "note" | "onTicket" | "onTask" | "onArchive"> & {
   thread: EmailThread;
   dossier: DossierClient;
   sheet: ClientSheet | undefined;
@@ -80,6 +82,11 @@ export function MailBlock({ thread, accountId, note, onTicket, onTask, onArchive
   /** Dernière lecture réussie de la fiche. */
   at: number;
   tasks: ReturnType<typeof useThreadTasks>;
+  /** Absent tant que l'agenda n'est pas connecté. */
+  onMeeting: (() => void) | null;
+  /** Réunions dont la description cite déjà ce mail. */
+  noted: readonly CalEventRow[];
+  now: number;
 }) {
   const navigate = useNavigate();
   const { enabled, status } = useNumerisk();
@@ -100,7 +107,7 @@ export function MailBlock({ thread, accountId, note, onTicket, onTask, onArchive
   const canAttach = enabled && !dossier.client && !dossier.several.length;
   const offerClient = canAttach && dossier.address !== null && !dossier.finding;
   const attach = () => openClientPanel({ accountId, thread, note, mode: "pick" });
-  const bare = !links.length && !stuck && !offers.length && !tasks.tasks.length;
+  const bare = !links.length && !stuck && !offers.length && !tasks.tasks.length && !noted.length;
   const today = dayIn(0);
   return (
     <Section
@@ -109,7 +116,8 @@ export function MailBlock({ thread, accountId, note, onTicket, onTask, onArchive
         !bare && (
           <span className="-mr-2 flex">
             {onTicket && <IconTool label="Lier ou créer un ticket" shortcut={shortcutKey("ticket")} icon={<Kanban size={16} aria-hidden />} onPress={onTicket} />}
-            {last && (
+            {onMeeting && <IconTool label="En parler en réunion" icon={<CalendarBlank size={16} aria-hidden />} onPress={onMeeting} />}
+            {last && !onMeeting && (
               <span className="flex [&_button]:!size-8 [&_button]:!min-h-8 max-md:[&_button]:!size-11">
                 <EmailToEventButton message={last} size="icon">
                   <span className="sr-only">Rendez-vous</span>
@@ -194,11 +202,25 @@ export function MailBlock({ thread, accountId, note, onTicket, onTask, onArchive
           </div>
         );
       })}
+      {noted.map((e) => (
+        <div key={e.id} className="flex items-start gap-2 py-1.5 pl-[11px]">
+          <CalendarCheck size={16} aria-hidden className="mt-px shrink-0" style={{ color: "var(--color-success)" }} />
+          <p className="min-w-0 flex-1">
+            {e.summary || "(sans titre)"}
+            <Small>à l'ordre du jour, {meetingWhen(e.startAt, now)}</Small>
+          </p>
+          <IconTool label="Modifier la réunion" icon={<PencilSimple size={14} aria-hidden />} onPress={() => openMeetingPanel({ accountId, thread, note, eventId: e.id })} className="-mr-2 -mt-1.5" />
+        </div>
+      ))}
       {bare && (
         <div className="flex gap-1.5 pt-1 [&_button]:h-8 [&_button]:min-h-8 [&_button]:flex-auto [&_button]:justify-center [&_button]:gap-1.5 [&_button]:border [&_button]:px-1.5 [&_button]:text-[13px] [&_button]:font-medium [&_svg]:m-0 max-md:[&_button]:h-11 max-md:[&_button]:min-h-11">
           {onTicket && <QuickAction text="Ticket" label="Lier ou créer un ticket" shortcut={shortcutKey("ticket")} icon={<Kanban style={ICON} aria-hidden />} onPress={onTicket} />}
           {onTask && <QuickAction text="Tâche" label="En tâche, puis ranger" shortcut={shortcutKey("toTask")} icon={<Checks style={ICON} aria-hidden />} onPress={onTask} />}
-          {last && <EmailToEventButton message={last}>Rendez-vous</EmailToEventButton>}
+          {onMeeting ? (
+            <QuickAction text="Réunion" label="Noter ce sujet dans une réunion, en caler ou en proposer une" icon={<CalendarBlank style={ICON} aria-hidden />} onPress={onMeeting} />
+          ) : (
+            last && <EmailToEventButton message={last}>Rendez-vous</EmailToEventButton>
+          )}
         </div>
       )}
       {canPour && (

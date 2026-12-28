@@ -5,6 +5,7 @@ import type { CalCalendarRow } from "@supernote/ipc";
 import { X } from "@phosphor-icons/react";
 import { Button, Checkbox, Input, Label, Modal, Select, Textarea } from "@supernote/ui";
 import { addDays, dateKey, DAY_MS, parseDateKey, startOfDay } from "@/lib/agenda/dates";
+import { plainDescription } from "@/lib/agenda/description";
 import { canEditCalendar } from "./EventBlock";
 import type { EventDraft } from "./useEventWrites";
 
@@ -60,7 +61,7 @@ export function EventEditorModal({ isOpen, onClose, calendars, initial, mode, is
     setStartTime(timeOf(initial.startAt));
     setEndTime(timeOf(initial.endAt));
     setLocation(initial.location ?? "");
-    setDescription(initial.description ?? "");
+    setDescription(plainDescription(initial.description ?? ""));
     setAttendees(initial.attendees ?? []);
     setAttendeeInput("");
     setMeet(initial.meet ?? false);
@@ -154,7 +155,7 @@ export function EventEditorModal({ isOpen, onClose, calendars, initial, mode, is
           onChange={(e) => setSummary(e.target.value)}
         />
 
-        <Checkbox isSelected={allDay} onChange={setAllDay}>
+        <Checkbox className="sn-checkbox-outline" isSelected={allDay} onChange={setAllDay}>
           Journée entière
         </Checkbox>
 
@@ -218,6 +219,11 @@ export function EventEditorModal({ isOpen, onClose, calendars, initial, mode, is
             onKeyDown={onAttendeeKey}
             onBlur={addAttendee}
           />
+          {attendees.length > 0 && (
+            <p className="text-xs" style={{ color: "var(--text-muted)" }}>
+              {mode === "create" ? "Google leur enverra une invitation, description comprise." : "Google les préviendra par e-mail du changement."}
+            </p>
+          )}
         </div>
 
         <Textarea
@@ -230,7 +236,7 @@ export function EventEditorModal({ isOpen, onClose, calendars, initial, mode, is
         />
 
         {mode === "create" && (
-          <Checkbox isSelected={meet} onChange={setMeet}>
+          <Checkbox className="sn-checkbox-outline" isSelected={meet} onChange={setMeet}>
             Ajouter une visio Meet
           </Checkbox>
         )}

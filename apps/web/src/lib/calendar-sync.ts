@@ -12,6 +12,7 @@ import {
   CALENDAR_EVENTS_SCOPE,
   CALENDAR_SCOPES,
   deleteEvent,
+  getEvent,
   insertEvent,
   listCalendars,
   listEventsPage,
@@ -19,7 +20,9 @@ import {
   toEventInput,
   type GcalEventBody,
   type GcalEventResource,
+  type SendUpdates,
 } from "./gcal";
+import { appendTopic } from "./agenda/description";
 import { emitCalendarChanged } from "./calendar-mirror";
 import { trpcVanillaClient } from "@/lib/trpc/client";
 
@@ -103,6 +106,28 @@ async function fetchAll(
   return items;
 }
 
+/** Un sujet n'a pas pu être ajouté à sa réunion : le mail d'où il vient est peut-être déjà rangé. */
+export const CALENDAR_TOPIC_LOST_EVENT = "supernote:calendar-topic-lost";
+
+/**
+ * Ajoute le sujet à la description telle qu'elle est chez Google : ce que quelqu'un d'autre y a écrit
+ * entre-temps reste. Refus définitif : on le dit, et le miroir reprend l'événement réel.
+ */
+async function pushTopic(clientId: string, calendarId: string, eventId: string, topic: string, sendUpdates: SendUpdates): Promise<GcalEventResource | null> {
+  let current: GcalEventResource | null = null;
+  try {
+    current = await getEvent(clientId, calendarId, eventId);
+    if (current.status === "cancelled") throw new GoogleApiError(410, "Événement annulé");
+    const description = appendTopic(current.description ?? "", topic);
+    if (description === (current.description ?? "")) return current;
+    return await patchEvent(clientId, calendarId, eventId, { description }, { ...(current.etag ? { etag: current.etag } : {}), sendUpdates });
+  } catch (err) {
+    if (!(err instanceof GoogleApiError) || isTransientGoogleError(err) || ![400, 403, 404, 410].includes(err.status)) throw err;
+    window.dispatchEvent(new CustomEvent<string>(CALENDAR_TOPIC_LOST_EVENT, { detail: topic }));
+    return current;
+  }
+}
+
 async function flushOutbox(clientId: string, accountId: string): Promise<void> {
   const { items } = await trpcVanillaClient.calendar.listOutbox.query({ accountId });
   const now = Date.now();
@@ -111,6 +136,7 @@ async function flushOutbox(clientId: string, accountId: string): Promise<void> {
     // Une op sur un événement encore provisoire attend l'acquittement de sa création.
     if (op.kind !== "create" && op.eventId.startsWith("local-")) continue;
     const body = (op.payload["body"] ?? {}) as GcalEventBody;
+    const append = typeof op.payload["append"] === "string" ? op.payload["append"] : "";
     const etag = typeof op.payload["etag"] === "string" && op.payload["etag"] ? op.payload["etag"] : undefined;
     try {
       let ev: GcalEventResource | null = null;
@@ -118,6 +144,8 @@ async function flushOutbox(clientId: string, accountId: string): Promise<void> {
         ev = await insertEvent(clientId, op.calendarId, body, { meet: op.payload["meet"] === true });
       } else if (op.kind === "delete") {
         await deleteEvent(clientId, op.calendarId, op.eventId);
+      } else if (append) {
+        ev = await pushTopic(clientId, op.calendarId, op.eventId, append, op.payload["sendUpdates"] === "all" ? "all" : "none");
       } else {
         ev = await patchEvent(clientId, op.calendarId, op.eventId, body, {
           ...(etag ? { etag } : {}),
@@ -133,7 +161,7 @@ async function flushOutbox(clientId: string, accountId: string): Promise<void> {
     } catch (err) {
       // Réseau, jeton ou quota : rien n'est compté, on reprendra au prochain tour.
       if (err instanceof GoogleAuthError || isTransientGoogleError(err)) return;
-      if (err instanceof GoogleApiError && err.status === 412) {
+      if (err instanceof GoogleApiError && err.status === 412 && !append) {
         await trpcVanillaClient.calendar.resolveOutbox.mutate({ accountId, opId: op.opId, outcome: "drop" });
         window.dispatchEvent(new CustomEvent(CALENDAR_CONFLICT_EVENT));
         continue;
