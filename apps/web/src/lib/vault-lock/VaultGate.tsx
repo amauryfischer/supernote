@@ -18,6 +18,11 @@ const SCREENS = {
     text: "Ferme les autres fenêtres et onglets de Supernote : celui-ci s'ouvrira tout seul.",
     action: "Ouvrir ici",
   },
+  stuck: {
+    title: "L'autre fenêtre n'a pas fini",
+    text: "Elle enregistre ou envoie encore. Laisse-la terminer, puis ferme-la : celle-ci s'ouvrira toute seule.",
+    action: "Réessayer",
+  },
   paused: {
     title: "Supernote est en pause ici",
     text: "Il a été ouvert dans une autre fenêtre.",

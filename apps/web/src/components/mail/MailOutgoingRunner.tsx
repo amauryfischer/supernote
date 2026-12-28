@@ -45,7 +45,8 @@ export function MailOutgoingRunner() {
       // Onglet en arrière-plan : on laisse passer (les timers y sont bridés,
       // et une requête OAuth silencieuse peut échouer). Le tour suivant, à la
       // reprise, rattrapera les envois dus.
-      if (typeof document !== "undefined" && document.hidden) return;
+      // `inert` : la fenêtre rend la base, un envoi coupé par son rechargement partirait deux fois.
+      if (typeof document !== "undefined" && (document.hidden || document.body.inert)) return;
       const due = dueOutgoing(Date.now());
       for (const m of due) {
         if (inFlightRef.current.has(m.id)) continue;

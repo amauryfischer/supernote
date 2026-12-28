@@ -473,6 +473,18 @@ self.addEventListener("push", (event) => {
   );
 });
 
+// La fenêtre qui tient la base : les autres n'affichent que « déjà ouvert ».
+function dbHolder(windows) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 500);
+    for (const client of windows) {
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = () => resolve(client);
+      client.postMessage({ type: "HOLDS_DB?" }, [port2]);
+    }
+  });
+}
+
 self.addEventListener("notificationclick", (event) => {
   const data = event.notification.data ?? {};
   event.notification.close();
@@ -536,7 +548,8 @@ self.addEventListener("notificationclick", (event) => {
   event.waitUntil(
     (async () => {
       const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-      const existing = windows.find((c) => c.url.startsWith(self.location.origin));
+      const existing =
+        (await dbHolder(windows)) ?? windows.find((c) => c.url.startsWith(self.location.origin));
       if (!existing) return self.clients.openWindow(target ?? "/");
       await existing.focus();
       if (target) await existing.navigate(target).catch(() => self.clients.openWindow(target));
