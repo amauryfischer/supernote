@@ -35,7 +35,7 @@ import { CLIENT_PANEL_EVENT, type ClientPanelTarget } from "@/lib/numerisk/panel
 import { useNumerisk } from "@/lib/numerisk/session";
 import { Fine } from "./parts";
 import { pourTarget, pourable } from "./pour-target";
-import { useDossierClient, type DossierClient } from "./useDossierClient";
+import { sureClient, useDossierClient, type DossierClient } from "./useDossierClient";
 
 /** Un nom long passe à la ligne : la fenêtre fait 360 px au téléphone. */
 const AIM = "h-auto min-h-8 max-w-full whitespace-normal px-2.5 py-1 text-left text-[13px] max-md:min-h-10";
@@ -56,7 +56,7 @@ function ClientPanel({ target, onClose }: { target: ClientPanelTarget; onClose: 
   const dossier = useDossierClient(thread, accountId, note);
   const { status } = useNumerisk();
   const pour = mode === "pour";
-  const linked = pour ? (dossier.link?.client ?? null) : null;
+  const linked = pour ? sureClient(dossier) : null;
   // Figé à l'ouverture : un rattachement corrigé ailleurs ne doit pas changer le client sous le doigt.
   const [client, setClient] = useState(linked);
   if (!client && linked) setClient(linked);
@@ -165,7 +165,7 @@ function Picker({ target, dossier, onPick, onDone }: {
           >
             <Buildings aria-hidden style={{ width: 15, height: 15, color: "var(--text-muted)" }} />
             <span className="min-w-0 flex-1">{c.nom}</span>
-            {link?.client?.id === c.id && <Check aria-label="Client actuel" style={{ width: 14, height: 14 }} />}
+            {sureClient(dossier)?.id === c.id && <Check aria-label="Client actuel" style={{ width: 14, height: 14 }} />}
             <span className="shrink-0 text-[12px] font-normal" style={{ color: "var(--text-muted)" }}>
               {searching ? (c.type === "interco" ? "intercommunalité" : "commune") : "proposé d'après l'adresse"}
             </span>
@@ -182,7 +182,7 @@ function Picker({ target, dossier, onPick, onDone }: {
           <p className="px-2 py-1" style={{ color: "var(--text-muted)" }}>Recherche…</p>
         ) : null}
         {searching && (search.data?.total ?? 0) > options.length && <p className="px-2 py-1 text-[12px]" style={{ color: "var(--text-muted)" }}>Les {options.length} premiers sur {search.data?.total}. Précise le nom.</p>}
-        {onDone && (link ? link.client !== null : guess !== null || several.length > 0) && (
+        {onDone && (dossier.client !== null || several.length > 0) && (
           <Button variant="ghost" onPress={() => pick(null)} className="h-9 min-h-9 w-full justify-start gap-2 rounded-md px-2 text-[13px] font-normal max-md:h-11 max-md:min-h-11" style={{ color: "var(--text-secondary)" }}>
             <Prohibit aria-hidden style={{ width: 15, height: 15 }} />
             Aucun client

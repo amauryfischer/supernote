@@ -141,7 +141,7 @@ export function ClientBlock({ thread, accountId, note, dossier, query, denied, p
       {guess && (
         <div className="mt-2 flex flex-wrap gap-1.5">
           <p className="basis-full" style={{ color: "var(--text-secondary)" }}>
-            Proposé : {guess.raison.startsWith("email") ? "son adresse est dans les contacts du client" : "même domaine que l'adresse"}.
+            Proposé : même domaine que l'adresse.
           </p>
           <Button size="sm" variant="primary" className="px-2.5 text-[13px] max-md:h-10" onPress={() => attach("thread", guess)}>
             <FeedbackIcon state={link.state} error={link.error} size={14} idle={null} />
