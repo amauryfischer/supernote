@@ -30,6 +30,17 @@ export const EmailAttachmentSchema = z.object({
 
 // ── Row shapes (mirror → client) ────────────────────────────────────────────
 
+/** Participants, nombre et début d'attente d'un fil (cf. `lib/mail-digest.ts` de l'app). */
+export const MailThreadDigestSchema = z.object({
+  at: z.number(),
+  order: z.number().optional(),
+  count: z.number(),
+  people: z.array(EmailAddressSchema.extend({ fresh: z.literal(true).optional() })),
+  turnAt: z.number(),
+  to: z.array(z.string()).optional(),
+  file: z.literal(true).optional(),
+});
+
 /** A mirrored thread summary, enough to render the overlay list. */
 export const MailThreadRowSchema = z.object({
   id: z.string(),
@@ -39,6 +50,7 @@ export const MailThreadRowSchema = z.object({
   snippet: z.string(),
   labelIds: z.array(z.string()),
   historyId: z.string().nullable().optional(),
+  digest: MailThreadDigestSchema.optional(),
   aiCategory: z.string().nullable().optional(),
   aiCategoryConfidence: z.number().nullable().optional(),
   aiCategoryRuns: z.number().nullable().optional(),
@@ -207,6 +219,7 @@ export const MailThreadInputSchema = z.object({
   internalDate: z.number().default(0),
   labelIds: z.array(z.string()).default([]),
   historyId: z.string().optional(),
+  digest: MailThreadDigestSchema.optional(),
 });
 export type MailThreadInput = z.infer<typeof MailThreadInputSchema>;
 
@@ -229,6 +242,8 @@ export const SyncUpsertInput = z.object({
       }),
     )
     .optional(),
+  /** Condensés manquants seuls : un fil lu hors synchro n'écrase ni ses labels ni sa version. */
+  digests: z.array(z.object({ threadId: z.string(), digest: MailThreadDigestSchema })).optional(),
   labels: z.array(MailLabelRowSchema).optional(),
   /** Thread ids that disappeared server-side (deleted / no longer matched). */
   removeThreadIds: z.array(z.string()).optional(),

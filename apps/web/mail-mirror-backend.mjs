@@ -17,7 +17,7 @@ import { randomUUID } from "node:crypto";
 export const CLIENT_ID = "server-mail";
 const TYPE_ID = "email_ai_cache";
 const STATE_THREAD_ID = "__state";
-const THREAD_QS = "format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date";
+const THREAD_QS = "format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Bcc";
 // `threads.get` coûte 40 unités sur les 6 000 par minute partagées avec les appareils.
 const SLICE = 25;
 const SLICE_GAP_MS = 60_000;
@@ -48,6 +48,44 @@ function parseAddress(raw) {
   return m ? { name: m[1].trim().replace(/^"|"$/g, ""), email: m[2].trim() } : { name: s, email: s };
 }
 
+/** ⚠️ Jumeau de `lib/mail-digest.ts` : un texte JSON différent ferait republier chaque fil sans fin. */
+function digestOf(messages) {
+  const read = messages.map((m) => {
+    const header = (name) => m.payload?.headers?.find((h) => h.name.toLowerCase() === name)?.value ?? "";
+    return {
+      from: parseAddress(header("from")),
+      to: ["to", "cc", "bcc"].map(header).join(),
+      at: Date.parse(header("date")) || 0,
+      order: Number(m.internalDate) || 0,
+      mine: !!m.labelIds?.includes("SENT"),
+      unread: !!m.labelIds?.includes("UNREAD"),
+      file: m.payload?.mimeType === "multipart/mixed",
+    };
+  });
+  const last = read.at(-1);
+  if (!last) return "";
+  const people = new Map();
+  for (const m of read) {
+    const key = m.from.email.toLowerCase();
+    const known = people.get(key);
+    if (!known && people.size >= 12) continue;
+    const fresh = m.unread || known?.fresh;
+    people.set(key, { name: known?.name || m.from.name, email: m.from.email, ...(fresh ? { fresh: true } : {}) });
+  }
+  const turn = read[read.findLastIndex((m) => m.mine !== last.mine) + 1];
+  const to = new Set(read.every((m) => m.mine) ? read.flatMap((m) => m.to.toLowerCase().match(/[^\s<>,;:"\\]+@[^\s<>,;:"\\]+/g) ?? []) : []);
+  for (const email of people.keys()) to.delete(email);
+  return JSON.stringify({
+    at: last.at,
+    ...(last.order ? { order: last.order } : {}),
+    count: read.length,
+    people: [...people.values()],
+    turnAt: turn.at,
+    ...(to.size > 0 ? { to: [...to].slice(0, 12) } : {}),
+    ...(read.some((m) => m.file) ? { file: true } : {}),
+  });
+}
+
 /** Mêmes valeurs que `buildThreadListItem` + `mailSyncUpsert` : un écart de date ferait relire le corps du fil. */
 function threadFields(thread) {
   const messages = thread.messages ?? [];
@@ -64,6 +102,7 @@ function threadFields(thread) {
     eac_internal_date: Number.isNaN(at) ? 0 : at,
     eac_label_ids: JSON.stringify([...new Set(messages.flatMap((m) => m.labelIds ?? []))]),
     eac_thread_history_id: thread.historyId ? String(thread.historyId) : "",
+    eac_digest: digestOf(messages),
   };
 }
 

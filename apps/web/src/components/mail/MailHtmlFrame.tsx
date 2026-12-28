@@ -13,6 +13,15 @@ blockquote { margin: 0.5em 0; padding-left: 0.75em; border-left: 2px solid rgb(1
 ::highlight(${MAIL_MARK}) { background-color: rgb(250 204 21 / 0.45); color: inherit; }
 `;
 
+/** Sur carte blanche, seules valent les règles claires du mail : ses couleurs pour fond sombre y seraient illisibles. */
+function keepLightRules(sheet: { media?: MediaList; cssRules: CSSRuleList }): void {
+  if (sheet.media)
+    sheet.media.mediaText = sheet.media.mediaText
+      .replace(/\(\s*prefers-color-scheme\s*:\s*dark\s*\)/gi, "(max-width: 0px)")
+      .replace(/\(\s*prefers-color-scheme\s*:\s*light\s*\)/gi, "(min-width: 0px)");
+  for (const rule of sheet.cssRules) if ("cssRules" in rule) keepLightRules(rule as CSSGroupingRule);
+}
+
 /**
  * Corps HTML d'un mail, déjà sanitizé, dans une iframe sandboxée : son CSS reste
  * confiné, ses media queries voient la largeur réelle. Pas de `allow-scripts`, donc
@@ -41,6 +50,7 @@ export function MailHtmlFrame({
   const ref = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(0);
   const [docVersion, setDocVersion] = useState(0);
+  const setUpDoc = useRef<Document | null>(null);
   const onSelectRef = useRef(onSelectText);
   onSelectRef.current = onSelectText;
   const srcDoc = useMemo(
@@ -58,21 +68,28 @@ export function MailHtmlFrame({
       const doc = iframe.contentDocument;
       const root = doc?.getElementById("sn-root");
       if (!doc || !root) return;
-      const cs = getComputedStyle(iframe);
+      setUpDoc.current = doc;
+      doc.body.style.fontFamily = getComputedStyle(iframe).fontFamily;
+      const linkInk = doc.head.appendChild(doc.createElement("style"));
+      // Mail simple : prend les couleurs de l'app. Même color-scheme que la page, sinon Chrome
+      // peint l'iframe en blanc opaque.
+      const wearTheme = () => {
+        const cs = getComputedStyle(iframe);
+        doc.documentElement.style.colorScheme = cs.colorScheme;
+        doc.documentElement.style.setProperty("--sn-ink", cs.color);
+        doc.body.style.color = cs.color;
+        linkInk.textContent = `a{color:${cs.getPropertyValue("--accent")}}`;
+      };
+      const theme = new MutationObserver(wearTheme);
       if (templated) {
+        for (const sheet of doc.styleSheets) keepLightRules(sheet);
         doc.documentElement.style.colorScheme = "light";
         doc.body.style.background = "#fff";
         doc.body.style.color = "#000";
       } else {
-        // Mail simple : prend la typo et les couleurs de l'app. Même color-scheme que
-        // la page, sinon Chrome peint l'iframe en blanc opaque.
-        doc.documentElement.style.colorScheme = cs.colorScheme;
-        doc.body.style.color = cs.color;
-        doc.body.style.fontFamily = cs.fontFamily;
-        const accent = cs.getPropertyValue("--accent").trim();
-        if (accent) doc.head.insertAdjacentHTML("beforeend", `<style>a{color:${accent}}</style>`);
+        wearTheme();
+        theme.observe(document.documentElement, { attributeFilter: ["data-theme"] });
       }
-      doc.body.style.fontFamily ||= cs.fontFamily;
       const fit = () => {
         root.style.width = "";
         root.style.transform = "";
@@ -115,6 +132,7 @@ export function MailHtmlFrame({
       doc.addEventListener("selectionchange", relaySelection);
       setDocVersion((v) => v + 1);
       cleanup = () => {
+        theme.disconnect();
         inner.disconnect();
         outer.disconnect();
         doc.removeEventListener("keydown", relayKey);
@@ -122,14 +140,14 @@ export function MailHtmlFrame({
       };
     };
     iframe.addEventListener("load", setup);
-    const initialDoc = iframe.contentDocument;
-    if (initialDoc?.readyState === "complete") setup();
+    if (iframe.contentDocument?.readyState === "complete") setup();
     // `load` attend toutes les images : un serveur lent laisserait le texte masqué.
     // Borné : remonté sur un document déjà chargé, aucun nouveau document ne viendra.
     const deadline = performance.now() + 5000;
     let frame = requestAnimationFrame(function whenParsed(now) {
       const doc = iframe.contentDocument;
-      if (doc && doc !== initialDoc && doc.readyState !== "loading") setup();
+      // Reconnu à son adresse : quand cet effet part tard, le document vide de départ est déjà remplacé.
+      if (doc?.URL === "about:srcdoc" && doc !== setUpDoc.current && doc.readyState !== "loading") setup();
       else if (now < deadline) frame = requestAnimationFrame(whenParsed);
     });
     const stopWaiting = () => cancelAnimationFrame(frame);

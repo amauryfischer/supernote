@@ -61,6 +61,8 @@ export type MailActionId =
   | "send"
   // Vue
   | "search"
+  | "foldList"
+  | "foldDossier"
   | "assistant"
   | "help";
 
@@ -121,9 +123,9 @@ export const MAIL_SHORTCUTS: MailBinding[] = [
     id: "close",
     keys: [["Escape"], ["u"]],
     display: "Échap / u",
-    label: "Revenir à la liste",
+    label: "Tout décocher, puis revenir à la liste",
     group: "Navigation",
-    contexts: ["group", "thread"],
+    contexts: ALL,
   },
   {
     id: "paneGroup",
@@ -396,6 +398,23 @@ export const MAIL_SHORTCUTS: MailBinding[] = [
     keys: [["i"]],
     display: "i",
     label: "Assistant (IA)",
+    group: "Vue",
+    contexts: ALL,
+  },
+  {
+    id: "foldList",
+    keys: [[","]],
+    display: ",",
+    label: "Replier la liste",
+    group: "Vue",
+    contexts: ALL,
+  },
+  {
+    id: "foldDossier",
+    // « ; » ouvre déjà les lettres d'accès dans toute l'app.
+    keys: [[":"]],
+    display: ":",
+    label: "Replier le dossier",
     group: "Vue",
     contexts: ALL,
   },

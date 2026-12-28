@@ -123,6 +123,8 @@ export const MobileTopBar = memo(function MobileTopBar() {
     mobileTitleHidden,
     mobileHeaderActions,
     mobileBack,
+    mobileTopBar,
+    setMobileTopSlot,
   } = useShellChrome();
   const [overflowOpen, setOverflowOpen] = useState(false);
 
@@ -250,56 +252,62 @@ export const MobileTopBar = memo(function MobileTopBar() {
           <div className="w-3" />
         )}
 
-        <div
-          className="flex min-w-0 flex-1 flex-col justify-center px-1"
-          style={{ opacity: mobileTitleHidden ? 0 : 1, transition: "opacity var(--sn-dur-2) var(--sn-ease-glide)" }}
-        >
-          <div
-            className="truncate text-[15px] font-semibold leading-tight"
-            style={{ color: "var(--text-primary)" }}
-          >
-            {title}
-          </div>
-          {mobileSubtitle && (
+        {mobileTopBar ? (
+          <div ref={setMobileTopSlot} className="flex h-full min-w-0 flex-1 items-center" />
+        ) : (
+          <>
             <div
-              className="truncate text-[11px] leading-tight"
-              style={{ color: "var(--text-muted)" }}
+              className="flex min-w-0 flex-1 flex-col justify-center px-1"
+              style={{ opacity: mobileTitleHidden ? 0 : 1, transition: "opacity var(--sn-dur-2) var(--sn-ease-glide)" }}
             >
-              {mobileSubtitle}
+              <div
+                className="truncate text-[15px] font-semibold leading-tight"
+                style={{ color: "var(--text-primary)" }}
+              >
+                {title}
+              </div>
+              {mobileSubtitle && (
+                <div
+                  className="truncate text-[11px] leading-tight"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  {mobileSubtitle}
+                </div>
+              )}
             </div>
-          )}
-        </div>
 
-        <div className="flex shrink-0 items-center">
-          {/* Sync status dots (git + online realtime). Each renders only
-              when its config exists, so other vaults pay nothing here. */}
-          <GitSyncIndicator />
-          <OnlineSyncIndicator />
-          {!showBack && !pageHasSearch && (
-            <IconButton
-              icon={MagnifyingGlass}
-              label="Recherche"
-              onPress={onOpenSearch}
-            />
-          )}
-          {inlineActions.map((a) => (
-            <IconButton
-              key={a.id}
-              icon={a.icon}
-              label={a.label}
-              onPress={a.onPress}
-              active={a.active}
-            />
-          ))}
-          {overflowActions.length > 0 && (
-            <IconButton
-              icon={DotsThreeVertical}
-              label="Plus d'actions"
-              onPress={() => setOverflowOpen(true)}
-              active={overflowOpen}
-            />
-          )}
-        </div>
+            <div className="flex shrink-0 items-center">
+              {/* Sync status dots (git + online realtime). Each renders only
+                  when its config exists, so other vaults pay nothing here. */}
+              <GitSyncIndicator />
+              <OnlineSyncIndicator />
+              {!showBack && !pageHasSearch && (
+                <IconButton
+                  icon={MagnifyingGlass}
+                  label="Recherche"
+                  onPress={onOpenSearch}
+                />
+              )}
+              {inlineActions.map((a) => (
+                <IconButton
+                  key={a.id}
+                  icon={a.icon}
+                  label={a.label}
+                  onPress={a.onPress}
+                  active={a.active}
+                />
+              ))}
+              {overflowActions.length > 0 && (
+                <IconButton
+                  icon={DotsThreeVertical}
+                  label="Plus d'actions"
+                  onPress={() => setOverflowOpen(true)}
+                  active={overflowOpen}
+                />
+              )}
+            </div>
+          </>
+        )}
       </header>
 
       {overflowActions.length > 0 && (

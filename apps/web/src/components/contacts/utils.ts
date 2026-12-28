@@ -7,11 +7,15 @@ export function nameToHue(name: string): number {
   return Math.abs(hash) % 360;
 }
 
-/** Return initials (up to 2 chars) from a full name. */
+const nameWords = (text: string) =>
+  text.split(/\s+/).map((w) => w.replace(/[^\p{L}\p{N}]/gu, "")).filter(Boolean);
+
+/** Initiales (2 signes au plus) ; ni la ponctuation ni une précision entre parenthèses n'en font partie. */
 export function getInitials(name: string): string {
-  const parts = name.trim().split(/\s+/);
-  if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
-  return (parts[0]![0]! + parts[parts.length - 1]![0]!).toUpperCase();
+  const bare = nameWords(name.replace(/\([^)]*\)?/g, " "));
+  const words = bare.length ? bare : nameWords(name);
+  if (words.length < 2) return (words[0] ?? name.trim()).slice(0, 2).toUpperCase();
+  return (words[0]![0]! + words.at(-1)![0]!).toUpperCase();
 }
 
 /** Avatar background style using oklch deterministic color. */

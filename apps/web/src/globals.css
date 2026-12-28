@@ -1265,6 +1265,39 @@ html, body {
   }
 }
 
+/* Case vide : sans trait, elle disparaît sur un fond blanc. */
+.sn-checkbox-outline .checkbox__control {
+  border: 1px solid var(--border-strong);
+}
+
+/* ── Conversation /mail ──────────────────────────────────────────────────────
+ * Une voix par personne (`--voice-h`, sa teinte d'avatar) : le trait et le nom,
+ * plus un fond derrière le message ouvert. La mienne reste neutre. */
+.sn-voice {
+  border-left: 2px solid color-mix(in oklab, hsl(var(--voice-h) 70% 48%) 72%, var(--surface-0));
+}
+.sn-voice[data-open] {
+  background: hsl(var(--voice-h) 70% 50% / 0.075);
+}
+.sn-voice-name {
+  color: color-mix(in oklab, hsl(var(--voice-h) 72% 38%) 66%, var(--text-primary));
+}
+[data-theme="dark"] .sn-voice[data-open] {
+  background: hsl(var(--voice-h) 60% 60% / 0.09);
+}
+[data-theme="dark"] .sn-voice-name {
+  color: color-mix(in oklab, hsl(var(--voice-h) 75% 68%) 78%, var(--text-primary));
+}
+.sn-voice[data-mine] {
+  border-left-color: var(--border-strong);
+}
+.sn-voice[data-mine][data-open] {
+  background: var(--surface-2);
+}
+.sn-voice[data-mine] .sn-voice-name {
+  color: var(--text-primary);
+}
+
 /* ── Gouttière latérale d'une note ───────────────────────────────────────── */
 
 /* Même arête gauche pour le titre, la barre méta, le texte et le pied. La

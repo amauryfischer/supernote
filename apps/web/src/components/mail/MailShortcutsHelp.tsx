@@ -13,6 +13,7 @@ import {
   shortcutsByGroup,
   type MailBinding,
 } from "@/lib/mail-shortcuts";
+import { isLegacyMail } from "@/lib/mail-layout";
 import { useNumerisk } from "@/lib/numerisk/session";
 
 /** Découpe « g puis i » / « j / ↓ » en jetons rendus en <Kbd>, séparateurs à part. */
@@ -45,6 +46,7 @@ export function MailShortcutsHelp({
   onClose: () => void;
 }) {
   const numerisk = useNumerisk().enabled;
+  const columns = !isLegacyMail();
   return (
     <Modal
       isOpen={isOpen}
@@ -56,7 +58,9 @@ export function MailShortcutsHelp({
     >
       <div className="grid max-h-[70vh] gap-x-8 gap-y-5 overflow-y-auto md:grid-cols-2">
         {MAIL_SHORTCUT_GROUPS.map((group) => {
-          const items = shortcutsByGroup(group).filter((b) => numerisk || (b.id !== "ticket" && b.id !== "ticketDone"));
+          const items = shortcutsByGroup(group).filter(
+            (b) => (numerisk || (b.id !== "ticket" && b.id !== "ticketDone")) && (columns || (b.id !== "foldList" && b.id !== "foldDossier")),
+          );
           if (items.length === 0) return null;
           return (
             <section key={group} className="min-w-0">

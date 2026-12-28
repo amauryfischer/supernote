@@ -11,8 +11,7 @@
  *    local, puis reconciliation Gmail en tâche de fond et relecture ;
  *  - LIVE (recherche libre / mode limité) : `threads.list` Gmail paginé.
  *
- * La page garde la sélection (fil/groupe ouvert) : `onResetSelection` est appelé
- * au début d'un chargement pour que la page la purge elle-même.
+ * La page garde la sélection (fil/groupe ouvert) : un chargement n'y touche pas.
  */
 
 import { useCallback, useRef, useState } from "react";
@@ -33,7 +32,7 @@ import {
 } from "@/lib/mail-mirror";
 import { isEmptyQuery, parseMailQuery } from "@/lib/mail-search";
 import { syncMailbox, prefetchThreadBodies, PREFETCH_THREAD_COUNT } from "@/lib/mail-sync";
-import { buildMailOverlay, type OverlayRow } from "@/lib/mail-overlay";
+import type { OverlayRow } from "@/lib/mail-overlay";
 
 /** Requête Gmail par défaut (la boîte de réception = le flux « à gérer »). */
 export const DEFAULT_MAIL_QUERY = "in:inbox";
@@ -47,14 +46,8 @@ export interface UseMailListOptions {
   clientId: string;
   /** Compte Gmail connecté = clé de scoping du mirror. */
   accountId: string;
-  /** Adresses « à moi » (exclues du regroupement par expéditeur). */
-  selfAddresses: string[];
-  /** Filtre d'onglet appliqué avant le regroupement (inbox / groupe / todo). */
-  computeVisible: (items: ThreadListItem[]) => ThreadListItem[];
-  /** Labels de l'onglet actif qui ne forment pas de groupe (cf. `buildMailOverlay`). */
-  flatLabelIds: () => ReadonlySet<string>;
-  /** Appelé au début d'un chargement : la page purge sa sélection. */
-  onResetSelection: () => void;
+  /** Lignes affichées pour ces fils dans la vue active ; `all` : résultats de recherche, hors filtre d'onglet. */
+  buildRows: (items: ThreadListItem[], labelNames: Map<string, string>, all?: boolean) => OverlayRow[];
 }
 
 export interface MailListApi {
@@ -119,7 +112,7 @@ function keepUnchanged<T extends object>(prev: T[], next: T[], keyOf: (t: T) => 
   return same ? prev : out;
 }
 
-const rowKeyOf = (r: OverlayRow) => (r.kind === "single" ? `t:${r.item.id}` : r.key);
+export const rowKeyOf = (r: OverlayRow) => (r.kind === "single" ? `t:${r.item.id}` : r.key);
 
 function keepMap<V>(prev: Map<string, V>, next: Map<string, V>): Map<string, V> {
   if (prev.size !== next.size) return next;
@@ -130,10 +123,7 @@ function keepMap<V>(prev: Map<string, V>, next: Map<string, V>): Map<string, V> 
 export function useMailList({
   clientId,
   accountId,
-  selfAddresses,
-  computeVisible,
-  flatLabelIds,
-  onResetSelection,
+  buildRows,
 }: UseMailListOptions): MailListApi {
   const [rows, setRowsRaw] = useState<OverlayRow[]>([]);
   const setRows = useCallback<React.Dispatch<React.SetStateAction<OverlayRow[]>>>(
@@ -145,7 +135,7 @@ export function useMailList({
   const [labelColors, setLabelColors] = useState<Map<string, GmailLabelColor>>(new Map());
   const [nextPageToken, setNextPageToken] = useState<string | undefined>(undefined);
   const [moreLoading, setMoreLoading] = useState(false);
-  const [listLoading, setListLoading] = useState(false);
+  const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
   const [truncatedTotal, setTruncatedTotal] = useState<number | null>(null);
   // Anti-course : une réponse réseau plus lente qu'un souhait plus récent est
@@ -154,9 +144,8 @@ export function useMailList({
   const localReqRef = useRef(0);
 
   const rebuild = useCallback(
-    (items: ThreadListItem[]) =>
-      buildMailOverlay(computeVisible(items), labelNames, selfAddresses, flatLabelIds()),
-    [computeVisible, flatLabelIds, labelNames, selfAddresses],
+    (items: ThreadListItem[]) => buildRows(items, labelNames),
+    [buildRows, labelNames],
   );
 
   const applyListData = useCallback(
@@ -167,9 +156,9 @@ export function useMailList({
       setLabelColors((prev) => keepMap(prev, colors));
       setCumItems(items);
       setNextPageToken(nextToken);
-      setRows(buildMailOverlay(computeVisible(items), names, selfAddresses, flatLabelIds()));
+      setRows(buildRows(items, names));
     },
-    [selfAddresses, computeVisible, flatLabelIds],
+    [buildRows],
   );
 
   // Sync Gmail → mirror puis relecture ; `reqId` écarte une réponse dépassée.
@@ -234,7 +223,6 @@ export function useMailList({
       const reqId = ++loadReqRef.current;
       ++localReqRef.current;
       setListError(null);
-      onResetSelection();
 
       const canMirror = q === DEFAULT_MAIL_QUERY && mirrorAvailable() && !!accountId;
       if (!canMirror) setTruncatedTotal(null);
@@ -294,7 +282,7 @@ export function useMailList({
         if (reqId === loadReqRef.current) setListLoading(false);
       }
     },
-    [clientId, accountId, applyListData, onResetSelection, syncAndReread, fetchPage],
+    [clientId, accountId, applyListData, syncAndReread, fetchPage],
   );
 
   const refresh = useCallback(async () => {
@@ -328,7 +316,7 @@ export function useMailList({
         setCumItems((prev) => {
           const seen = new Set(prev.map((it) => it.id));
           const merged = [...prev, ...page.items.filter((it) => !seen.has(it.id))];
-          setRows(buildMailOverlay(computeVisible(merged), labelNames, selfAddresses, flatLabelIds()));
+          setRows(buildRows(merged, labelNames));
           return merged;
         });
         setNextPageToken(page.nextPageToken);
@@ -338,7 +326,7 @@ export function useMailList({
         setMoreLoading(false);
       }
     },
-    [fetchPage, nextPageToken, moreLoading, labelNames, selfAddresses, computeVisible, flatLabelIds],
+    [fetchPage, nextPageToken, moreLoading, labelNames, buildRows],
   );
 
   // Recherche locale : filtres analysés côté client, `label:` résolu en ids via
@@ -370,10 +358,9 @@ export function useMailList({
           limit: 200,
         });
         if (reqId !== localReqRef.current) return undefined;
-        // Pas de `computeVisible` ici : une recherche doit trouver AUSSI ce qui
-        // est routé dans un groupe ou converti en tâche — sinon on cherche dans
-        // une boîte amputée sans le dire.
-        setRows(buildMailOverlay(items, labelNames, selfAddresses));
+        // Sans filtre d'onglet : une recherche doit trouver AUSSI ce qui est routé dans
+        // un groupe ou converti en tâche, sinon on cherche dans une boîte amputée sans le dire.
+        setRows(buildRows(items, labelNames, true));
         setNextPageToken(undefined);
         setListError(null);
         setListLoading(false);
@@ -382,7 +369,7 @@ export function useMailList({
         return reqId === localReqRef.current ? null : undefined;
       }
     },
-    [accountId, labelNames, selfAddresses],
+    [accountId, labelNames, buildRows],
   );
 
   const addLabel = useCallback((label: GmailLabel) => {

@@ -80,6 +80,12 @@ function labelTint(color: GmailLabelColor | undefined): string {
   return isNeutral(color.textColor) ? color.backgroundColor : color.textColor;
 }
 
+/** Teinte d'un label : celle du rôle que dit son nom, sinon sa couleur Gmail. */
+export function labelHueCss(name: string, color: GmailLabelColor | undefined): string {
+  const voie = classifyLabel(name);
+  return voie ? voieColor(voie.kind, voie.title) : labelTint(color);
+}
+
 // Mélange avec --text-primary : fonce les teintes claires en thème clair, les éclaircit en sombre.
 const ink = (tint: string) => `color-mix(in oklab, ${tint} 72%, var(--text-primary))`;
 

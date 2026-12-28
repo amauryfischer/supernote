@@ -239,6 +239,8 @@ CREATE TABLE IF NOT EXISTS "mail_thread" (
     "lastInternalDate" INTEGER NOT NULL DEFAULT 0,
     "labelIds" TEXT NOT NULL DEFAULT '[]',
     "messagesLoaded" INTEGER NOT NULL DEFAULT 0,
+    -- Participants, nombre, début d'attente (cf. mail-digest.ts).
+    "digestJson" TEXT,
     "aiCategory" TEXT,
     "aiCategoryConfidence" REAL,
     "aiCategoryRuns" INTEGER,

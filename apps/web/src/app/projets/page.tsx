@@ -51,7 +51,8 @@ export default function ProjetsPage() {
 
   useRightPanelClosed();
   useMobileTitle("Projets", detail);
-  useMobileBack(isMobile ? (ticket ? closeTicket : epic ? leaveEpic : null) : null);
+  // Chaque écran a son adresse : le retour du téléphone y suffit.
+  useMobileBack(isMobile ? (ticket ? closeTicket : epic ? leaveEpic : null) : null, { systemBack: false });
   useMobileFab(enabled && status === "connected" && !detail && view === "tableau" && { icon: Plus, label: "Nouveau ticket", onPress: () => void openTicketPanel({ mode: "create" }) });
 
   if (!enabled) {

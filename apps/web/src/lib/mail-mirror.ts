@@ -89,6 +89,7 @@ export function toThreadInput(it: ThreadListItem) {
     internalDate: Date.parse(it.date) || 0,
     labelIds: it.labelIds,
     historyId: it.historyId ?? undefined,
+    digest: it.digest,
   };
 }
 

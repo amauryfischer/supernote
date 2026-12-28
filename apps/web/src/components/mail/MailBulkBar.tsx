@@ -13,6 +13,7 @@ export function MailBulkBar({
   failure,
   busy,
   mobile,
+  narrow = false,
   can,
   labelRef,
   onClear,
@@ -31,6 +32,8 @@ export function MailBulkBar({
   failure: string | null;
   busy: boolean;
   mobile: boolean;
+  /** Colonne étroite : le nombre seul, pour tenir en une rangée. */
+  narrow?: boolean;
   /** Geste valable pour TOUS les fils cochés ; sinon son bouton n'est pas proposé. */
   can: (action: TriageAction | "todo") => boolean;
   labelRef: Ref<HTMLButtonElement>;
@@ -66,7 +69,7 @@ export function MailBulkBar({
     <div
       role="toolbar"
       aria-label="Actions sur la sélection"
-      className={mobile ? "px-1 py-1" : "sn-overlay-in px-3 py-2"}
+      className={mobile ? "px-1 py-1" : `sn-overlay-in py-2 ${narrow ? "px-2" : "px-3"}`}
       style={mobile ? undefined : { borderBottom: "1px solid var(--border-subtle)", background: "var(--accent-subtle)" }}
     >
       {failure && (
@@ -75,14 +78,14 @@ export function MailBulkBar({
           {failure}
         </p>
       )}
-      <div className={`flex items-center ${mobile ? "justify-between" : "flex-wrap gap-1"}`}>
+      <div className={`flex items-center ${mobile ? "justify-between" : narrow ? "" : "flex-wrap gap-1"}`}>
         {action("Tout désélectionner", <X size={size} />, onClear)}
         <span
           className={`text-sm font-medium tabular-nums ${mobile ? "min-w-6 text-center" : "mr-auto whitespace-nowrap"}`}
           style={{ color: "var(--accent)" }}
           aria-label={`${count} sélectionné${count > 1 ? "s" : ""}`}
         >
-          {mobile ? count : `${count} sélectionné${count > 1 ? "s" : ""}`}
+          {mobile || narrow ? count : `${count} sélectionné${count > 1 ? "s" : ""}`}
         </span>
         {action("Label", <Tag size={size} />, onLabel, shortcutKey("label"), labelRef)}
         {action(star, <Star size={size} weight={allStarred ? "fill" : "regular"} />, onStar, shortcutKey("star"))}

@@ -47,7 +47,7 @@ export const MobileShell = memo(function MobileShell({
   const [moreOpen, setMoreOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [connectVaultOpen, setConnectVaultOpen] = useState(false);
-  const { columnEditor, closeColumnEditor, entityPeek, closeEntityPeek, mobileBottomBar, setMobileBottomSlot } =
+  const { columnEditor, closeColumnEditor, entityPeek, closeEntityPeek, mobileBottomBar, mobileTopBar, setMobileBottomSlot } =
     useShellChrome();
 
   // Focus mode: while the keyboard is up and the note editor is focused, drop
@@ -92,8 +92,8 @@ export const MobileShell = memo(function MobileShell({
           // rangée pleine largeur — le « Nouveau dossier » en pied d'arbre — le
           // centre de la ligne appartenait au FAB, et deux actions « créer »
           // différentes se disputaient le même pixel. On réserve exactement sa
-          // saillie : rien dans `main` ne passe plus sous le FAB.
-          paddingBottom: 20,
+          // saillie : rien dans `main` ne passe plus sous le FAB (absent quand la page tient aussi la barre du haut).
+          paddingBottom: mobileTopBar ? 0 : 20,
         }}
       >
         {children}

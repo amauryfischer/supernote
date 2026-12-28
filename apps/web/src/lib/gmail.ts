@@ -23,6 +23,7 @@ import {
   noteGoogleApiFailure,
   noteGoogleCalls,
 } from "./google-api";
+import { digestOf, type ThreadDigest } from "./mail-digest";
 import { gmailUnits, spendGmail, type GmailPriority } from "./gmail-budget";
 
 export {
@@ -177,6 +178,7 @@ export interface GmailRawMessage {
   threadId: string;
   snippet?: string;
   labelIds?: string[];
+  internalDate?: string;
   payload?: GmailPart;
 }
 
@@ -908,10 +910,25 @@ function buildThreadListItem(
     snippet: json.snippet != null ? decodeSnippet(json.snippet) : (parsed?.snippet ?? ""),
     labelIds,
     historyId: json.historyId,
+    digest: digestOf(
+      msgs.map((m) => {
+        const p = parseGmailMessage(m);
+        return {
+          from: p.from,
+          to: ["To", "Cc", "Bcc"].map((name) => header(m.payload, name)).join(),
+          at: Date.parse(p.date) || 0,
+          order: Number(m.internalDate) || 0,
+          mine: !!m.labelIds?.includes("SENT"),
+          unread: !!m.labelIds?.includes("UNREAD"),
+          // ponytail: en `metadata` Gmail tait les noms de fichiers ; le type du message suffit à la ligne, le corps lu tranche ensuite.
+          file: m.payload?.mimeType === "multipart/mixed",
+        };
+      }),
+    ),
   };
 }
 
-const THREAD_METADATA_QS = "format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date";
+const THREAD_METADATA_QS = "format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Bcc";
 
 /** Métadonnées légères (batch) d'un ensemble de threads — voir `buildThreadListItem`. */
 async function getThreadListItemsBatch(
@@ -991,7 +1008,7 @@ export async function listUnansweredSent(
     clientId,
     page.items.map(({ id }) => ({
       id,
-      path: `/threads/${encodeURIComponent(id)}?${THREAD_METADATA_QS}&metadataHeaders=To`,
+      path: `/threads/${encodeURIComponent(id)}?${THREAD_METADATA_QS}`,
     })),
     "idle",
   );
@@ -1047,6 +1064,7 @@ export interface ThreadListItem {
   date: string;
   snippet: string;
   labelIds: string[];
+  digest?: ThreadDigest;
   aiCategory?: string | null;
   aiCategoryConfidence?: number | null;
   aiCategoryRuns?: number | null;

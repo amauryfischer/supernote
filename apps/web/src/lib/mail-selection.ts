@@ -58,11 +58,17 @@ export function toggleRowSelection(
 }
 
 /**
- * Restreint une sélection aux threadIds qui existent ENCORE dans `rows`. Sert à
- * « nettoyer » la sélection après un rechargement / triage : les threads qui ne
- * sont plus dans la liste (archivés, supprimés…) sont retirés de la sélection.
- * Renvoie un nouveau Set. PUR.
+ * Rang du curseur quand la liste change : il suit sa ligne ; si elle est partie, il passe
+ * à la suivante encore là, sinon à la précédente. PUR.
  */
+export function cursorAfter(before: readonly string[], cursor: number, after: readonly string[]): number {
+  if (cursor < 0) return cursor;
+  const at = new Map(after.map((key, i) => [key, i]));
+  const kept = [...before.slice(cursor), ...before.slice(0, cursor).reverse()].find((key) => at.has(key));
+  return kept === undefined ? Math.min(cursor, after.length - 1) : at.get(kept)!;
+}
+
+/** Restreint une sélection aux threadIds présents dans `rows`. Renvoie un nouveau Set. PUR. */
 export function pruneSelection(
   selected: ReadonlySet<string>,
   rows: readonly OverlayRow[],

@@ -111,7 +111,7 @@ const RightPanelWrapper = memo(function RightPanelWrapper({
  * inset arrondie. En focus mode la feuille s'étend jusqu'aux bords.
  */
 function ShellLayout({ children }: AppShellProps) {
-  const { focusMode, rightPanelVisible, accentOverride, columnEditor, entityPeek } = useShellChrome();
+  const { focusMode, rightPanelVisible, accentOverride, columnEditor, entityPeek, pagePanel } = useShellChrome();
 
   // Folder-scoped accent override propagates through CSS-variable inheritance.
   // Setting `--accent` / `--accent-subtle` / … on the outermost shell element
@@ -143,7 +143,7 @@ function ShellLayout({ children }: AppShellProps) {
           focusFieldId={columnEditor.focusFieldId}
           prefillFormula={columnEditor.prefillFormula}
         />
-      ) : (
+      ) : pagePanel ? null : (
         <RightPanelWrapper focusMode={focusMode} rightPanelVisible={rightPanelVisible} />
       )}
 
