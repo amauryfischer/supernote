@@ -26,6 +26,8 @@ export function PickField({
   placeholder,
   isLoading = false,
   required = false,
+  floating = false,
+  onQuery,
 }: {
   label: string;
   options: readonly PickOption[];
@@ -34,6 +36,10 @@ export function PickField({
   placeholder: string;
   isLoading?: boolean;
   required?: boolean;
+  /** Champ des barres de la page Projets : compact, sa liste par-dessus la suite. */
+  floating?: boolean;
+  /** Mots tapés, pour des choix qui se cherchent ailleurs. */
+  onQuery?: (q: string) => void;
 }) {
   const listId = useId();
   const [query, setQuery] = useState<string | null>(null);
@@ -50,11 +56,12 @@ export function PickField({
   const pick = (id: string) => {
     onChange(id);
     setQuery(null);
+    onQuery?.("");
   };
 
   return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <span className="text-xs font-medium" style={{ color: "var(--text-muted)" }}>{label}</span>
+    <div className={`relative flex min-w-0 flex-col ${floating ? "gap-1.5" : "gap-1"}`}>
+      <span className={`text-xs ${floating ? "font-semibold" : "font-medium"}`} style={{ color: floating ? "var(--text-secondary)" : "var(--text-muted)" }}>{label}</span>
       <div className="relative">
         <Input
           role="combobox"
@@ -67,7 +74,7 @@ export function PickField({
           autoComplete="off"
           value={query ?? current?.label ?? ""}
           placeholder={isLoading && !options.length ? "Chargement…" : placeholder}
-          className="pr-9 max-md:min-h-11 max-md:text-base"
+          className={`pr-9 max-md:min-h-11 max-md:text-base ${floating ? "h-8 bg-[var(--surface-0)] px-2.5 py-0 text-[13px]" : ""}`}
           onFocus={(e) => e.currentTarget.select()}
           onClick={() => {
             if (open) return;
@@ -77,6 +84,7 @@ export function PickField({
           onBlur={() => setQuery(null)}
           onChange={(e) => {
             setQuery(e.target.value);
+            onQuery?.(e.target.value);
             setActive(0);
           }}
           onKeyDown={(e) => {
@@ -119,7 +127,7 @@ export function PickField({
           id={listId}
           role="listbox"
           aria-label={label}
-          className="max-h-48 overflow-y-auto rounded-[var(--radius-md)] border p-1"
+          className={`overflow-y-auto rounded-[var(--radius-md)] border p-1 ${floating ? "absolute inset-x-0 top-full z-20 mt-1 max-h-72 shadow-[var(--shadow-md)]" : "max-h-48"}`}
           style={{ borderColor: "var(--border-subtle)", background: "var(--surface-1)" }}
         >
           {found.map((o, i) => (

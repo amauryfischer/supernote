@@ -38,39 +38,6 @@ export function dayIn(days: number): string {
 /** Prochain vendredi, aujourd'hui exclu. */
 export const nextFriday = () => dayIn(((5 - new Date().getDay() + 6) % 7) + 1);
 
-export function DueDate({ date, done = false }: { date: string; done?: boolean }) {
-  if (!date) return null;
-  const late = !done && date < isoDay(new Date());
-  const label =
-    date === dayIn(0) ? "aujourd'hui" : date === dayIn(1) ? "demain" : new Date(`${date}T12:00`).toLocaleDateString("fr-FR", { day: "numeric", month: "short" });
-  return (
-    <span
-      className="shrink-0 whitespace-nowrap text-[11px] tabular-nums"
-      style={{ color: late ? "var(--color-danger)" : "var(--text-muted)" }}
-      title={late ? "Échéance dépassée" : "Échéance"}
-    >
-      {label}
-    </span>
-  );
-}
-
-/** Seules les priorités hautes méritent l'œil. */
-export function PriorityMark({ priority }: { priority: string }) {
-  if (priority !== "HAUTE" && priority !== "CRITIQUE") return null;
-  return (
-    <span
-      className="shrink-0 rounded-[4px] px-1 text-[10.5px] font-medium leading-4"
-      style={
-        priority === "CRITIQUE"
-          ? { background: "color-mix(in oklab, var(--color-danger) 14%, transparent)", color: "var(--color-danger)" }
-          : { background: "var(--surface-3)", color: "var(--text-secondary)" }
-      }
-    >
-      {priority === "CRITIQUE" ? "Critique" : "Haute"}
-    </span>
-  );
-}
-
 /** « Se connecter » / « Se reconnecter » ; rend null quand la connexion est bonne. */
 export function ConnectNotice({ compact = false }: { compact?: boolean }) {
   const { enabled, status, daysLeft } = useNumerisk();

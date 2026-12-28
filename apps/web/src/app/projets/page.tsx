@@ -1,16 +1,17 @@
 "use client";
 
-import { useEffect } from "react";
+import { useCallback, useEffect } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { ArrowLeft, Kanban, Plus } from "@phosphor-icons/react";
+import { ArrowLeft, Kanban as KanbanIcon, Plus } from "@phosphor-icons/react";
 import { Button, EmptyState } from "@supernote/ui";
 import { AppShell, useMobileBack, useMobileFab, useMobileTitle, useRightPanelClosed } from "@/components/shell";
-import { ProjetsTabs } from "@/components/projets/chrome";
-import { Echeancier } from "@/components/projets/Echeancier";
-import { EpicView } from "@/components/projets/EpicView";
+import { OVER, ProjetsTabs, projetsUrl } from "@/components/projets/chrome";
+import { EpicPage } from "@/components/projets/EpicPage";
+import { MyTickets } from "@/components/projets/MyTickets";
 import { Tableau } from "@/components/projets/Tableau";
-import { TicketView } from "@/components/projets/TicketView";
+import { TicketDrawer } from "@/components/projets/TicketDrawer";
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { epicKeyOf } from "@/lib/numerisk/api";
 import { openTicketPanel } from "@/lib/numerisk/panel";
 import { useNumerisk } from "@/lib/numerisk/session";
 import { setPrefs, usePageView, type PageView } from "@/lib/numerisk/tableau";
@@ -22,36 +23,42 @@ export default function ProjetsPage() {
   const isMobile = useIsMobile();
   const navigate = useNavigate();
   const location = useLocation();
-  const [params, setParams] = useSearchParams();
+  const [params] = useSearchParams();
   const remembered = usePageView();
   const asked = params.get("vue");
   const ticket = params.get("ticket");
-  const epic = params.get("epic");
-  const view: PageView = asked === "moi" || (!asked && !ticket && !epic && remembered === "moi") ? "moi" : "tableau";
+  const view: PageView = asked === "moi" || (!asked && !ticket && !params.get("epic") && remembered === "moi") ? "moi" : "tableau";
+  /** Un ticket s'ouvre par-dessus son epic, sauf depuis Mes tickets. */
+  const epic = view === "moi" ? null : (params.get("epic") ?? (ticket ? epicKeyOf(ticket) : null));
   const detail = ticket ?? epic;
   useEffect(() => {
     if (!detail) setPrefs({ view });
   }, [view, detail]);
-  const go = (next: { epic?: string | null; ticket?: string | null }) => {
-    const p = new URLSearchParams({ vue: view });
-    if (next.epic) p.set("epic", next.epic);
-    if (next.ticket) p.set("ticket", next.ticket);
-    setParams(p);
-  };
+
+  const state = location.state as { from?: unknown; over?: unknown } | null;
   // Venu d'un mail, on y retourne.
-  const from = (location.state as { from?: unknown } | null)?.from;
-  const back = detail ? () => (typeof from === "string" ? navigate(from) : go(ticket && epic ? { epic } : {})) : null;
+  const from = typeof state?.from === "string" ? state.from : null;
+  const over = state?.over === true;
+  const closeTicket = useCallback(() => {
+    if (from) navigate(from);
+    else if (over) navigate(-1);
+    else navigate(projetsUrl(view, { epic }), { replace: true });
+  }, [from, over, navigate, view, epic]);
+  const leaveEpic = useCallback(() => navigate(from ?? projetsUrl("tableau")), [from, navigate]);
+  const hrefOf = (key: string) => projetsUrl(view, { epic: view === "moi" ? null : epicKeyOf(key), ticket: key });
+  const openEpic = useCallback((key: string) => navigate(projetsUrl("tableau", { epic: key })), [navigate]);
+  const openTicket = useCallback((epicKey: string, key: string) => navigate(projetsUrl("tableau", { epic: epicKey, ticket: key }), { state: OVER }), [navigate]);
 
   useRightPanelClosed();
   useMobileTitle("Projets", detail);
-  useMobileBack(isMobile ? back : null);
-  useMobileFab(enabled && status === "connected" && !detail && { icon: Plus, label: "Nouveau ticket", onPress: () => void openTicketPanel({ mode: "create" }) });
+  useMobileBack(isMobile ? (ticket ? closeTicket : epic ? leaveEpic : null) : null);
+  useMobileFab(enabled && status === "connected" && !detail && view === "tableau" && { icon: Plus, label: "Nouveau ticket", onPress: () => void openTicketPanel({ mode: "create" }) });
 
   if (!enabled) {
     return (
       <AppShell>
         <EmptyState
-          icon={<Kanban size={24} aria-hidden />}
+          icon={<KanbanIcon size={24} aria-hidden />}
           title="Le lien avec Numérisk n'est pas activé"
           description="Ce serveur n'a pas encore d'identifiant d'application Numérisk."
         />
@@ -59,30 +66,24 @@ export default function ProjetsPage() {
     );
   }
 
-  const sheet = ticket ? (
-    <TicketView ticketKey={ticket} onOpenTicket={(key) => go({ epic, ticket: key })} onOpenEpic={(key) => go({ epic: key })} />
-  ) : epic ? (
-    <EpicView epicKey={epic} onOpenTicket={(key) => go({ epic, ticket: key })} />
-  ) : view === "moi" ? (
-    <Echeancier q="" selected={ticket} onOpen={(key) => go({ ticket: key })} />
-  ) : null;
+  const backToMail = from && !isMobile && (
+    <Button variant="ghost" className="h-7 min-h-7 gap-1.5 px-2 text-[12.5px]" onPress={() => navigate(from)}>
+      <ArrowLeft size={13} aria-hidden />
+      Revenir au mail
+    </Button>
+  );
   return (
     <AppShell>
       <div className="projets-root flex h-full min-h-0 flex-col" style={{ background: "var(--surface-0)" }}>
         <ProjetsTabs current={view} />
-        {sheet ? (
-          <div data-projets-detail className="min-h-0 flex-1 overflow-y-auto px-4 pb-24 pt-3 md:px-6 md:pb-6">
-            {back && !isMobile && (
-              <Button variant="ghost" className="-ml-2 mb-2 h-8 min-h-8 gap-1.5 px-2 text-[12.5px]" onPress={back}>
-                <ArrowLeft size={13} aria-hidden />
-                {typeof from === "string" ? "Revenir au mail" : "Retour"}
-              </Button>
-            )}
-            {sheet}
-          </div>
+        {view === "tableau" && !epic ? (
+          <Tableau isMobile={isMobile} onOpen={openEpic} onOpenTicket={openTicket} />
         ) : (
-          <Tableau isMobile={isMobile} onOpen={(key) => go({ epic: key })} onOpenTicket={(epicKey, key) => go({ epic: epicKey, ticket: key })} />
+          <div data-projets-detail className="min-h-0 flex-1 overflow-y-auto max-md:pb-24" style={{ background: "var(--surface-1)" }}>
+            {epic ? <EpicPage key={epic} epicKey={epic} isMobile={isMobile} left={backToMail} hrefOf={hrefOf} /> : <MyTickets hrefOf={hrefOf} />}
+          </div>
         )}
+        <TicketDrawer ticketKey={ticket} closeLabel={from ? "Revenir au mail" : "Fermer le ticket"} onClose={closeTicket} hrefOf={hrefOf} epicHref={(key) => projetsUrl("tableau", { epic: key })} />
       </div>
     </AppShell>
   );

@@ -11,10 +11,6 @@ export function Loading() {
   );
 }
 
-export const Nothing = ({ children }: { children: string }) => (
-  <p className="px-3 py-6 text-center text-[13px]" style={{ color: "var(--text-muted)" }}>{children}</p>
-);
-
 export const Failure = ({ error }: { error: unknown }) => (
   <p role="alert" className="px-3 py-6 text-center text-[13px]" style={{ color: "var(--color-danger)" }}>{errorText(error)}</p>
 );

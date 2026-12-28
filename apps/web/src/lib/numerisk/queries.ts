@@ -99,20 +99,28 @@ export const useBoard = () => useCached<Board>("board", fetchBoard, { staleTime:
 
 export const usePeople = (enabled = true) => useCached<Person[]>("people", fetchPeople, { enabled, staleTime: 60 * 60_000 });
 
-/** La liste d'un epic ne dit pas quelles colonnes valent « terminé » ; la fiche d'un de ses tickets, si. */
+/** La liste d'un epic ne dit ni les colonnes, ni leur ordre, ni celui des tickets ; la fiche d'un de ses tickets, si. */
 async function fetchEpicStates(key: string): Promise<EpicDetail> {
   const epic = await fetchEpic(key);
+  const seen = readCache<Board>("board")?.data.epics.find((e) => e.key === key)?.columns ?? [];
   const first = epic.tickets[0];
-  if (!first) return epic;
-  const known = new Map(readCache<Board>("board")?.data.epics.find((e) => e.key === key)?.columns?.map((c) => [c.name, c.category]));
-  if (epic.tickets.every((t) => known.has(t.column))) return { ...epic, tickets: epic.tickets.map((t) => ({ ...t, category: known.get(t.column)! })) };
-  // Sans les états, des tickets terminés passeraient pour ouverts : la lecture entière échoue, le dernier état complet reste.
-  const { siblings, columns } = await fetchTicket(first.key).catch((err: unknown) => {
+  if (!first) return { ...epic, columns: seen };
+  const read = await fetchTicket(first.key).catch((err: unknown) => {
+    // Sans les états, des tickets terminés passeraient pour ouverts : la lecture entière échoue, le dernier état complet reste.
+    if (epic.tickets.every((t) => seen.some((c) => c.name === t.column))) return null;
     throw err instanceof NumeriskError ? new NumeriskError(err.kind, `Lecture incomplète, l'état des tickets manque. ${err.message}`) : err;
   });
-  const states = new Map(siblings.map((s) => [s.id, s.category]));
-  const byColumn = new Map(columns.map((c) => [c.name, c.category]));
-  return { ...epic, tickets: epic.tickets.map((t) => ({ ...t, category: states.get(t.id) ?? byColumn.get(t.column) ?? "" })) };
+  const columns = read?.columns ?? seen;
+  const siblings = new Map(read?.siblings.map((s) => [s.id, s]));
+  const byName = new Map(columns.map((c) => [c.name, c]));
+  return {
+    ...epic,
+    columns,
+    tickets: epic.tickets.map((t) => {
+      const [sibling, column] = [siblings.get(t.id), byName.get(t.column)];
+      return { ...t, category: sibling?.category ?? column?.category ?? "", columnId: sibling?.columnId ?? column?.id ?? "", rank: sibling?.rank ?? 0 };
+    }),
+  };
 }
 
 /** `load: false` : montre le dernier état gardé, sans rien demander. */
@@ -145,9 +153,19 @@ export function refreshAfterWrite(client: QueryClient, ticketKey: string) {
     [ROOT, "ticket", ticketKey],
     [ROOT, "projet", epicKeyOf(ticketKey)],
     [ROOT, "mine"],
-    [ROOT, "board"],
   ])
     void client.invalidateQueries({ queryKey });
+  // Des centaines de Ko : relu au retour sur le tableau, pas à chaque geste.
+  void client.invalidateQueries({ queryKey: [ROOT, "board"], refetchType: "none" });
+}
+
+/** Montre dans la fiche ouverte ce qui part, sans attendre la relecture ; rend de quoi revenir en arrière. */
+export function patchTicketCache(client: QueryClient, key: string, patch: Partial<TicketDetail>): () => void {
+  const queryKey = [ROOT, "ticket", key];
+  const old = client.getQueryData<TicketDetail>(queryKey);
+  const put = (change: Partial<TicketDetail>) => client.setQueryData<TicketDetail>(queryKey, (t) => t && { ...t, ...change }, { updatedAt: client.getQueryState(queryKey)?.dataUpdatedAt });
+  put(patch);
+  return () => old && put(Object.fromEntries(Object.keys(patch).map((k) => [k, old[k as keyof TicketDetail]])));
 }
 
 /** Après la modification d'un epic : les listes et sa fiche la montrent sans relecture, et gardent leur âge. */

@@ -22,6 +22,15 @@ export function OutLink({ path, className = "", children }: { path: string; clas
   );
 }
 
+/** Ouvert depuis cette page : le tiroir se referme en revenant en arrière. */
+export const OVER = { over: true };
+export function projetsUrl(view: PageView, at: { epic?: string | null; ticket?: string | null } = {}) {
+  const p = new URLSearchParams({ vue: view });
+  if (at.epic) p.set("epic", at.epic);
+  if (at.ticket) p.set("ticket", at.ticket);
+  return `/projets?${p}`;
+}
+
 const TABS: readonly ({ label: string } & ({ view: PageView } | { path: string }))[] = [
   { label: "Tableau", view: "tableau" },
   { label: "Sprint", path: "/sprint" },
@@ -41,7 +50,7 @@ export function ProjetsTabs({ current }: { current: PageView }) {
         "view" in t ? (
           <Link
             key={t.label}
-            to={`/projets?vue=${t.view}`}
+            to={projetsUrl(t.view)}
             aria-current={t.view === current ? "page" : undefined}
             className={base}
             style={t.view === current ? { color: "var(--projets-lien)", borderColor: "var(--accent)" } : { color: "var(--text-secondary)", borderColor: "transparent" }}

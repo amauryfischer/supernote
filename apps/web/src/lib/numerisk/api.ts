@@ -447,7 +447,5 @@ export const commentTicket = (id: string, text: string) => call("commenter_ticke
 
 /** Adresse d'un écran de /admin/projets dans Numérisk. */
 export const webUrl = (path = "") => `${numeriskConfig()?.appUrl ?? ""}/admin/projets${path}`;
-const webBase = () => webUrl("/epics/");
 export const epicKeyOf = (ticketKey: string) => ticketKey.split("-").slice(0, 2).join("-");
-export const epicUrl = (key: string) => webBase() + key;
-export const ticketUrl = (key: string) => `${webBase()}${epicKeyOf(key)}?ticket=${key}`;
+export const epicUrl = (key: string) => webUrl(`/epics/${key}`);

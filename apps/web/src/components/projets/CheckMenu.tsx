@@ -12,13 +12,16 @@ export interface CheckOption {
   icon?: ReactNode;
 }
 
+/** Case vide : son contour se perdrait sur fond blanc. */
+export const BOX = "[&:not([data-selected])_[data-slot=checkbox-control]]:shadow-[inset_0_0_0_1px_var(--text-muted)]";
+
 const flip = (list: readonly string[], id: string) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
 
 export function CheckGroup({ label, options, value, onChange }: { label: string; options: readonly CheckOption[]; value: readonly string[]; onChange: (ids: string[]) => void }) {
   return (
     <div role="group" aria-label={label} className="flex flex-col">
       {options.map((o) => (
-        <Checkbox key={o.id} isSelected={value.includes(o.id)} onChange={() => onChange(flip(value, o.id))} className="min-h-11 min-w-0 px-2 md:min-h-8 [&:not([data-selected])_[data-slot=checkbox-control]]:shadow-[inset_0_0_0_1px_var(--text-muted)]">
+        <Checkbox key={o.id} isSelected={value.includes(o.id)} onChange={() => onChange(flip(value, o.id))} className={`min-h-11 min-w-0 px-2 md:min-h-8 ${BOX}`}>
           <span className="flex min-w-0 items-center gap-2 text-[15px] md:text-[13px]">
             {o.icon}
             <span className="truncate">{o.label}</span>
