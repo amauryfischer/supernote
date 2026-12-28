@@ -874,9 +874,13 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
     setReplyBody(next.body);
     if (opts.edit) pendingCursorRef.current = next.cursor;
   };
-  const leaveGrid = () => {
+  // Le curseur se pose après un rendu, que `setReplyOpen` ne provoque pas quand la réponse est déjà dépliée.
+  const [, setGridExits] = useState(0);
+  const leaveGrid = (typed = "") => {
     pendingCursorRef.current = -1;
     setReplyOpen(true);
+    setReplyBody((prev) => prev + typed);
+    setGridExits((n) => n + 1);
   };
   // Créneaux libres pour les questions de date : seulement si l'agenda local est synchronisé
   // (sans calendrier connu, « libre » ne serait pas vérifié).
