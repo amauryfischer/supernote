@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, forwardRef, useImperativeHandle, type ComponentProps, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { spanLabel } from "@/lib/mail-age";
-import { ArrowSquareOut, Plus, X, PaperPlaneTilt, Quotes, Paperclip, Star, Envelope, ArrowBendUpRight, Sparkle, MagicWand, ArrowsClockwise, CaretUp, DotsThreeVertical, Copy, Image as ImageIcon, SpeakerSlash, UserMinus, UserPlus, WarningCircle, ShareNetwork, ArrowBendUpLeft, ArrowBendDoubleUpLeft, FilePlus, ListChecks, Database, CaretRight, NotePencil, PencilSimple, HighlighterCircle, Kanban, Snowflake, WarningOctagon } from "@phosphor-icons/react";
+import { ArrowSquareOut, Plus, X, PaperPlaneTilt, Quotes, Paperclip, Star, Envelope, ArrowBendUpRight, Sparkle, MagicWand, ArrowsClockwise, CaretUp, DotsThreeVertical, Copy, Image as ImageIcon, SpeakerSlash, UserMinus, UserPlus, WarningCircle, ShareNetwork, ArrowBendUpLeft, ArrowBendDoubleUpLeft, FilePlus, ListChecks, Database, CaretRight, NotePencil, PencilSimple, HighlighterCircle, Kanban, WarningOctagon } from "@phosphor-icons/react";
 import { ThreadAnnotations, ThreadHighlights, type AnnotationEditing } from "./ThreadAnnotations";
 import { useMailAnnotations } from "./useMailAnnotations";
 import { Spinner, Popover } from "@heroui/react";
@@ -295,10 +295,6 @@ interface EmailThreadViewProps {
    * désactive le composeur inline au profit d'un lien « Ouvrir dans Gmail ».
    */
   embedded?: boolean;
-  /** Dans le Tunnel : il porte Fait / Pas maintenant, et recouvre la barre du bas mobile (actions gardées dans la vue). */
-  tunnel?: boolean;
-  /** Fil froid (lib/cooling) : la braise du dernier message s'éteint, comme dans la liste. */
-  cold?: boolean;
   /** Appelé après un triage réussi (Done/Archive/Snooze) — l'appelant retire le fil de la liste. */
   onTriaged?: (action: TriageAction) => void;
   /**
@@ -371,8 +367,6 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
       selfEmail,
       enableShortcuts = true,
       embedded = false,
-      tunnel = false,
-      cold = false,
       onTriaged,
       onTriage,
       canTriage,
@@ -665,7 +659,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   });
   const isMobile = useIsMobile();
   // Sur téléphone, les actions du fil prennent la place de la nav du bas (au pouce).
-  const bottomSlot = useMobileBottomBar(isMobile && !embedded && !tunnel && !frame);
+  const bottomSlot = useMobileBottomBar(isMobile && !embedded && !frame);
   const inBottomBar = (node: ReactNode) => (bottomSlot ? createPortal(node, bottomSlot) : node);
   // Mobile, clavier ouvert depuis la réponse : le composeur couvre la zone visible
   // au-dessus du clavier, jusqu'à ce qu'il se referme (pas au blur : un tap sur
@@ -2447,7 +2441,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
     // que le composeur de réponse (spacer `flex-1` + sticky ci-dessous) soit
     // poussé EN BAS du panneau même quand le fil est court. En embed (bloc note)
     // : hauteur naturelle, pas de composeur.
-    <div className={`flex flex-col gap-2${embedded || tunnel ? "" : " min-h-full"}`}>
+    <div className={`flex flex-col gap-2${embedded ? "" : " min-h-full"}`}>
       {/* En-tête (sujet + actions + labels) ÉPINGLÉ en haut du panneau dès md.
           Sur téléphone, l'en-tête entier mangerait un tiers de l'écran : il se
           dissout (`contents`) et seule la rangée d'actions reste épinglée.
@@ -2456,7 +2450,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
           passent DERRIÈRE. Pas en embed. */}
       <div
         className={`flex flex-col gap-1.5${
-          embedded ? "" : ` -mx-4 border-b px-4 pb-1.5 ${tunnel ? "pt-5" : "pt-1"} max-md:contents md:sticky md:top-0 md:z-10`
+          embedded ? "" : " -mx-4 border-b px-4 pb-1.5 pt-1 max-md:contents md:sticky md:top-0 md:z-10"
         }`}
         style={
           embedded
@@ -2487,7 +2481,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
             )}
             {annotation?.title || subject ? (
               <h2
-                className={`line-clamp-2 min-w-0 flex-1 font-semibold ${tunnel ? "text-[19px] leading-tight tracking-[-0.015em] md:text-[22px]" : "text-base md:truncate"}${bottomSlot ? " max-md:sr-only" : ""}`}
+                className={`line-clamp-2 min-w-0 flex-1 text-base font-semibold md:truncate${bottomSlot ? " max-md:sr-only" : ""}`}
                 style={{ color: "var(--text-primary)" }}
               >
                 {annotation?.title || subject}
@@ -2541,7 +2535,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
                 </Button>
               </Tooltip>
             )}
-            {clientId && !tunnel && (
+            {clientId && (
               <TriageBar clientId={clientId} threadId={thread.id} onTriaged={onTriaged} onTriage={onTriage} can={can} />
             )}
             {moreMenu}
@@ -2646,7 +2640,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
       {summaryBlock}
 
       {tourBlock}
-      <ThreadTrunk {...feed} cold={cold} />
+      <ThreadTrunk {...feed} />
 
       {afterThread}
 
@@ -2969,7 +2963,7 @@ export function useOpenMessages({ messages, highlights = [], focus }: Pick<Threa
   return { open, toggle, openAll: () => setOpen(new Set(messages.map((m) => m.id))), listRef, marksOf };
 }
 
-function ThreadTrunk({ messages, selfEmail, clientId, forwardNotes, highlights, onHighlight, onTicket, focus, cold = false }: ThreadFeedProps & { cold?: boolean }) {
+function ThreadTrunk({ messages, selfEmail, clientId, forwardNotes, highlights, onHighlight, onTicket, focus }: ThreadFeedProps) {
   const { open, toggle: toggleMessage, openAll, listRef, marksOf } = useOpenMessages({ messages, highlights, focus });
   const closed = messages.filter((m) => !open.has(m.id)).length;
   const lastMine = messages.length > 0 && classifyBubble(messages[messages.length - 1]!.from.email, selfEmail) === "mine";
@@ -2988,10 +2982,9 @@ function ThreadTrunk({ messages, selfEmail, clientId, forwardNotes, highlights, 
           </span>
           <span className="flex items-baseline gap-2 text-[11px]">
             <span
-              className="inline-flex items-center gap-1 text-[15px] font-semibold"
+              className="text-[15px] font-semibold"
               style={{ color: lastMine ? "var(--text-secondary)" : "var(--sn-ember-ink)" }}
             >
-              {cold && <Snowflake size={12} weight="bold" className="sn-frost" aria-label="Froid" />}
               {idle || "—"}
             </span>
             {messages.length > 1 &&

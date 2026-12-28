@@ -10,7 +10,7 @@ import { sendDescription, ticketsTitled } from "@/lib/numerisk/actions";
 import { PRIORITIES, createTicket, fetchTicket } from "@/lib/numerisk/api";
 import { blankDraft, loadDraft, rememberChoices, saveDraft, type TicketDraft } from "@/lib/numerisk/draft";
 import { linkTicket, refreshLinks } from "@/lib/numerisk/links";
-import { TwinError, finishSend, pendingSend, sendLock, sendOnce } from "@/lib/numerisk/once";
+import { TwinError, dropSend, finishSend, pendingSend, sendLock, sendOnce, settleLeft } from "@/lib/numerisk/once";
 import type { PanelThread } from "@/lib/numerisk/panel";
 import { refreshAfterWrite, useEpic, useEpics, usePeople } from "@/lib/numerisk/queries";
 import { useNumerisk } from "@/lib/numerisk/session";
@@ -71,16 +71,21 @@ export function TicketForm({
     return { ...(saved ?? blankDraft()), ...(!saved || typed ? { title } : {}), ...chosen };
   });
   const latest = useRef(draft);
-  const [phase, setPhase] = useState<"idle" | "pending" | "success">("idle");
+  const [phase, setPhase] = useState<"idle" | "pending" | "abandon" | "success">("idle");
+  const [abandoned, setAbandoned] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const busy = useRef(false);
 
   const change = (patch: Partial<TicketDraft>) => {
     latest.current = { ...latest.current, ...patch };
     setDraft(latest.current);
-    saveDraft(draftId, latest.current);
     setError(null);
     setTwin(null);
+    try {
+      saveDraft(draftId, latest.current);
+    } catch {
+      /* stockage plein : l'envoi le dira */
+    }
   };
 
   // « Léa > script… » : la personne ne se lit qu'une fois la liste arrivée, et jamais par-dessus une saisie.
@@ -139,9 +144,9 @@ export function TicketForm({
     setError(null);
     const d = latest.current;
     const title = d.title.trim();
-    // Gardé avant l'envoi : c'est lui que « Vérifier » reprendra après un rechargement.
-    saveDraft(draftId, d);
     try {
+      // Gardé avant l'envoi : c'est lui que « Vérifier » reprendra après un rechargement.
+      saveDraft(draftId, d);
       if (choice === "twin" && twin) {
         await conclude(twin);
         succeed(twin, false);
@@ -178,6 +183,39 @@ export function TicketForm({
             : errorText(err),
       );
     }
+  };
+
+  // Abandonner plus tôt laisserait renvoyer un ticket que Numérisk est encore en train de créer.
+  const [now, setNow] = useState(Date.now);
+  const wait = pending && !pending.key ? Math.ceil(settleLeft(pending.at, now) / 1000) : 0;
+  useEffect(() => {
+    if (!wait) return undefined;
+    const timer = window.setTimeout(() => setNow(Date.now()), 1000);
+    return () => window.clearTimeout(timer);
+  }, [wait, now]);
+
+  const abandon = async () => {
+    if (busy.current || !pending) return;
+    busy.current = true;
+    setPhase("abandon");
+    setError(null);
+    try {
+      const key = await sendLock(slot, async () => {
+        const made = await dropSend(slot, () => ticketsTitled(pending.scope, pending.text));
+        if (made) {
+          await conclude(made);
+          finishSend(slot);
+        }
+        return made;
+      });
+      if (key) return succeed(key, !thread);
+      setPending(null);
+      setAbandoned(true);
+    } catch (err) {
+      setError(`Envoi gardé, impossible de savoir s'il est arrivé : ${errorText(err)}`);
+    }
+    busy.current = false;
+    setPhase("idle");
   };
 
   const locked = phase !== "idle" || pending !== null;
@@ -327,6 +365,12 @@ export function TicketForm({
             Recherche du ticket chez Numérisk, 30 s au plus…
           </p>
         )}
+        {abandoned && phase !== "success" && (
+          <p role="alert" className="flex items-start gap-1.5 text-[13px]" style={{ color: "var(--color-danger)" }}>
+            <WarningCircle size={15} aria-hidden className="mt-0.5 shrink-0" />
+            <span>Envoi abandonné. Un ticket a pu être créé chez Numérisk : regarde là-bas avant d'en créer un autre.</span>
+          </p>
+        )}
         {(error || pending) && phase === "idle" && (
           <p role="alert" className="flex items-start gap-1.5 text-[13px]" style={{ color: "var(--color-danger)" }}>
             <WarningCircle size={15} aria-hidden className="mt-0.5 shrink-0" />
@@ -343,6 +387,17 @@ export function TicketForm({
             <Kbd>{MOD_KEY}</Kbd>
             <Kbd>↵</Kbd> {!twin ? "pour envoyer" : thread ? "pour lier" : "pour ouvrir"}
           </span>
+          {pending && (phase === "idle" || phase === "abandon") && (
+            <Button
+              variant="ghost"
+              className="tabular-nums max-md:h-11 max-md:w-full"
+              isDisabled={wait > 0 || phase !== "idle"}
+              onPress={() => void abandon()}
+            >
+              {phase === "abandon" && <FeedbackIcon state="pending" size={15} idle={null} />}
+              {phase === "abandon" ? "Dernière vérification…" : wait ? `Abandonner dans ${wait} s` : "Abandonner cet envoi"}
+            </Button>
+          )}
           {twin && (
             <Button
               variant="secondary"
