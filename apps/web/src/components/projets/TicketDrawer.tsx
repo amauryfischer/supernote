@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { ArrowCounterClockwise, X } from "@phosphor-icons/react";
 import { Button, Checkbox, DrawerBackdrop, DrawerContent, DrawerDialog, DrawerRoot, EmptyState, Input, Skeleton, Textarea } from "@supernote/ui";
 import { formatDateFull } from "@/lib/dateFormat";
@@ -18,7 +18,7 @@ import { MailLinks } from "./MailLinks";
 import { PickField } from "./PickField";
 import { BOX } from "./CheckMenu";
 import { ConnectNotice, Freshness, errorText, isoDay } from "./bits";
-import { OVER, OutLink } from "./chrome";
+import { OutLink } from "./chrome";
 import { CATEGORY_NAMES, CategoryMark, Initials } from "./epicCells";
 import { Choose, DateField, FollowSection, HEADING, Labeled, PersonSelect, PrioritySelect } from "./fields";
 
@@ -63,6 +63,8 @@ export function TicketDrawer({ ticketKey, closeLabel, onClose, ...nav }: Nav & {
 }
 
 function Body({ ticketKey, closeLabel, onClose, ...nav }: Nav & { ticketKey: string; closeLabel: string; onClose: () => void }) {
+  // D'un ticket à l'autre, fermer ramène toujours là d'où l'on est venu.
+  const { state } = useLocation();
   const query = useTicket(ticketKey);
   const ticket = query.data;
   const missing = query.error instanceof NumeriskError && query.error.kind === "missing";
@@ -80,7 +82,7 @@ function Body({ ticketKey, closeLabel, onClose, ...nav }: Nav & { ticketKey: str
           {ticket && ancestors(ticket).map((a) => (
             <span key={a.id} className="flex items-center gap-1">
               <span aria-hidden>›</span>
-              <Link to={nav.hrefOf(a.key)} replace state={OVER} title={a.title} className={crumb}>{a.key}</Link>
+              <Link to={nav.hrefOf(a.key)} replace state={state} title={a.title} className={crumb}>{a.key}</Link>
             </span>
           ))}
           <span aria-hidden>›</span>
@@ -368,6 +370,7 @@ function MoveNote({ move }: { move: ReturnType<typeof useTicketMove> }) {
 }
 
 function Children({ ticket, hrefOf, canEdit }: { ticket: TicketDetail; hrefOf: Nav["hrefOf"]; canEdit: boolean }) {
+  const { state } = useLocation();
   const id = useId();
   const quick = useQuickTicket(`sous.${ticket.key}`);
   const [adding, setAdding] = useState(Boolean(quick.title));
@@ -386,7 +389,7 @@ function Children({ ticket, hrefOf, canEdit }: { ticket: TicketDetail; hrefOf: N
               <CategoryMark category={c.category} />
               <span className="sr-only">{CATEGORY_NAMES[c.category]}</span>
               <span className="text-xs tabular-nums" style={{ color: "var(--text-secondary)" }}>{c.key}</span>
-              <Link to={hrefOf(c.key)} replace state={OVER} className="min-w-0 flex-1 truncate font-medium hover:text-[var(--projets-lien)] hover:underline max-md:py-2">{c.title}</Link>
+              <Link to={hrefOf(c.key)} replace state={state} className="min-w-0 flex-1 truncate font-medium hover:text-[var(--projets-lien)] hover:underline max-md:py-2">{c.title}</Link>
               {c.assignee && <span title={c.assignee}><Initials name={c.assignee} /></span>}
             </li>
           ))}
@@ -431,6 +434,7 @@ function Children({ ticket, hrefOf, canEdit }: { ticket: TicketDetail; hrefOf: N
 const SEARCH_MS = 350;
 
 function Blockers({ ticket, hrefOf, canEdit, run }: { ticket: TicketDetail; hrefOf: Nav["hrefOf"]; canEdit: boolean; run: ReturnType<typeof useTicketWrites>["run"] }) {
+  const { state } = useLocation();
   const id = useId();
   const [typed, setTyped] = useState("");
   const [q, setQ] = useState("");
@@ -448,7 +452,7 @@ function Blockers({ ticket, hrefOf, canEdit, run }: { ticket: TicketDetail; href
       <li key={b.id} className={LINE} style={border}>
         <CategoryMark category={b.category} />
         <span className="sr-only">{CATEGORY_NAMES[b.category]}</span>
-        <Link to={hrefOf(b.key)} replace state={OVER} className={`min-w-0 flex-1 truncate hover:text-[var(--projets-lien)] hover:underline max-md:py-2 ${done ? "line-through" : "font-medium"}`} style={done ? { color: "var(--text-muted)" } : undefined}>
+        <Link to={hrefOf(b.key)} replace state={state} className={`min-w-0 flex-1 truncate hover:text-[var(--projets-lien)] hover:underline max-md:py-2 ${done ? "line-through" : "font-medium"}`} style={done ? { color: "var(--text-muted)" } : undefined}>
           <span className="mr-1.5 text-xs tabular-nums" style={{ color: "var(--text-secondary)" }}>{b.key}</span>
           {b.title}
         </Link>
