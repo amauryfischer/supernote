@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { ArrowLeft, Kanban, MagnifyingGlass, Plus, X } from "@phosphor-icons/react";
 import { Button, EmptyState, Input } from "@supernote/ui";
-import { AppShell, useMobileBack, useMobileFab, useMobileTitle } from "@/components/shell";
+import { AppShell, useMobileBack, useMobileFab, useMobileTitle, useRightPanelClosed } from "@/components/shell";
 import { ConnectNotice, Freshness, isoDay } from "@/components/projets/bits";
 import { Echeancier } from "@/components/projets/Echeancier";
 import { EpicBoard } from "@/components/projets/EpicBoard";
@@ -76,6 +76,7 @@ export default function ProjetsPage() {
     go({ vue: id });
   };
 
+  useRightPanelClosed();
   useMobileTitle("Projets", detail);
   useMobileBack(isMobile ? back : null);
   useMobileFab(

@@ -29,7 +29,7 @@ const urgencyRank = (e: EpicItem) => rank(URGENCIES.map((u) => u.key), e.urgency
 
 export const COLUMNS: readonly Column[] = [
   { id: "key", label: "ID", width: 112, sort: (e) => e.key },
-  { id: "title", label: "Epic", width: 412, sort: (e) => e.title.toLowerCase() },
+  { id: "title", label: "Epic", width: 340, sort: (e) => e.title.toLowerCase() },
   { id: "status", label: "Statut", width: 116, sort: (e) => rank(STATUSES, e.status) },
   { id: "owners", label: "Porteur(s)", width: 160, sort: (e) => e.owners[0]?.toLowerCase() || null },
   { id: "urgency", label: "Urgence", width: 104, sort: urgencyRank },

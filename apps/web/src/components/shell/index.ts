@@ -12,6 +12,7 @@ export {
   useMobileHeaderActions,
   useMobileBack,
   useMobileBottomBar,
+  useRightPanelClosed,
   type MobileFabConfig,
   type MobileHeaderAction,
   type ColumnEditorState,
