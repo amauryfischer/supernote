@@ -1,3 +1,5 @@
+import { isAiOn } from "@/lib/ai/ai-runtime";
+
 /**
  * RAG helpers — pure functions for embedding, similarity, and streaming chat.
  * No React deps. Calls Ollama directly from the browser.
@@ -19,6 +21,7 @@ export async function embedQuery(
   host: string,
   model: string,
 ): Promise<number[]> {
+  if (!isAiOn()) throw new Error("IA coupée dans les réglages.");
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), REQUEST_TIMEOUT_MS);
   try {

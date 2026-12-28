@@ -21,6 +21,7 @@ import {
   type OllamaProbeResult,
 } from "@/hooks/useAutoTitle";
 import { AUTO_TAG_ENABLED_KEY } from "@/hooks/useAutoTag";
+import { isAiOn, setAiOn } from "@/lib/ai/ai-runtime";
 import { AI_MARGINS_ENABLED_KEY, isAiMarginsEnabled } from "@/lib/ai/blockComments";
 import { INBOX_SORT_ENABLED_KEY, isInboxSortEnabled } from "@/lib/ai/inboxSort";
 
@@ -129,6 +130,7 @@ export function IaOllamaTab() {
   // Marges IA — opt-out : la clé n'existe pas tant que l'utilisateur n'a rien
   // coupé, donc « absent » vaut activé.
   const [aiMargins, setAiMargins] = useState(true);
+  const [aiOn, setAiOnState] = useState(isAiOn);
   useEffect(() => {
     setAiMargins(isAiMarginsEnabled());
   }, []);
@@ -504,10 +506,13 @@ export function IaOllamaTab() {
           </div>
         )}
 
-        <SettingRow label="Activer l'IA" description="Active ou desactive tous les modules IA">
+        <SettingRow label="Activer l'IA" description="Coupé : Supernote n'appelle jamais Ollama. Allumé : les modules ci-dessous peuvent charger le modèle en mémoire.">
           <ToggleSwitch
-            checked={ia.autoTagging || ia.autoClassify}
-            onChange={(v) => updateIa({ autoTagging: v, autoClassify: v })}
+            checked={aiOn}
+            onChange={(v) => {
+              setAiOn(v);
+              setAiOnState(v);
+            }}
           />
         </SettingRow>
 

@@ -19,6 +19,7 @@
  */
 
 import { createOllamaClient } from "@supernote/ai";
+import { isAiOn } from "@/lib/ai/ai-runtime";
 import { getAiSettings } from "@/lib/ai/settings";
 import {
   embedQuery,
@@ -93,12 +94,12 @@ const MIN_NOTE_SIMILARITY = 0.3;
 // ── Gate de configuration ───────────────────────────────────────────────────
 
 /**
- * Vrai si l'IA locale est configurée (baseUrl + model non vides). L'UI gate
+ * Vrai si l'IA locale est allumée et configurée (baseUrl + model non vides). L'UI gate
  * l'affichage des features IA dessus : pas de configuration → pas de boutons IA.
  */
 export function isAiConfigured(): boolean {
   const { baseUrl, model } = getAiSettings();
-  return Boolean(baseUrl && baseUrl.trim() && model && model.trim());
+  return isAiOn() && Boolean(baseUrl && baseUrl.trim() && model && model.trim());
 }
 
 // ── Helpers de sérialisation (purs) ─────────────────────────────────────────
@@ -460,6 +461,7 @@ export function parseActionsResponse(raw: string): { text: string }[] {
  * que si `isAiConfigured()` est vrai, mais on double-garde ici).
  */
 function buildClient(): ReturnType<typeof createOllamaClient> {
+  if (!isAiOn()) throw new Error("IA coupée. Rallume-la dans Réglages → IA & Ollama.");
   const { baseUrl, model } = getAiSettings();
   if (!baseUrl?.trim() || !model?.trim()) {
     throw new Error(

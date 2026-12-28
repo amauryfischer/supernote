@@ -17,7 +17,7 @@ import { useCallback, useState } from "react";
 import { CaretRight, FolderPlus, FolderSimple } from "@phosphor-icons/react";
 import { Button, Input, Tooltip, useToast } from "@supernote/ui";
 import { trpc } from "@/lib/trpc/client";
-import { AI_MOBILE_NOTICE } from "./ai-runtime";
+import { aiPausedNotice } from "./ai-runtime";
 import { cleanUserFolderName } from "./inboxSort";
 import {
   type InboxSortStatus,
@@ -246,7 +246,7 @@ export function inboxSortStatusLabel(status: InboxSortStatus): string {
     case "disabled":
       return "Tri automatique désactivé";
     case "mobile":
-      return AI_MOBILE_NOTICE;
+      return aiPausedNotice();
     case "hidden":
       return "En pause : onglet en arrière-plan";
     case "no-worker":
