@@ -227,7 +227,7 @@ const Board = memo(function Board({ prefs, lead, isMobile, epicKey, ticketKey, o
         </div>
         <div className="px-3 pt-2 empty:hidden"><ConnectNotice /></div>
         {body ?? <EpicCards {...shared} epics={epics} />}
-        <div className="shrink-0 border-t px-3 py-1.5 pr-20 text-[12.5px] empty:hidden" style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}><EditNote canEdit={canEdit} errors={!rows.some((r) => r.id === last?.change.epicKey)} /></div>
+        <div className="shrink-0 border-t px-3 py-1.5 pr-20 text-[12.5px] empty:hidden" style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}>{!editing && <EditNote canEdit={canEdit} errors={!rows.some((r) => r.id === last?.change.epicKey)} />}</div>
         <MobileSheet isOpen={sheet} onClose={() => setSheet(false)} title="Filtres et tri" size="lg">
           <div className="flex flex-col gap-5">
             <div className="flex flex-wrap items-center gap-2">

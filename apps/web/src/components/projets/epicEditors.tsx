@@ -89,11 +89,8 @@ function PickList({
     else if (e.key === "Enter") {
       if (multiple && (e.ctrlKey || e.metaKey)) onSubmit([...picked], 0);
       else if (hit) press(hit.id);
-    } else if (e.key === "Tab") {
-      // Le piège à focus de React Aria écoute plus haut : il sauterait « Ne pas terminer » pour l'envoi.
-      e.stopPropagation();
-      onSubmit(multiple ? [...picked] : hit && (seed || active !== first) ? [hit.id] : [...selected], tabMove(e));
-    } else if (!multiple && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    } else if (e.key === "Tab") onSubmit(multiple ? [...picked] : hit && (seed || active !== first) ? [hit.id] : [...selected], tabMove(e));
+    else if (!multiple && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
       const next = starting(e.key, active + 1);
       if (next >= 0) setActive(next);
     } else return;
@@ -316,20 +313,21 @@ const DONE_HINT = `Envoie un mail ${MAIL_TO}.`;
 export function FieldEditor({ epic, field, seed, onDone, onCancel }: { epic: EpicItem; field: EpicField; seed?: string; onDone: (move: Move) => void; onCancel: () => void }) {
   // Figé à l'ouverture : une relecture pendant la saisie ne doit pas passer pour ce qu'on avait sous les yeux.
   const [start] = useState(epic);
-  const [finishing, setFinishing] = useState<Move | null>(null);
+  const [finishing, setFinishing] = useState(false);
   const save = useSaveField(start, field, onDone);
   if (field === "title") return <TitleEditor epic={start} onSubmit={(v, move) => save(start.title, v, move)} onCancel={() => onCancel()} />;
   if (field === "ownerIds") return <OwnersEditor epic={start} seed={seed} onSubmit={save} onCancel={onCancel} />;
   const value = start[field] ?? "";
   if (field === "targetEnd") return <DateEditor label={FIELD_LABEL[field]} value={value} onSubmit={(v, move) => save(value, v, move)} onCancel={onCancel} />;
-  if (finishing !== null)
+  if (finishing)
     return (
       <MailConfirm
         text={`Terminer ${start.key} envoie un mail ${MAIL_TO}. Annuler ne le rattrapera pas.`}
         stay="Ne pas terminer"
+        to={MAIL_TO}
         go="Terminer et envoyer le mail"
         onStay={onCancel}
-        onGo={() => save(value, "TERMINE", finishing)}
+        onGo={() => save(value, "TERMINE", 0)}
       />
     );
   const options =
@@ -338,7 +336,12 @@ export function FieldEditor({ epic, field, seed, onDone, onCancel }: { epic: Epi
       : field === "urgency"
         ? URGENCY_OPTIONS
         : PRIORITY_OPTIONS;
-  const submit = ([v = value]: string[], move: Move) => (sendsMail({ field, from: value, to: v }) ? setFinishing(move) : save(value, v, move));
+  const submit = ([v = value]: string[], move: Move) => {
+    if (!sendsMail({ field, from: value, to: v })) save(value, v, move);
+    // Tab passe à la case suivante : il ne vaut jamais « Terminé ».
+    else if (move) onDone(move);
+    else setFinishing(true);
+  };
   return <PickList label={FIELD_LABEL[field]} options={options} selected={[value]} seed={seed} onSubmit={submit} onCancel={onCancel} />;
 }
 

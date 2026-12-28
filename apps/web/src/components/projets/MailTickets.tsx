@@ -10,7 +10,7 @@ import { usePendingSend } from "@/lib/numerisk/once";
 import { openTicketPanel } from "@/lib/numerisk/panel";
 import { useNumerisk } from "@/lib/numerisk/session";
 import { shortcutKey } from "@/lib/mail-shortcuts";
-import { ConnectNotice, DoneNotice, TicketKey } from "./bits";
+import { ConnectNotice, TicketKey } from "./bits";
 import { LinkedTicket } from "./LinkedTicket";
 import { useCitedTickets } from "./useCitedTickets";
 
@@ -69,7 +69,6 @@ export function MailTickets({
           </Button>
         </div>
       )}
-      {links.length > 0 && !allDone && status === "connected" && <DoneNotice />}
       {links.length > 0 && status === "expired" && <ConnectNotice compact />}
       {cited.map((t) => (
         <div key={t.key} className="flex min-w-0 items-center gap-2 py-0.5 pl-2 pr-1 text-[13px]">

@@ -17,7 +17,7 @@ import type { TicketPanelTarget } from "@/lib/numerisk/panel";
 import { useMyTickets, useTicketSearch } from "@/lib/numerisk/queries";
 import { useNumerisk } from "@/lib/numerisk/session";
 import { matches, ticketKeys, withoutMentions } from "@/lib/numerisk/text";
-import { ConnectNotice, DoneNotice, StateIcon, TicketKey, errorText } from "./bits";
+import { ConnectNotice, StateIcon, TicketKey, errorText } from "./bits";
 import { LinkedTicket } from "./LinkedTicket";
 import { TicketForm } from "./TicketForm";
 import { useCitedTickets } from "./useCitedTickets";
@@ -236,7 +236,6 @@ function Body({ target, onClose }: { target: TicketPanelTarget; onClose: () => v
             {linked.map((l) => (
               <LinkedTicket key={l.key} link={l} onLeave={onClose} autoFocusDone={focusDone && l === toFinish} />
             ))}
-            {toFinish && <DoneNotice />}
           </section>
         )}
         {target.mode === "done" && !toFinish && !q && (
@@ -266,7 +265,8 @@ export function TicketPanel({ target, onClose }: { target: TicketPanelTarget; on
   useEffect(() => {
     // En capture : l'infobulle du bouton focalisé avalerait Échap, et le bouton resterait armé sous la touche suivante.
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || document.activeElement?.getAttribute("aria-expanded") === "true") return;
+      const at = document.activeElement;
+      if (e.key !== "Escape" || at?.getAttribute("aria-expanded") === "true" || at?.closest("[data-mail-confirm]")) return;
       e.stopPropagation();
       onClose();
     };

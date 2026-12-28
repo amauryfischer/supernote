@@ -326,7 +326,7 @@ export const MAIL_SHORTCUTS: MailBinding[] = [
     id: "ticketDone",
     keys: [["y"]],
     display: "y",
-    label: "Ticket Numérisk : terminer (puis ↵)",
+    label: "Ticket Numérisk : terminer (avec confirmation)",
     group: "Triage",
     contexts: ALL,
   },

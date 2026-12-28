@@ -24,6 +24,7 @@ export function EditNote({ canEdit, keys = false, errors = true }: { canEdit: bo
     return (
       <MailConfirm
         row
+        to={MAIL_TO}
         text={`${asking.epicKey} : remettre « ${valueLabel("status", asking.from)} » envoie un mail ${MAIL_TO}.`}
         stay={`Laisser « ${valueLabel("status", asking.to)} »`}
         go="Remettre et envoyer le mail"

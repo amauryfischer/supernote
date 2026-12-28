@@ -9,6 +9,7 @@ import { useTicketMove } from "@/lib/numerisk/actions";
 import { setLinkOff, type TicketLink } from "@/lib/numerisk/links";
 import { useTicket } from "@/lib/numerisk/queries";
 import { NumeriskError, useNumerisk } from "@/lib/numerisk/session";
+import { MailConfirm } from "./MailConfirm";
 import { StateIcon, TicketKey } from "./bits";
 
 /** Ticket lié à un mail : son état, le terminer (ou annuler), l'ouvrir, le délier. */
@@ -101,6 +102,7 @@ export function LinkedTicket({
           </Button>
         </Tooltip>
       </div>
+      {move.asking && <div className="px-2 pb-1"><MailConfirm row {...move.asking} /></div>}
       {move.finished && (
         <p ref={sentRef} role="status" tabIndex={-1} className="px-2 pb-1 text-xs outline-none" style={{ color: "var(--text-muted)" }}>
           Terminé, le mail est parti : Annuler ne le rattrape pas.

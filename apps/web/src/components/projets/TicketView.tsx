@@ -13,6 +13,7 @@ import { loadText, saveText } from "@/lib/numerisk/draft";
 import { useTicketMails } from "@/lib/numerisk/links";
 import { refreshAfterWrite, useTicket } from "@/lib/numerisk/queries";
 import { NumeriskError, useNumerisk } from "@/lib/numerisk/session";
+import { MailConfirm } from "./MailConfirm";
 import { MailLinks } from "./MailLinks";
 import { Trame } from "./Trame";
 import { DueDate, Freshness, StateIcon, TicketKey, errorText } from "./bits";
@@ -65,7 +66,7 @@ function Columns({ ticket }: { ticket: TicketDetail }) {
               aria-pressed={current}
               isDisabled={move.isPending || status !== "connected"}
               className="h-10 min-h-10 gap-1.5 px-2.5 text-[13px] md:h-8 md:min-h-8"
-              onPress={() => !current && move.move(c.id)}
+              onPress={() => !current && move.move(c)}
             >
               <StateIcon category={c.category} />
               {c.name}
@@ -79,12 +80,9 @@ function Columns({ ticket }: { ticket: TicketDetail }) {
           </Button>
         )}
       </div>
+      {move.asking && <MailConfirm row {...move.asking} />}
       {move.error && <p role="alert" className="text-xs" style={{ color: "var(--color-danger)" }}>{move.error}</p>}
-      {ticket.category !== "TERMINE" ? (
-        <p className="text-xs" style={{ color: "var(--text-muted)" }}>« Terminé » envoie un mail aux porteurs du projet et aux abonnés du ticket.</p>
-      ) : (
-        move.finished && <p role="status" className="text-xs" style={{ color: "var(--text-muted)" }}>Le mail est parti : Annuler ne le rattrape pas.</p>
-      )}
+      {ticket.category === "TERMINE" && move.finished && <p role="status" className="text-xs" style={{ color: "var(--text-muted)" }}>Le mail est parti : Annuler ne le rattrape pas.</p>}
     </div>
   );
 }
@@ -209,7 +207,7 @@ export function TicketView({ ticketKey, onOpenTicket, onOpenEpic }: { ticketKey:
             Ouvrir dans Numérisk
           </Button>
         </div>
-        <Columns ticket={ticket} />
+        <Columns key={ticket.key} ticket={ticket} />
       </header>
 
       <Trame tickets={ticket.siblings} current={ticket.key} onOpen={onOpenTicket} />
