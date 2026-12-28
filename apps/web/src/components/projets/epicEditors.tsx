@@ -89,8 +89,11 @@ function PickList({
     else if (e.key === "Enter") {
       if (multiple && (e.ctrlKey || e.metaKey)) onSubmit([...picked], 0);
       else if (hit) press(hit.id);
-    } else if (e.key === "Tab") onSubmit(multiple ? [...picked] : hit && (seed || active !== first) ? [hit.id] : [...selected], tabMove(e));
-    else if (!multiple && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    } else if (e.key === "Tab") {
+      // Le piège à focus de React Aria écoute plus haut : il sauterait « Ne pas terminer » pour l'envoi.
+      e.stopPropagation();
+      onSubmit(multiple ? [...picked] : hit && (seed || active !== first) ? [hit.id] : [...selected], tabMove(e));
+    } else if (!multiple && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
       const next = starting(e.key, active + 1);
       if (next >= 0) setActive(next);
     } else return;

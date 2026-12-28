@@ -157,7 +157,7 @@ export function EpicCards({
     getItemKey: (i) => rows[i]!.id,
     estimateSize: (i) => (rows[i]!.kind === "epic" ? 128 : rows[i]!.kind === "tickets" ? 180 : 44),
     initialOffset: top,
-    overscan: 4,
+    overscan: 6,
     paddingEnd: 140,
   });
   const edited = editing && epics.find((e) => e.key === editing);

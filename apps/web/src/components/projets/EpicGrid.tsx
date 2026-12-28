@@ -184,7 +184,7 @@ export function EpicGrid({ rows, columns, prefs, today, canEdit, epicKey, ticket
     scrollMargin: HEAD,
     scrollPaddingStart: HEAD,
     initialOffset: place.top,
-    overscan: 4,
+    overscan: 10,
     // La case active reste montée hors écran, sinon le focus se perdrait au défilement.
     rangeExtractor: (range) => [...new Set([...defaultRangeExtractor(range), at])].filter((i) => i < rows.length).sort((a, b) => a - b),
   });
