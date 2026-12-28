@@ -6,14 +6,18 @@
  * `now` injectable → pur & testable (sinon `new Date()` au runtime).
  */
 
+import { formatTime } from "@/lib/agenda/dates";
+
+// Formateurs partagés : `toLocale*String` en recrée un à chaque appel, plus d'un tiers du temps de frappe sur un long fil.
+const DAY = new Intl.DateTimeFormat("fr-FR", { day: "2-digit", month: "short" });
+const DAY_YEAR = new Intl.DateTimeFormat("fr-FR", { day: "2-digit", month: "2-digit", year: "2-digit" });
+
 function timePart(d: Date): string {
-  return d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+  return formatTime(d.getTime());
 }
 
 function datePart(d: Date, now: Date): string {
-  return d.getFullYear() === now.getFullYear()
-    ? d.toLocaleDateString("fr-FR", { day: "2-digit", month: "short" })
-    : d.toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit", year: "2-digit" });
+  return (d.getFullYear() === now.getFullYear() ? DAY : DAY_YEAR).format(d);
 }
 
 function isSameDay(a: Date, b: Date): boolean {
@@ -52,4 +56,10 @@ export function formatMailDateTime(iso: string, now: Date = new Date()): string 
   if (Number.isNaN(d.getTime())) return "";
   if (isSameDay(d, now)) return timePart(d);
   return `${datePart(d, now)}, ${timePart(d)}`;
+}
+
+/** Heure seule, sous une date déjà affichée. `""` pour une date vide/invalide. */
+export function formatMailTime(iso: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "" : timePart(d);
 }

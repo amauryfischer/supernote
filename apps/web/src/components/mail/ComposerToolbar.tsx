@@ -9,7 +9,7 @@
  * aux listes et aux liens.
  */
 
-import type { RefObject } from "react";
+import { memo, type RefObject } from "react";
 import { Tooltip, Button } from "@supernote/ui";
 import {
   TextB,
@@ -30,23 +30,17 @@ const ACTIONS: { kind: MarkupKind; label: string; icon: typeof TextB }[] = [
   { kind: "quote", label: "Citation", icon: Quotes },
 ];
 
-export function ComposerToolbar({
-  textareaRef,
-  value,
-  onChange,
-  /** Contenu additionnel poussé à droite (pièces jointes, modèles…). */
-  trailing,
-}: {
+interface MarkupProps {
   textareaRef: RefObject<HTMLTextAreaElement | null>;
-  value: string;
   onChange: (next: string) => void;
-  trailing?: React.ReactNode;
-}) {
+}
+
+/** Mémoïsé, texte lu dans le champ : ces boutons ne se redessinent pas à chaque lettre. */
+const MarkupActions = memo(function MarkupActions({ textareaRef, onChange }: MarkupProps) {
   const run = (kind: MarkupKind) => {
     const ta = textareaRef.current;
-    const start = ta?.selectionStart ?? value.length;
-    const end = ta?.selectionEnd ?? value.length;
-    const next = applyMarkup(value, start, end, kind);
+    if (!ta) return;
+    const next = applyMarkup(ta.value, ta.selectionStart, ta.selectionEnd, kind);
     onChange(next.value);
     // La sélection est restaurée APRÈS le rendu contrôlé, sinon React la remet
     // en fin de champ et la frappe suivante écrit au mauvais endroit.
@@ -58,21 +52,30 @@ export function ComposerToolbar({
     });
   };
 
+  return ACTIONS.map(({ kind, label, icon: Icon }) => (
+    <Tooltip key={kind} content={label}>
+      <Button
+        variant="ghost"
+        size="icon"
+        aria-label={label}
+        className="h-8 min-h-8 w-8 min-w-8"
+        onPress={() => run(kind)}
+      >
+        <Icon size={15} aria-hidden />
+      </Button>
+    </Tooltip>
+  ));
+});
+
+export function ComposerToolbar({
+  textareaRef,
+  onChange,
+  /** Contenu additionnel poussé à droite (pièces jointes, modèles…). */
+  trailing,
+}: MarkupProps & { trailing?: React.ReactNode }) {
   return (
     <div className="flex flex-wrap items-center gap-0.5">
-      {ACTIONS.map(({ kind, label, icon: Icon }) => (
-        <Tooltip key={kind} content={label}>
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={label}
-            className="h-8 min-h-8 w-8 min-w-8"
-            onPress={() => run(kind)}
-          >
-            <Icon size={15} aria-hidden />
-          </Button>
-        </Tooltip>
-      ))}
+      <MarkupActions textareaRef={textareaRef} onChange={onChange} />
       {trailing}
     </div>
   );
