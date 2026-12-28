@@ -35,6 +35,7 @@ import {
   parseTypeFieldsBlob,
   safeParseFieldsBlob,
   applyEntityTags,
+  ORIGIN_TYPE_SQL,
 } from "./entity-helpers";
 import {
   parseFrontmatter,
@@ -923,7 +924,7 @@ export function buildRouter(
   const entitiesGet = async (input: unknown): Promise<unknown> => {
     const { id } = input as { id: string };
     const r = row(db.exec(
-      `SELECT e.id, e.typeId, et.name as typeName, et.fields as typeFields, e.filePath, e.fields, e.body, e.sourceVaultId, e.createdAt, e.updatedAt,
+      `SELECT e.id, e.typeId, ${ORIGIN_TYPE_SQL} AS originTypeId, et.name as typeName, et.fields as typeFields, e.filePath, e.fields, e.body, e.sourceVaultId, e.createdAt, e.updatedAt,
               (SELECT GROUP_CONCAT(t.path, char(31))
                  FROM entity_tag etag
                  JOIN tag t ON t.id = etag.tagId
@@ -937,7 +938,9 @@ export function buildRouter(
       typeName: string;
       fields: Record<string, unknown>;
       typeFields?: unknown[];
+      originTypeId?: unknown;
     };
+    if (r["originTypeId"]) api.originTypeId = r["originTypeId"];
     // Carry the type's column defs so the online-sync `ENTITY_CHANGE` op can
     // transport them (a receiver recreates an unknown custom base WITH columns).
     api.typeFields = parseTypeFieldsBlob(r["typeFields"]);

@@ -405,6 +405,7 @@ function emitEntityChange(
     const e = entity as {
       id?: string;
       typeId?: string;
+      originTypeId?: string | null;
       typeName?: string;
       typeFields?: unknown[];
       filePath?: string;
@@ -428,7 +429,7 @@ function emitEntityChange(
         ts: Math.max(ts, Date.parse(e.updatedAt ?? "") || 0),
         payload: {
           id: e.id,
-          typeId: e.typeId ?? "",
+          typeId: e.originTypeId ?? e.typeId ?? "",
           typeName: e.typeName ?? "",
           // Type column defs so a receiver can recreate an unknown custom base
           // WITH its columns. `entitiesGet` (the hook's entity source) sets it.

@@ -40,9 +40,10 @@ async function readMountedOps(cloudId: string, ids: string[]): Promise<EntityOp[
   const ops: EntityOp[] = [];
   for (const id of ids) {
     let e: EntityOpPayload;
+    let originTypeId: string | null | undefined;
     try {
-      // Rend aussi `typeFields`, que son contrat IPC ne déclare pas.
-      e = await trpcVanillaClient.entities.get.query({ id });
+      // Rend aussi `typeFields` et `originTypeId`, que son contrat IPC ne déclare pas.
+      ({ originTypeId, ...e } = (await trpcVanillaClient.entities.get.query({ id })) as EntityOpPayload & { originTypeId?: string | null });
     } catch (err) {
       // Supprimée depuis : sa suppression est restée dans le journal.
       if (err instanceof Error && err.message.startsWith("Entity not found")) continue;
@@ -50,7 +51,7 @@ async function readMountedOps(cloudId: string, ids: string[]): Promise<EntityOp[
     }
     const filePath = stripMountPath(cloudId, e.filePath);
     if (!filePath) continue;
-    ops.push({ opId: newOpId(), clientId: "", kind: "upsert", entityId: id, ts: Date.parse(e.updatedAt) || Date.now(), payload: { ...e, filePath } });
+    ops.push({ opId: newOpId(), clientId: "", kind: "upsert", entityId: id, ts: Date.parse(e.updatedAt) || Date.now(), payload: { ...e, typeId: originTypeId ?? e.typeId, filePath } });
   }
   return ops;
 }

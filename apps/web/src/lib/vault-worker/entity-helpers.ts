@@ -508,3 +508,28 @@ export function applyEntityTags(
     );
   }
 }
+
+/** `setting.id` : base d'un autre appareil → base d'ici du même nom, et fiche → base sous laquelle elle est arrivée. */
+export const TYPE_ALIAS = "sync.type:";
+const ORIGIN_TYPE = "sync.typeOf:";
+
+/**
+ * Base sous laquelle les autres appareils connaissent l'entité `e`, sinon NULL. ⚠️ C'est elle qui doit repartir : un
+ * appareil d'avant le rattachement refuse une fiche dont il ignore la base mais connaît le nom. Nul si la fiche a changé de base ici.
+ */
+export const ORIGIN_TYPE_SQL = `(SELECT o.value FROM setting o JOIN setting a ON a.id = '${TYPE_ALIAS}' || o.value
+  WHERE o.id = '${ORIGIN_TYPE}' || e.id AND a.value = e.typeId)`;
+
+export function rememberOriginType(db: Database, vaultId: string, entityId: string, remoteId: string, localId: string): void {
+  if (remoteId === localId) {
+    db.run(`DELETE FROM setting WHERE id = ?`, [`${ORIGIN_TYPE}${entityId}`]);
+    return;
+  }
+  const at = now();
+  for (const [id, value] of [[`${TYPE_ALIAS}${remoteId}`, localId], [`${ORIGIN_TYPE}${entityId}`, remoteId]]) {
+    db.run(
+      `INSERT OR REPLACE INTO setting (id, vaultId, key, value, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?)`,
+      [id!, vaultId, id!, value!, at, at],
+    );
+  }
+}

@@ -47,6 +47,9 @@ import {
   parseTypeFieldsBlob,
   safeParseFieldsBlob,
   applyEntityTags,
+  ORIGIN_TYPE_SQL,
+  TYPE_ALIAS,
+  rememberOriginType,
 } from "./entity-helpers";
 
 export function buildSyncRoutes(
@@ -104,7 +107,7 @@ export function buildSyncRoutes(
     // Un modèle de départ intact existe à l'identique sur chaque appareil : le
     // pousser ressusciterait ailleurs un modèle supprimé.
     const res = db.exec(
-      `SELECT e.id, e.typeId, et.name AS typeName, et.fields AS typeFields,
+      `SELECT e.id, COALESCE(${ORIGIN_TYPE_SQL}, e.typeId) AS typeId, et.name AS typeName, et.fields AS typeFields,
               e.filePath, e.fields, e.body,
               e.createdAt, e.updatedAt,
               (SELECT GROUP_CONCAT(t.path, char(31))
@@ -263,7 +266,12 @@ export function buildSyncRoutes(
         // Column defs carried by the op (`entity_type.fields`). Empty for
         // delete ops, older producers, or system types with no custom columns.
         const opTypeFields = Array.isArray(payload.typeFields) ? payload.typeFields : [];
-        const typeRow = row(db.exec(`SELECT name, fields FROM entity_type WHERE id = ?`, [payload.typeId]));
+        // Même base créée à la main sur deux appareils : un nom, deux ids. La fiche se range sous l'id d'ici.
+        const typeRow =
+          row(db.exec(`SELECT id, name, fields FROM entity_type WHERE id = ?`, [payload.typeId])) ??
+          row(db.exec(`SELECT t.id, t.name, t.fields FROM setting s JOIN entity_type t ON t.id = s.value WHERE s.id = ?`, [`${TYPE_ALIAS}${payload.typeId}`])) ??
+          row(db.exec(`SELECT id, name, fields FROM entity_type WHERE vaultId = ? AND name = ?`, [vaultId, payload.typeName || payload.typeId]));
+        const typeId = (typeRow?.["id"] as string | undefined) ?? payload.typeId;
         const typeName = (typeRow?.["name"] as string | undefined) ?? (payload.typeName || payload.typeId);
         // Mounted ops store under `@mounts/<slug>/…`; native ops keep their path.
         // Un chemin vide (ops eac/mail_commitment d'avant le correctif, encore dans
@@ -384,7 +392,7 @@ export function buildSyncRoutes(
             if (localFields.length === 0) {
               db.run(
                 `UPDATE entity_type SET fields = ?, updatedAt = ? WHERE id = ?`,
-                [JSON.stringify(opTypeFields), now(), payload.typeId],
+                [JSON.stringify(opTypeFields), now(), typeId],
               );
             }
           }
@@ -393,7 +401,7 @@ export function buildSyncRoutes(
             db.run(
               `UPDATE entity SET typeId = ?, filePath = ?, fields = ?, body = ?, fileHash = ?, sourceVaultId = ?, createdAt = ?, updatedAt = ? WHERE id = ?`,
               [
-                payload.typeId,
+                typeId,
                 storedPath,
                 JSON.stringify(fields),
                 payload.body ?? "",
@@ -411,7 +419,7 @@ export function buildSyncRoutes(
               [
                 op.entityId,
                 vaultId,
-                payload.typeId,
+                typeId,
                 storedPath,
                 JSON.stringify(fields),
                 payload.body ?? "",
@@ -423,6 +431,7 @@ export function buildSyncRoutes(
             );
           }
 
+          rememberOriginType(db, vaultId, op.entityId, payload.typeId, typeId);
           // A synced (re)upsert of this id supersedes any earlier deletion.
           tombstoneClear(db, op.entityId, provenance);
           db.run(`DELETE FROM entity_tag WHERE entityId = ?`, [op.entityId]);
@@ -441,7 +450,7 @@ export function buildSyncRoutes(
           } else {
             ftsAdd(db, {
               id: op.entityId,
-              typeId: payload.typeId,
+              typeId,
               title: deriveTitle(JSON.stringify(fields), storedPath),
               body: payload.body ?? "",
               tags: (payload.tags ?? []).join(" "),
