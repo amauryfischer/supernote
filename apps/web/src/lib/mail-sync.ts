@@ -101,7 +101,7 @@ const inFlight = new Map<string, Promise<void>>();
  * dont le historyId diffère du miroir sont relus (threads.get coûte 40 unités).
  */
 export async function fullSync(clientId: string, accountId: string): Promise<void> {
-  const readAt = Date.now();
+  const { gestureSeq: readAt } = await trpcVanillaClient.mail.getState.query({ accountId });
   const profile = await getGmailProfileFull(clientId, "sync");
   const labels = await listLabels(clientId, "sync").catch(() => [] as GmailLabel[]);
   const mirrorHistory = new Map(
@@ -168,7 +168,7 @@ export async function incrementalSync(
   accountId: string,
   startHistoryId: string,
 ): Promise<boolean> {
-  const readAt = Date.now();
+  const { gestureSeq: readAt } = await trpcVanillaClient.mail.getState.query({ accountId });
   const hist = await listHistory(clientId, startHistoryId, "sync");
   if (!hist.ok) return false;
   // L'historique couvre toute la boîte (envoyés, archives, labels) : relire chaque fil

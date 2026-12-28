@@ -201,6 +201,8 @@ export const GetStateOutput = z.object({
   pendingOutbox: z.number().int().nonnegative(),
   /** Outbox ops that exhausted their retries (status = 'failed'). */
   failedOutbox: z.number().int().nonnegative(),
+  /** Numéro du dernier geste confirmé, à rendre en `readAt` de la lecture qui commence. */
+  gestureSeq: z.number().int().nonnegative(),
 });
 export type GetStateOutput = z.infer<typeof GetStateOutput>;
 
@@ -242,7 +244,7 @@ export const SyncUpsertInput = z.object({
   labels: z.array(MailLabelRowSchema).optional(),
   /** Thread ids that disappeared server-side (deleted / no longer matched). */
   removeThreadIds: z.array(z.string()).optional(),
-  /** Date.now() avant la lecture Gmail : un geste fait depuis garde ses labels et sa ligne. */
+  /** `gestureSeq` au départ de la lecture Gmail : un geste confirmé depuis garde ses labels et sa ligne. */
   readAt: z.number().optional(),
   /** New reconciliation cursor (Gmail historyId of this batch). */
   historyId: z.string().optional(),
