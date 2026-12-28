@@ -17,7 +17,7 @@ import { randomUUID } from "node:crypto";
 export const CLIENT_ID = "server-mail";
 const TYPE_ID = "email_ai_cache";
 const STATE_THREAD_ID = "__state";
-const THREAD_QS = "format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date";
+const THREAD_QS = "format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Bcc";
 // `threads.get` coûte 40 unités sur les 6 000 par minute partagées avec les appareils.
 const SLICE = 25;
 const SLICE_GAP_MS = 60_000;
@@ -54,6 +54,7 @@ function digestOf(messages) {
     const header = (name) => m.payload?.headers?.find((h) => h.name.toLowerCase() === name)?.value ?? "";
     return {
       from: parseAddress(header("from")),
+      to: ["to", "cc", "bcc"].map(header).join(),
       at: Date.parse(header("date")) || 0,
       order: Number(m.internalDate) || 0,
       mine: !!m.labelIds?.includes("SENT"),
@@ -72,12 +73,15 @@ function digestOf(messages) {
     people.set(key, { name: known?.name || m.from.name, email: m.from.email, ...(fresh ? { fresh: true } : {}) });
   }
   const turn = read[read.findLastIndex((m) => m.mine !== last.mine) + 1];
+  const to = new Set(read.every((m) => m.mine) ? read.flatMap((m) => m.to.toLowerCase().match(/[^\s<>,;:"\\]+@[^\s<>,;:"\\]+/g) ?? []) : []);
+  for (const email of people.keys()) to.delete(email);
   return JSON.stringify({
     at: last.at,
     ...(last.order ? { order: last.order } : {}),
     count: read.length,
     people: [...people.values()],
     turnAt: turn.at,
+    ...(to.size > 0 ? { to: [...to].slice(0, 12) } : {}),
     ...(read.some((m) => m.file) ? { file: true } : {}),
   });
 }

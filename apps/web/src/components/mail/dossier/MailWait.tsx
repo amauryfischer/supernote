@@ -12,16 +12,18 @@ import { subjectTally } from "@/lib/mail-tour";
 /** Qui doit répondre, et depuis quand. Tout le dessin de « À toi » et « On attend » tient dans ce fichier. */
 export interface Wait {
   side: "me" | "them";
-  since: number;
+  /** Absent quand on ne connaît que le dernier message : l'attente a pu commencer avant lui. */
+  since?: number;
   heat: Heat;
 }
 
 const ember = (percent: number, over = "var(--surface-0)") => `color-mix(in oklab, var(--sn-ember) ${percent}%, ${over})`;
 
-/** Fil dont je suis la seule personne : une note envoyée à moi-même. */
+/** Fil dont je suis la seule personne, destinataires compris : une note envoyée à moi-même. */
 export function isSelfNote(item: ThreadListItem, selfEmails: readonly string[], selfNoteIds?: ReadonlySet<string>): boolean {
   if (!item.digest) return selfNoteIds?.has(item.id) ?? false;
-  return item.labelIds.includes("INBOX") && item.digest.people.every((p) => isSelfAddress(p.email, selfEmails));
+  const emails = [...item.digest.people.map((p) => p.email), ...(item.digest.to ?? [])];
+  return item.labelIds.includes("INBOX") && emails.every((email) => isSelfAddress(email, selfEmails));
 }
 
 export function waitOf(item: ThreadListItem, selfEmails: readonly string[], selfNoteIds?: ReadonlySet<string>): Wait | null {
@@ -30,10 +32,12 @@ export function waitOf(item: ThreadListItem, selfEmails: readonly string[], self
   const theirs =
     !mine &&
     item.labelIds.includes("INBOX") &&
+    // Ni condensé ni relevé des notes : mon dernier message a pu n'aller qu'à moi.
+    Boolean(item.digest ?? selfNoteIds) &&
     (Boolean(subjectTally(item.id)) || (isSelfAddress(item.from.email, selfEmails) && !isClosingMessage(item.snippet)));
   if (!mine && !theirs) return null;
-  const since = item.digest?.turnAt || Date.parse(item.date);
-  return { side: mine ? "me" : "them", since, heat: heatLevel(Date.now() - since) };
+  const since = item.digest && (item.digest.turnAt || Date.parse(item.date));
+  return { side: mine ? "me" : "them", since, heat: heatLevel(Date.now() - (since ?? Date.parse(item.date))) };
 }
 
 /** Le fil ouvert vu comme sa ligne de liste : même règle, que la ligne soit chargée ou non. */
@@ -50,6 +54,7 @@ export function itemOfThread(thread: EmailThread, selfEmails: readonly string[])
     digest: digestOf(
       thread.messages.map((m) => ({
         from: m.from,
+        to: JSON.stringify([m.to, m.cc]),
         at: Date.parse(m.date ?? "") || 0,
         mine: isSelfAddress(m.from.email, selfEmails),
         unread: false,
@@ -70,7 +75,7 @@ export function waitRow(wait: Wait | null, hovered: boolean): { bar?: CSSPropert
 
 /** Attente sur une ligne de liste : l'âge, surligné après un jour quand c'est à moi. */
 export function WaitMark({ wait }: { wait: Wait | null }) {
-  if (!wait) return null;
+  if (!wait?.since) return null;
   const age = spanLabel(Date.now() - wait.since);
   const mine = wait.side === "me";
   return (
@@ -140,12 +145,12 @@ export function WaitHeadline({ wait, who, note, lastAt, children }: {
   const now = Date.now();
   const text = wait
     ? wait.side === "me"
-      ? "Attend ta réponse depuis"
-      : `${who} te doit une réponse depuis`
+      ? "Attend ta réponse"
+      : `${who} te doit une réponse`
     : note
       ? "Note à moi"
       : "Dernier message il y a";
-  const age = wait ? spanLabel(now - wait.since) : note ? "" : spanLabel(now - lastAt);
+  const age = wait ? (wait.since ? spanLabel(now - wait.since) : "") : note ? "" : spanLabel(now - lastAt);
   return (
     <p className="inline-flex flex-wrap items-center gap-x-[7px] py-1 text-[13px]" style={{ color: "var(--text-secondary)" }}>
       {wait && (
@@ -157,6 +162,7 @@ export function WaitHeadline({ wait, who, note, lastAt, children }: {
       )}
       <span>
         {text}
+        {wait && age && " depuis"}
         {age && (
           <b
             className="ml-1.5 font-mono text-[13px] font-semibold tabular-nums"

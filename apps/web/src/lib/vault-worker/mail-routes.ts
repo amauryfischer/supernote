@@ -83,13 +83,14 @@ export function buildMailRoutes(
   const refreshDigest = (accountId: string, threadId: string): void => {
     const t = row(db.exec(`SELECT digestJson, lastInternalDate FROM mail_thread WHERE accountId = ? AND id = ?`, [accountId, threadId]));
     const messages: DigestMessage[] = rows(db.exec(
-      `SELECT fromName, fromEmail, internalDate, labelIds, attachmentsJson FROM mail_message
+      `SELECT fromName, fromEmail, toJson, ccJson, internalDate, attachmentsJson FROM mail_message
         WHERE accountId = ? AND threadId = ? ORDER BY rowid`,
       [accountId, threadId],
     )).map((m) => {
       const email = String(m["fromEmail"] ?? "");
       return {
         from: { name: String(m["fromName"] ?? ""), email },
+        to: `${m["toJson"] ?? ""}${m["ccJson"] ?? ""}`,
         at: Number(m["internalDate"]),
         mine: email.toLowerCase() === accountId.toLowerCase(),
         unread: false,
@@ -103,7 +104,11 @@ export function buildMailRoutes(
     db.run(`UPDATE mail_thread SET digestJson = ? WHERE accountId = ? AND id = ?`, [JSON.stringify(digest), accountId, threadId]);
   };
 
+  // Une fois par démarrage : ensuite, chaque écriture de messages refait le condensé de son fil.
+  const completed = new Set<string>();
   const completeDigests = (accountId: string): void => {
+    if (completed.has(accountId)) return;
+    completed.add(accountId);
     const missing = rows(db.exec(
       `SELECT id FROM mail_thread WHERE accountId = ? AND messagesLoaded = 1
           AND (digestJson IS NULL OR digestJson NOT LIKE '{"at":' || lastInternalDate || ',%')`,

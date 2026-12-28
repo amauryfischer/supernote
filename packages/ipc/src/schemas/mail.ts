@@ -37,6 +37,7 @@ export const MailThreadDigestSchema = z.object({
   count: z.number(),
   people: z.array(EmailAddressSchema.extend({ fresh: z.literal(true).optional() })),
   turnAt: z.number(),
+  to: z.array(z.string()).optional(),
   file: z.literal(true).optional(),
 });
 
