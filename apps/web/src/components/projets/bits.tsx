@@ -71,15 +71,6 @@ export function PriorityMark({ priority }: { priority: string }) {
   );
 }
 
-/** À lire avant de terminer : Annuler rend la colonne, pas le mail. */
-export function DoneNotice() {
-  return (
-    <p className="px-2 pb-1 text-xs" style={{ color: "var(--text-muted)" }}>
-      Terminer envoie un mail aux porteurs du projet et aux abonnés du ticket.
-    </p>
-  );
-}
-
 /** « Se connecter » / « Se reconnecter » ; rend null quand la connexion est bonne. */
 export function ConnectNotice({ compact = false }: { compact?: boolean }) {
   const { enabled, status, daysLeft } = useNumerisk();

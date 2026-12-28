@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useActionFeedback } from "@/lib/action-feedback";
 import {
@@ -37,6 +37,8 @@ interface Undo {
   from: string;
   /** Le déplacement a terminé le ticket. */
   finished: boolean;
+  /** Il l'a rouvert : l'annuler le termine, donc renvoie un mail. */
+  reopened: boolean;
 }
 
 let undos: ReadonlyMap<string, Undo> = new Map();
@@ -84,7 +86,7 @@ async function moveTo(key: string, pick: (t: TicketDetail) => Column | undefined
   if (!target) throw new NumeriskError("refused", "Ce projet n'a pas de colonne pour les tickets terminés.");
   if (target.id === ticket.columnId) return;
   await moveChecked(ticket, target.id, bottomOf(ticket, target.id));
-  setUndo(key, { columnId: ticket.columnId, column: ticket.column, rank: ticket.rank, from: target.id, finished: target.category === "TERMINE" });
+  setUndo(key, { columnId: ticket.columnId, column: ticket.column, rank: ticket.rank, from: target.id, finished: target.category === "TERMINE", reopened: ticket.category === "TERMINE" && target.category !== "TERMINE" });
 }
 
 async function undoMove(key: string): Promise<void> {
@@ -105,13 +107,18 @@ async function undoMove(key: string): Promise<void> {
 /** Tickets dont le dernier déplacement peut encore s'annuler. */
 export const useRecentMoves = () => useSyncExternalStore(subscribe, () => undos);
 
-/** Déplacement d'un ticket : état du bouton, Terminer, autre colonne, Annuler. */
+const TICKET_MAIL_TO = "aux porteurs du projet et aux abonnés du ticket";
+
+/** Déplacement d'un ticket : état du bouton, Terminer, autre colonne, Annuler. Terminer passe toujours par `asking`. */
 export function useTicketMove(key: string) {
   const client = useQueryClient();
   const feedback = useActionFeedback();
   const undo = useSyncExternalStore(subscribe, () => undos.get(key) ?? null);
+  const [question, setQuestion] = useState<{ again: boolean; run: () => Promise<void> } | null>(null);
+  const ask = (run: () => Promise<void>, again = false) => !feedback.isPending && setQuestion({ again, run });
   const act = (fn: () => Promise<void>) => {
     if (feedback.isPending) return;
+    setQuestion(null);
     void feedback.run(async () => {
       try {
         await fn();
@@ -128,9 +135,18 @@ export function useTicketMove(key: string) {
     undoTo: undo?.column ?? null,
     /** Ce qui s'annule est un « Terminer ». */
     finished: undo?.finished ?? false,
-    finish: () => act(() => moveTo(key, (t) => t.columns.find((c) => (t.category === "TERMINE" ? c.id === t.columnId : c.category === "TERMINE")))),
-    move: (columnId: string) => act(() => moveTo(key, (t) => t.columns.find((c) => c.id === columnId))),
-    undo: () => act(() => undoMove(key)),
+    finish: () => ask(() => moveTo(key, (t) => t.columns.find((c) => (t.category === "TERMINE" ? c.id === t.columnId : c.category === "TERMINE")))),
+    move: (column: Column) => (column.category === "TERMINE" ? ask : act)(() => moveTo(key, (t) => t.columns.find((c) => c.id === column.id))),
+    undo: () => (undo?.reopened ? ask(() => undoMove(key), true) : act(() => undoMove(key))),
+    /** À montrer dans `MailConfirm` : rien ne part avant son « oui ». */
+    asking: question && {
+      text: `${question.again ? `Remettre ${key} en terminé` : `Terminer ${key}`} envoie un mail ${TICKET_MAIL_TO}. Annuler ne le rattrapera pas.`,
+      to: TICKET_MAIL_TO,
+      stay: question.again ? "Laisser ouvert" : "Ne pas terminer",
+      go: question.again ? "Remettre et envoyer le mail" : "Terminer et envoyer le mail",
+      onStay: () => setQuestion(null),
+      onGo: () => act(question.run),
+    },
   };
 }
 

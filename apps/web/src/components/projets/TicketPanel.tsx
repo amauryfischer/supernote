@@ -17,7 +17,7 @@ import type { TicketPanelTarget } from "@/lib/numerisk/panel";
 import { useMyTickets, useTicketSearch } from "@/lib/numerisk/queries";
 import { useNumerisk } from "@/lib/numerisk/session";
 import { matches, ticketKeys, withoutMentions } from "@/lib/numerisk/text";
-import { ConnectNotice, DoneNotice, StateIcon, TicketKey, errorText } from "./bits";
+import { ConnectNotice, StateIcon, TicketKey, errorText } from "./bits";
 import { LinkedTicket } from "./LinkedTicket";
 import { PanelFrame } from "./PanelFrame";
 import { TicketForm } from "./TicketForm";
@@ -237,7 +237,6 @@ function Body({ target, onClose }: { target: TicketPanelTarget; onClose: () => v
             {linked.map((l) => (
               <LinkedTicket key={l.key} link={l} onLeave={onClose} autoFocusDone={focusDone && l === toFinish} />
             ))}
-            {toFinish && <DoneNotice />}
           </section>
         )}
         {target.mode === "done" && !toFinish && !q && (

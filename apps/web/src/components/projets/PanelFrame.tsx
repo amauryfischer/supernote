@@ -12,7 +12,8 @@ export function PanelFrame({ title, icon, subtitle, onClose, children }: { title
   useEffect(() => {
     // En capture : l'infobulle du bouton focalisé avalerait Échap, et le bouton resterait armé sous la touche suivante.
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || document.activeElement?.getAttribute("aria-expanded") === "true") return;
+      const at = document.activeElement;
+      if (e.key !== "Escape" || at?.getAttribute("aria-expanded") === "true" || at?.closest("[data-mail-confirm]")) return;
       e.stopPropagation();
       onClose();
     };

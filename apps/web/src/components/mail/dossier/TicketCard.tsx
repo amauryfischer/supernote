@@ -3,6 +3,7 @@
 import { ArrowCounterClockwise, CheckCircle, LinkBreak } from "@phosphor-icons/react";
 import { useNavigate } from "react-router-dom";
 import { Button } from "@supernote/ui";
+import { MailConfirm } from "@/components/projets/MailConfirm";
 import { PriorityMark, StateIcon, TicketKey, isoDay } from "@/components/projets/bits";
 import { FeedbackIcon, useActionFeedback } from "@/lib/action-feedback";
 import { formatAgo } from "@/lib/dateFormat";
@@ -67,7 +68,6 @@ export function TicketCard({ link, load }: { link: TicketLink; load: boolean }) 
       </div>
       {(finishing || move.finished || failure) && (
         <div className="mt-1.5 flex flex-col items-start gap-2 pl-6">
-          {finishing && <Fine>Un mail part aux porteurs et aux abonnés. Annuler ne le rattrape pas.</Fine>}
           {move.finished && <Fine role="status">Terminé, le mail est parti : Annuler ne le rattrape pas.</Fine>}
           {failure && <Fine role="alert">{failure}</Fine>}
           {finishing && (
@@ -84,6 +84,7 @@ export function TicketCard({ link, load }: { link: TicketLink; load: boolean }) 
           )}
         </div>
       )}
+      {move.asking && <div className="mt-1.5"><MailConfirm {...move.asking} /></div>}
     </div>
   );
 }

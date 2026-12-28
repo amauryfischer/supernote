@@ -2,8 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
-import { ArrowCounterClockwise, ArrowSquareOut, EnvelopeSimple, PaperPlaneTilt } from "@phosphor-icons/react";
+import { ArrowCounterClockwise, ArrowSquareOut, PaperPlaneTilt } from "@phosphor-icons/react";
 import { Button, EmptyState, Kbd, Skeleton, Textarea } from "@supernote/ui";
 import { MOD_KEY } from "@/components/shell";
 import { FeedbackIcon, useActionFeedback } from "@/lib/action-feedback";
@@ -14,6 +13,8 @@ import { loadText, saveText } from "@/lib/numerisk/draft";
 import { useTicketMails } from "@/lib/numerisk/links";
 import { refreshAfterWrite, useTicket } from "@/lib/numerisk/queries";
 import { NumeriskError, useNumerisk } from "@/lib/numerisk/session";
+import { MailConfirm } from "./MailConfirm";
+import { MailLinks } from "./MailLinks";
 import { Trame } from "./Trame";
 import { DueDate, Freshness, StateIcon, TicketKey, errorText } from "./bits";
 
@@ -65,7 +66,7 @@ function Columns({ ticket }: { ticket: TicketDetail }) {
               aria-pressed={current}
               isDisabled={move.isPending || status !== "connected"}
               className="h-10 min-h-10 gap-1.5 px-2.5 text-[13px] md:h-8 md:min-h-8"
-              onPress={() => !current && move.move(c.id)}
+              onPress={() => !current && move.move(c)}
             >
               <StateIcon category={c.category} />
               {c.name}
@@ -79,12 +80,9 @@ function Columns({ ticket }: { ticket: TicketDetail }) {
           </Button>
         )}
       </div>
+      {move.asking && <MailConfirm row {...move.asking} />}
       {move.error && <p role="alert" className="text-xs" style={{ color: "var(--color-danger)" }}>{move.error}</p>}
-      {ticket.category !== "TERMINE" ? (
-        <p className="text-xs" style={{ color: "var(--text-muted)" }}>« Terminé » envoie un mail aux porteurs du projet et aux abonnés du ticket.</p>
-      ) : (
-        move.finished && <p role="status" className="text-xs" style={{ color: "var(--text-muted)" }}>Le mail est parti : Annuler ne le rattrape pas.</p>
-      )}
+      {ticket.category === "TERMINE" && move.finished && <p role="status" className="text-xs" style={{ color: "var(--text-muted)" }}>Le mail est parti : Annuler ne le rattrape pas.</p>}
     </div>
   );
 }
@@ -153,7 +151,6 @@ function Comments({ ticket }: { ticket: TicketDetail }) {
 
 /** Fiche d'un ticket Numérisk. */
 export function TicketView({ ticketKey, onOpenTicket, onOpenEpic }: { ticketKey: string; onOpenTicket: (key: string) => void; onOpenEpic: (key: string) => void }) {
-  const navigate = useNavigate();
   const query = useTicket(ticketKey);
   const mails = useTicketMails(ticketKey);
   const ticket = query.data;
@@ -210,7 +207,7 @@ export function TicketView({ ticketKey, onOpenTicket, onOpenEpic }: { ticketKey:
             Ouvrir dans Numérisk
           </Button>
         </div>
-        <Columns ticket={ticket} />
+        <Columns key={ticket.key} ticket={ticket} />
       </header>
 
       <Trame tickets={ticket.siblings} current={ticket.key} onOpen={onOpenTicket} />
@@ -243,18 +240,7 @@ export function TicketView({ ticketKey, onOpenTicket, onOpenEpic }: { ticketKey:
         </Section>
       )}
 
-      {mails.length > 0 && (
-        <Section title={mails.length > 1 ? `Mails liés (${mails.length})` : "Mail lié"}>
-          <div className="flex flex-col">
-            {mails.map((m) => (
-              <Button key={`${m.accountId}:${m.threadId}`} variant="ghost" className="h-auto min-h-10 w-full justify-start gap-2 whitespace-normal px-2 py-1 text-left text-[13px] font-normal md:min-h-8" onPress={() => navigate(`/mail?thread=${m.threadId}`)}>
-                <EnvelopeSimple size={14} aria-hidden style={{ width: 14, height: 14, flexShrink: 0, color: "var(--text-muted)" }} />
-                <span className="min-w-0 flex-1" style={{ color: "var(--text-primary)" }}>{m.subject || "(sans objet)"}</span>
-              </Button>
-            ))}
-          </div>
-        </Section>
-      )}
+      <MailLinks mails={mails} />
 
       <Comments key={ticket.key} ticket={ticket} />
     </article>

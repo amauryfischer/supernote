@@ -6,6 +6,7 @@ import { FeedbackIcon } from "@/lib/action-feedback";
 import { useTicketMove } from "@/lib/numerisk/actions";
 import type { TicketItem } from "@/lib/numerisk/api";
 import { useNumerisk } from "@/lib/numerisk/session";
+import { MailConfirm } from "./MailConfirm";
 import { DueDate, PriorityMark, StateIcon, TicketKey } from "./bits";
 
 /** Ligne de ticket de la page Projets ; au survol ou au clavier, on le termine sans l'ouvrir. */
@@ -70,6 +71,7 @@ export function TicketRow({
           </span>
         )}
       </div>
+      {move.asking && <div className="px-2 pb-1"><MailConfirm row {...move.asking} /></div>}
       {move.error && <p role="alert" className="px-2 pb-1 text-xs" style={{ color: "var(--color-danger)" }}>{move.error}</p>}
     </div>
   );
