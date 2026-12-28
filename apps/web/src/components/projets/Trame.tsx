@@ -2,6 +2,7 @@
 
 import type { CSSProperties } from "react";
 import { Button, Tooltip } from "@supernote/ui";
+import { useIsMobile } from "@/hooks/useIsMobile";
 import { isoDay } from "./bits";
 
 /** Ce qu'une maille montre d'un ticket ; vient de la liste d'un epic ou de la fiche d'un de ses tickets. */
@@ -53,6 +54,9 @@ function merge(tickets: readonly Stitch[], apart: (t: Stitch) => string = () => 
   return [...blocks.values()];
 }
 
+/** Sans fusion : une maille par ticket. */
+const each = (tickets: readonly Stitch[]) => tickets.map((t) => [t]);
+
 /** La trame d'un epic en petit : une maille par ticket, le fait à gauche. */
 export function TrameMini({ tickets }: { tickets: readonly Stitch[] }) {
   const work = tickets.filter((t) => !t.story).sort(byState);
@@ -81,6 +85,7 @@ export function Trame({
   dim?: (t: Stitch) => boolean;
   onOpen: (key: string) => void;
 }) {
+  const isMobile = useIsMobile();
   const stories = tickets.filter((t) => t.story);
   const work = tickets.filter((t) => !t.story);
   const known = new Set(stories.map((s) => s.id));
@@ -94,8 +99,8 @@ export function Trame({
     <div role="group" aria-label={spoken(tickets)} className="flex w-full gap-2.5">
       {segments.map((s) => (
         <div key={s.id} className="flex min-w-0 flex-col gap-1" style={{ flexGrow: s.list.length, flexBasis: 0 }}>
-          <div className="flex h-5 gap-0.5 max-md:pointer-events-none">
-            {large && merge([...s.list].sort(byState), (t) => (t.key === current ? t.key : String(dim?.(t) ?? false))).map((b) => (
+          <div className="flex h-5 gap-0.5">
+            {(large || isMobile) && (large ? merge : each)([...s.list].sort(byState), (t) => (t.key === current ? t.key : String(dim?.(t) ?? false))).map((b) => (
               <span
                 key={b[0]!.id}
                 title={spoken(b)}
@@ -108,7 +113,7 @@ export function Trame({
                 }}
               />
             ))}
-            {!large && [...s.list].sort(byState).map((t) => (
+            {!large && !isMobile && [...s.list].sort(byState).map((t) => (
               <Tooltip key={t.id} content={`${t.key} · ${t.title}${t.assignee ? ` · ${t.assignee}` : ""}`}>
                 <Button
                   variant="ghost"
