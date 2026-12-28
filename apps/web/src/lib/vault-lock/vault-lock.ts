@@ -1,3 +1,4 @@
+import { installFreezeWatchdog } from "@/lib/diagnostics/freeze-watchdog";
 import { flushVaultWorker, hasPendingVaultRequests, isWorkerReady } from "@/lib/trpc/browser-link";
 
 export type GateState = "starting" | "busy" | "asking" | "silent" | "stuck" | "paused" | "open";
@@ -19,6 +20,8 @@ let state: GateState = sessionStorage.getItem(PAUSED_KEY) ? "paused" : "starting
 const listeners = new Set<() => void>();
 function setState(next: GateState): void {
   state = next;
+  // Pas avant : une fenêtre en attente prendrait la session vivante de l'autre pour un gel.
+  if (next === "open") installFreezeWatchdog();
   for (const listener of listeners) listener();
 }
 export const getState = (): GateState => state;
