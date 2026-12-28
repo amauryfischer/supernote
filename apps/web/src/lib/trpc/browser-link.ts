@@ -425,6 +425,10 @@ export function setWorkerReady(ready: boolean): void {
   if (ready) drainMessageQueue();
   else messageQueue = [];
 }
+export function hasPendingVaultRequests(): boolean {
+  return pendingRequests.size > 0;
+}
+
 export function isWorkerReady(): boolean {
   return _workerReady;
 }

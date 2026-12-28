@@ -9,6 +9,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { installFreezeWatchdog } from "./lib/diagnostics/freeze-watchdog";
+import { VaultGate } from "./lib/vault-lock/VaultGate";
 import "./globals.css";
 
 // Capture des indices sur les freezes du thread principal (figé/tactile mort)
@@ -40,12 +41,10 @@ const root = createRoot(container);
 // latency in dev (especially noticeable inside the canvas / editor).
 const ENABLE_STRICT_MODE = false;
 
-root.render(
-  ENABLE_STRICT_MODE ? (
-    <StrictMode>
-      <App />
-    </StrictMode>
-  ) : (
+const app = (
+  <VaultGate>
     <App />
-  ),
+  </VaultGate>
 );
+
+root.render(ENABLE_STRICT_MODE ? <StrictMode>{app}</StrictMode> : app);
