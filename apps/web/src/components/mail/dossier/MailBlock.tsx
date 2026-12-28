@@ -23,7 +23,7 @@ import { likelyTicket } from "@/lib/numerisk/text";
 import { EmailToEventButton } from "../EmailToEventButton";
 import type { DossierProps } from "./DossierColumn";
 import { TicketCard } from "./TicketCard";
-import { ActionRow, DASHED, ICON, IconTool, Offer, Section } from "./parts";
+import { ActionRow, DASHED, ICON, IconTool, Offer, QuickAction, Section } from "./parts";
 import { useSettled, type DossierClient } from "./useDossierClient";
 import { pourTarget } from "./pour-target";
 import type { useThreadTasks } from "./useThreadTasks";
@@ -202,16 +202,10 @@ export function MailBlock({ thread, accountId, note, onTicket, onTask, onArchive
         />
       )}
       {bare && (
-        <div className="flex flex-col">
-          {onTicket && <ActionRow icon={<Kanban style={ICON} aria-hidden />} label="Lier ou créer un ticket" shortcut={shortcutKey("ticket")} onPress={onTicket} />}
-          {onTask && <ActionRow icon={<Checks style={ICON} aria-hidden />} label="En tâche, puis ranger" shortcut={shortcutKey("toTask")} onPress={onTask} />}
-          {last && (
-            <span className="-mx-2 flex [&_button]:h-9 [&_button]:w-full [&_button]:justify-start [&_button]:!gap-2 [&_button]:!pl-[19px] [&_button]:!pr-2 [&_svg]:!m-0 [&_svg]:!size-4 max-md:[&_button]:h-11">
-              <EmailToEventButton message={last}>
-                <span className="text-[13px] font-medium" style={{ color: "var(--text-primary)" }}>Rendez-vous</span>
-              </EmailToEventButton>
-            </span>
-          )}
+        <div className="flex gap-1.5 pt-1 [&_button]:h-8 [&_button]:min-h-8 [&_button]:flex-auto [&_button]:justify-center [&_button]:gap-1.5 [&_button]:border [&_button]:px-1.5 [&_button]:text-[13px] [&_button]:font-medium [&_svg]:m-0 max-md:[&_button]:h-11 max-md:[&_button]:min-h-11">
+          {onTicket && <QuickAction text="Ticket" label="Lier ou créer un ticket" shortcut={shortcutKey("ticket")} icon={<Kanban style={ICON} aria-hidden />} onPress={onTicket} />}
+          {onTask && <QuickAction text="Tâche" label="En tâche, puis ranger" shortcut={shortcutKey("toTask")} icon={<Checks style={ICON} aria-hidden />} onPress={onTask} />}
+          {last && <EmailToEventButton message={last}>Rendez-vous</EmailToEventButton>}
         </div>
       )}
       {(bare ? canAttach : offerClient) && <ActionRow icon={<Buildings style={ICON} aria-hidden />} label="Choisir le client" shortcut={shortcutKey("client")} onPress={attach} />}

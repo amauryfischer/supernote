@@ -42,6 +42,18 @@ export function IconTool({ label, shortcut, icon, onPress, placement, isOn = fal
   );
 }
 
+/** Bouton court d'une rangée de gestes ; le libellé entier est dans l'infobulle. */
+export function QuickAction({ text, label, shortcut, icon, onPress }: { text: string; label: string; shortcut: string; icon: ReactNode; onPress: () => void }) {
+  return (
+    <Tooltip content={`${label} (${shortcut})`}>
+      <Button variant="ghost" size="sm" aria-label={`${text} : ${label}`} onPress={onPress}>
+        {icon}
+        {text}
+      </Button>
+    </Tooltip>
+  );
+}
+
 /** Geste sur toute la largeur : icône, libellé, précision dessous. */
 export function ActionRow({ icon, label, small, shortcut, onPress }: { icon: ReactNode; label: string; small?: ReactNode; shortcut?: string; onPress: () => void }) {
   return (
