@@ -23,8 +23,8 @@ import { likelyTicket } from "@/lib/numerisk/text";
 import { EmailToEventButton } from "../EmailToEventButton";
 import type { DossierProps } from "./DossierColumn";
 import { TicketCard } from "./TicketCard";
-import { ActionRow, DASHED, ICON, IconTool, Offer, QuickAction, Section } from "./parts";
-import { useSettled, type DossierClient } from "./useDossierClient";
+import { ActionRow, DASHED, ICON, IconTool, Offer, QuickAction, Section, Small } from "./parts";
+import { sureClient, useSettled, type DossierClient } from "./useDossierClient";
 import { pourTarget } from "./pour-target";
 import type { useThreadTasks } from "./useThreadTasks";
 
@@ -91,15 +91,16 @@ export function MailBlock({ thread, accountId, note, onTicket, onTask, onArchive
   const offers = cited.length ? cited : likely ? [likely] : [];
   const subject = thread.messages[0]?.subject ?? "";
   const last = thread.messages.at(-1);
-  const client = dossier.link?.client ?? null;
+  const client = sureClient(dossier);
   const poured = useMemo(() => new Set(exchanges.map((e) => e.messageId).filter(Boolean)), [exchanges]);
   const { message, done } = pourTarget(thread, dossier.self, poured);
-  const canPour = enabled && !note && client !== null && message !== undefined;
+  const canPour = enabled && !note && message !== undefined && (dossier.client !== null || dossier.several.length > 0);
   const waiting = usePendingSend(client && message ? pourSlot(client.id, message) : "");
+  const pourNote = waiting && !done ? "Parti sans réponse : ouvre pour vérifier." : message && whyNotPour(message) ? "Impossible pour ce message : ouvre pour savoir pourquoi." : null;
   const canAttach = enabled && !dossier.client && !dossier.several.length;
   const offerClient = canAttach && dossier.address !== null && !dossier.finding;
   const attach = () => openClientPanel({ accountId, thread, note, mode: "pick" });
-  const bare = !links.length && !stuck && !offers.length && !tasks.tasks.length && !canPour;
+  const bare = !links.length && !stuck && !offers.length && !tasks.tasks.length;
   const today = dayIn(0);
   return (
     <Section
@@ -193,19 +194,26 @@ export function MailBlock({ thread, accountId, note, onTicket, onTask, onArchive
           </div>
         );
       })}
-      {canPour && (
-        <ActionRow
-          icon={done ? <CheckCircle weight="fill" aria-hidden style={{ ...ICON, color: "var(--color-success)" }} /> : <DownloadSimple aria-hidden style={ICON} />}
-          label={done ? "Versé dans les Échanges" : "Verser dans les Échanges"}
-          small={waiting && !done ? "Parti sans réponse : ouvre pour vérifier" : whyNotPour(message) ? "Impossible pour ce message" : done && thread.messages.length > 1 ? "Verser un autre message du fil" : "Visible de toute l'équipe"}
-          onPress={() => openClientPanel({ accountId, thread, note, mode: "pour" })}
-        />
-      )}
       {bare && (
         <div className="flex gap-1.5 pt-1 [&_button]:h-8 [&_button]:min-h-8 [&_button]:flex-auto [&_button]:justify-center [&_button]:gap-1.5 [&_button]:border [&_button]:px-1.5 [&_button]:text-[13px] [&_button]:font-medium [&_svg]:m-0 max-md:[&_button]:h-11 max-md:[&_button]:min-h-11">
           {onTicket && <QuickAction text="Ticket" label="Lier ou créer un ticket" shortcut={shortcutKey("ticket")} icon={<Kanban style={ICON} aria-hidden />} onPress={onTicket} />}
           {onTask && <QuickAction text="Tâche" label="En tâche, puis ranger" shortcut={shortcutKey("toTask")} icon={<Checks style={ICON} aria-hidden />} onPress={onTask} />}
           {last && <EmailToEventButton message={last}>Rendez-vous</EmailToEventButton>}
+        </div>
+      )}
+      {canPour && (
+        <div className="mt-1.5">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-8 min-h-8 w-full justify-center gap-1.5 border px-2 text-[13px] font-medium [&>svg]:m-0 max-md:h-11 max-md:min-h-11"
+            onPress={() => openClientPanel({ accountId, thread, note, mode: "pour" })}
+          >
+            {done ? <CheckCircle weight="fill" aria-hidden style={{ ...ICON, color: "var(--color-success)" }} /> : <DownloadSimple aria-hidden style={ICON} />}
+            {done ? "Versé dans les Échanges" : "Verser dans les Échanges"}
+            <Kbd className="h-[18px] min-h-0 min-w-[18px] justify-center px-1 py-0 max-md:hidden">{shortcutKey("pour")}</Kbd>
+          </Button>
+          {pourNote && <Small>{pourNote}</Small>}
         </div>
       )}
       {(bare ? canAttach : offerClient) && <ActionRow icon={<Buildings style={ICON} aria-hidden />} label="Choisir le client" shortcut={shortcutKey("client")} onPress={attach} />}

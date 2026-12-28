@@ -32,7 +32,7 @@ export interface DossierClient {
   address: string | null;
   link: ClientLink | null;
   client: ClientRef | null;
-  /** Client proposé d'après l'adresse, que personne n'a confirmé. */
+  /** Client proposé d'après le seul domaine de l'adresse, que personne n'a confirmé. */
   guess: FoundClient | null;
   /** Plusieurs clients possibles : à la personne de choisir. */
   several: FoundClient[];
@@ -41,7 +41,10 @@ export interface DossierClient {
   error: unknown;
 }
 
-/** Le client d'un fil : rattaché à ce mail, sinon à l'interlocuteur, sinon proposé d'après son adresse. */
+/** Le client confirmé, le seul chez qui on écrit. */
+export const sureClient = (dossier: DossierClient): ClientRef | null => (dossier.guess ? null : dossier.client);
+
+/** Le client d'un fil : rattaché à ce mail, sinon à l'interlocuteur, sinon celui dont il est un contact, sinon proposé d'après son domaine. */
 export function useDossierClient(thread: EmailThread | null, accountId: string, note: boolean): DossierClient {
   const self = useSelfAddresses();
   const { enabled, status } = useNumerisk();
@@ -53,15 +56,15 @@ export function useDossierClient(thread: EmailThread | null, accountId: string, 
   const found = useClientsOfAddress(ready && !link ? address : null, settled);
   const list = !link && address && enabled && !isDenied(found.error) ? (found.data ?? NONE) : NONE;
   const exact = list.filter((c) => c.raison.startsWith("email"));
-  const guess = list.length === 1 ? list[0]! : exact.length === 1 ? exact[0]! : null;
+  const match = exact.length === 1 ? exact[0]! : list.length === 1 ? list[0]! : null;
   return {
     self,
     person,
     address,
     link,
-    client: link ? link.client : guess,
-    guess,
-    several: guess ? NONE : list,
+    client: link ? link.client : match,
+    guess: exact.length === 1 ? null : match,
+    several: match ? NONE : list,
     settled,
     // Vrai dès l'ouverture du mail : la place du client est tenue au lieu de clignoter.
     finding: enabled && status === "connected" && address !== null && mayAsk(address) && !link && !found.data && !found.error,
