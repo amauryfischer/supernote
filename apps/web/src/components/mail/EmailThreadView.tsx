@@ -295,6 +295,8 @@ interface EmailThreadViewProps {
   draftsBusy?: boolean;
   /** Encart sous l'en-tête (sujets « voir avec » le correspondant…). */
   topSlot?: ReactNode;
+  /** Les tickets du fil sont déjà à l'écran, dans le volet « Dossier ». */
+  ticketsAside?: boolean;
   /** Capture du fil (menu « Plus », desktop — la barre du haut mobile les porte déjà). */
   onCaptureNote?: () => void;
   /** Crée une tâche liée au fil puis le range (annulable depuis la page). */
@@ -344,6 +346,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
       hideTour,
       onGatherStray,
       topSlot,
+      ticketsAside = false,
       onCaptureBase,
       listSummary,
       onClose,
@@ -2528,7 +2531,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
 
       {annotationBlock}
 
-      {!embedded && selfEmail && (
+      {!embedded && !ticketsAside && selfEmail && (
         <MailTickets
           accountId={selfEmail}
           thread={thread}

@@ -3298,6 +3298,7 @@ export default function MailPage() {
       onRemindElsewhere={remindFromSubject}
       onOpenThread={(id) => void openThread(id)}
       onOpenAttachments={(who) => setGallery({ kind: "person", email: who.email, name: who.name })}
+      ticketsAside={!isMobile && !columns.floating && columns.dossierOpen && !draftsOpen}
       topSlot={
         <>
           {thread.labelIds.includes("DRAFT") && (
