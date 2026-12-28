@@ -1252,16 +1252,39 @@ html, body {
     0 0 0 3px color-mix(in oklab, var(--sn-ember) 24%, transparent),
     0 0 12px 2px color-mix(in oklab, var(--sn-ember) 75%, transparent);
 }
+/* Le halo pulse par fondu de deux ombres fixes : animer `box-shadow` occupait le fil principal en continu. */
 @media (prefers-reduced-motion: no-preference) {
   .sn-ember[data-heat="4"] {
+    position: relative;
+    box-shadow: none;
+  }
+  .sn-ember[data-heat="4"]::before,
+  .sn-ember[data-heat="4"]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow:
+      0 0 0 3px color-mix(in oklab, var(--sn-ember) 24%, transparent),
+      0 0 12px 2px color-mix(in oklab, var(--sn-ember) 75%, transparent);
     animation: sn-ember-pulse 2.4s var(--sn-ease-standard) infinite;
+  }
+  .sn-ember[data-heat="4"]::after {
+    box-shadow:
+      0 0 0 5px color-mix(in oklab, var(--sn-ember) 14%, transparent),
+      0 0 16px 3px color-mix(in oklab, var(--sn-ember) 55%, transparent);
+    opacity: 0;
+    animation-name: sn-ember-pulse-wide;
   }
 }
 @keyframes sn-ember-pulse {
   50% {
-    box-shadow:
-      0 0 0 5px color-mix(in oklab, var(--sn-ember) 14%, transparent),
-      0 0 16px 3px color-mix(in oklab, var(--sn-ember) 55%, transparent);
+    opacity: 0;
+  }
+}
+@keyframes sn-ember-pulse-wide {
+  50% {
+    opacity: 1;
   }
 }
 
