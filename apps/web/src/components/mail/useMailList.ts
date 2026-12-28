@@ -14,7 +14,7 @@
  * La page garde la sélection (fil/groupe ouvert) : un chargement n'y touche pas.
  */
 
-import { useCallback, useRef, useState } from "react";
+import { startTransition, useCallback, useRef, useState } from "react";
 import {
   getInboxCounts,
   listThreadSummariesPage,
@@ -360,10 +360,13 @@ export function useMailList({
         if (reqId !== localReqRef.current) return undefined;
         // Sans filtre d'onglet : une recherche doit trouver AUSSI ce qui est routé dans
         // un groupe ou converti en tâche, sinon on cherche dans une boîte amputée sans le dire.
-        setRows(buildRows(items, labelNames, true));
-        setNextPageToken(undefined);
-        setListError(null);
-        setListLoading(false);
+        // En transition : dessiner les résultats ne retient pas la lettre suivante.
+        startTransition(() => {
+          setRows(buildRows(items, labelNames, true));
+          setNextPageToken(undefined);
+          setListError(null);
+          setListLoading(false);
+        });
         return items.length;
       } catch {
         return reqId === localReqRef.current ? null : undefined;

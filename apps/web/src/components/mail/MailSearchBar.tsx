@@ -14,7 +14,7 @@
  * le filtrage local débattu côté page) et la validation (`onSubmit`).
  */
 
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { startTransition, useEffect, useOptimistic, useRef, useState, type RefObject } from "react";
 import { Tooltip, Button, Input } from "@supernote/ui";
 import { MagnifyingGlass, X, ClockCounterClockwise, Lightning } from "@phosphor-icons/react";
 import {
@@ -72,47 +72,14 @@ export function MailSearchBar({
   return (
     <div ref={wrapRef} className={inTopBar ? "relative w-full" : "relative flex flex-col gap-1.5 px-2.5 pb-1.5 pt-2.5"}>
       <div className="flex items-center gap-1">
-        <div className="relative min-w-0 flex-1">
-        <MagnifyingGlass
-          size={14}
-          aria-hidden
-          className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2"
-          style={{ color: "var(--text-muted)" }}
+        <SearchField
+          applied={value}
+          onChange={onChange}
+          onSubmit={onSubmit}
+          onClear={onClear}
+          inputRef={inputRef}
+          setFocused={setFocused}
         />
-        <Input
-          ref={inputRef}
-          spellCheck={false}
-          autoCorrect="off"
-          autoCapitalize="off"
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          onFocus={() => setFocused(true)}
-          placeholder="Rechercher dans les mails"
-          className={`h-8 w-full pl-8 text-[13px] ${value ? "pr-24" : "pr-8"}`}
-          aria-label="Rechercher dans les emails"
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              setFocused(false);
-              onSubmit(value);
-            }
-            if (e.key === "Escape") {
-              e.preventDefault();
-              if (value) onClear();
-              setFocused(false);
-              (e.target as HTMLInputElement).blur();
-            }
-          }}
-        />
-        {/* Une seule recherche : filtre local à la frappe, ↵ élargit à tout Gmail. */}
-        <kbd
-          aria-hidden
-          className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded-[3px] border px-1 font-mono text-[10px] leading-4"
-          style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}
-        >
-          {value ? "↵ tout Gmail" : "/"}
-        </kbd>
-        </div>
         {value && (
           <Tooltip content="Effacer la recherche">
             <Button
@@ -242,6 +209,74 @@ export function MailSearchBar({
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+/** La lettre s'affiche tout de suite ; filtres, liste et page se redessinent ensuite, en tâche interruptible. */
+function SearchField({
+  applied,
+  onChange,
+  onSubmit,
+  onClear,
+  inputRef,
+  setFocused,
+}: {
+  applied: string;
+  onChange: (v: string) => void;
+  onSubmit: (v: string) => void;
+  onClear: () => void;
+  inputRef: RefObject<HTMLInputElement | null> | undefined;
+  setFocused: (focused: boolean) => void;
+}) {
+  const [value, setValue] = useOptimistic(applied);
+  const type = (next: string) =>
+    startTransition(() => {
+      setValue(next);
+      onChange(next);
+    });
+
+  return (
+    <div className="relative min-w-0 flex-1">
+      <MagnifyingGlass
+        size={14}
+        aria-hidden
+        className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2"
+        style={{ color: "var(--text-muted)" }}
+      />
+      <Input
+        ref={inputRef}
+        spellCheck={false}
+        autoCorrect="off"
+        autoCapitalize="off"
+        value={value}
+        onChange={(e) => type(e.target.value)}
+        onFocus={() => setFocused(true)}
+        placeholder="Rechercher dans les mails"
+        className={`h-8 w-full pl-8 text-[13px] ${value ? "pr-24" : "pr-8"}`}
+        aria-label="Rechercher dans les emails"
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            setFocused(false);
+            onSubmit(value);
+          }
+          if (e.key === "Escape") {
+            e.preventDefault();
+            if (value) onClear();
+            setFocused(false);
+            (e.target as HTMLInputElement).blur();
+          }
+        }}
+      />
+      {/* Une seule recherche : filtre local à la frappe, ↵ élargit à tout Gmail. */}
+      <kbd
+        aria-hidden
+        className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded-[3px] border px-1 font-mono text-[10px] leading-4"
+        style={{ borderColor: "var(--border)", color: "var(--text-muted)" }}
+      >
+        {value ? "↵ tout Gmail" : "/"}
+      </kbd>
     </div>
   );
 }

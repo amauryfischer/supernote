@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import { startTransition, useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { Spinner, TabsRoot, TabList, Tab } from "@heroui/react";
 import { Badge, Button, EmptyState, Skeleton, Checkbox } from "@supernote/ui";
 import {
@@ -350,6 +350,8 @@ export default function MailPage() {
   // LOCAUX (mirror) ; `remote` = résultats Gmail après validation.
   const [localCount, setLocalCount] = useState<number | null>(null);
   const [remoteSearch, setRemoteSearch] = useState(false);
+  // Effacée pendant que ses résultats se dessinaient : `searchMode` n'a pas bougé, la boîte doit quand même revenir.
+  const [searchCleared, setSearchCleared] = useState(0);
   const searchMode = localCount !== null && !remoteSearch ? "local" : query !== DEFAULT_MAIL_QUERY ? "remote" : "none";
   const searchModeRef = useRef(searchMode);
   searchModeRef.current = searchMode;
@@ -777,7 +779,7 @@ export default function MailPage() {
     if (mailTab === "todo" || searchMode === "local") return;
     setRows(buildRows(cumItems, labelNames));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mailTab, groups, cumItems, labelNames, buildRows, searchMode]);
+  }, [mailTab, groups, cumItems, labelNames, buildRows, searchMode, searchCleared]);
 
   // Resynchro pendant la session : la liste suit Gmail sans rechargement. Jamais
   // sous une recherche, une sélection multiple ou un chargement, et jamais sans
@@ -2146,14 +2148,17 @@ export default function MailPage() {
         } else {
           // La boîte se re-dérive des items déjà chargés ; cet appel écarte une recherche encore en vol.
           void searchLocal("");
+          setSearchCleared((n) => n + 1);
         }
         return;
       }
       searchDebounceRef.current = setTimeout(() => {
         void searchLocal(next).then((count) => {
           if (count === undefined) return;
-          setRemoteSearch(false);
-          setLocalCount(count);
+          startTransition(() => {
+            setRemoteSearch(false);
+            setLocalCount(count);
+          });
         });
       }, 120);
     },
