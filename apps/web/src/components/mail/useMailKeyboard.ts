@@ -42,9 +42,6 @@ export interface UseMailKeyboardOptions {
   handlers: Partial<Record<MailActionId, () => void>>;
 }
 
-/** Le Tunnel est un `dialog` plein écran, mais il laisse au clavier de /mail les actions du fil. */
-const DIALOG = '[role="dialog"]:not(.sn-tunnel), [role="alertdialog"]';
-
 /** Champ, éditeur, fenêtre ou menu : ses frappes sont à lui, et le focus y reste. */
 export function ownsKeyboard(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
@@ -54,11 +51,11 @@ export function ownsKeyboard(target: EventTarget | null): boolean {
   // Une modale ouverte par un composant enfant (barre de report…) ne passe pas par l'état de la page.
   // Une case à cocher focalisée (sélection multiple) n'est pas une saisie : les raccourcis restent actifs.
   const typing = tag === "INPUT" ? !["checkbox", "radio"].includes((el as HTMLInputElement).type) : tag === "TEXTAREA" || tag === "SELECT";
-  return typing || !!el.closest?.(`${DIALOG}, [role="menu"]`);
+  return typing || !!el.closest?.('[role="dialog"], [role="alertdialog"], [role="menu"]');
 }
 
 /** Fenêtre ouverte dont le focus est retombé sur la page (champ désactivé pendant un envoi…). */
-const dialogOpen = () => document.querySelector(DIALOG) !== null;
+const dialogOpen = () => document.querySelector('[role="dialog"], [role="alertdialog"]') !== null;
 
 /**
  * Renvoie le préfixe d'accord en attente (`"g"` ou null) — utile pour afficher

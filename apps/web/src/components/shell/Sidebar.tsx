@@ -6,7 +6,6 @@ import { usePathname } from "next/navigation";
 import { useNotifications } from "@supernote/notifications/renderer";
 import { useTranslations } from "next-intl";
 import { HeldKeys } from "@/components/command/HeldKeys";
-import { useColdCount } from "@/components/cooling/useColdCount";
 import { useVault, type RecentVault } from "@/lib/pwa/PwaVaultSetup";
 import { VaultSwitcherList } from "./VaultSwitcherList";
 import { usePluginEnabled } from "@/hooks/usePluginEnabled";
@@ -48,7 +47,6 @@ export const Sidebar = memo(function Sidebar() {
   // Fils non lus en boîte de réception → badge discret sur l'entrée « Mail ».
   // Le hook renvoie 0 (donc pas de badge) tant que Gmail n'est pas connecté.
   const mailUnread = useInboxUnreadCount();
-  const coldCount = useColdCount();
   const numeriskEnabled = useNumerisk().enabled;
   const gateEnabled: Record<NavGate, boolean> = {
     routines: routinesEnabled,
@@ -161,7 +159,6 @@ export const Sidebar = memo(function Sidebar() {
         labelOf={(item) => t(item.labelKey)}
         settingsLabel={t(NAV_SETTINGS.labelKey)}
         mailUnread={mailUnread}
-        coldCount={coldCount}
         unreadNotifications={unreadCount}
         onOpenNotifications={() => setNotifOpen(true)}
       />

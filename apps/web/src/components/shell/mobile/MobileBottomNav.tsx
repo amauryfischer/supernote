@@ -15,7 +15,6 @@ import { usePathname } from "next/navigation";
 import { memo } from "react";
 import { Button } from "@supernote/ui";
 import { MOBILE_MORE_MATCH_PREFIXES } from "@/lib/navigation/catalog";
-import { useColdCount } from "@/components/cooling/useColdCount";
 
 interface NavTab {
   href: string;
@@ -31,8 +30,6 @@ interface NavTab {
   /** Graisse active : `fill` par défaut ; les trois points pleins formaient
    *  une pilule noire. */
   activeWeight?: IconWeight;
-  /** Pastille de compte (froids du feu de camp, qui vit dans « Plus »). */
-  badge?: { count: number; label: string };
 }
 
 /**
@@ -52,7 +49,6 @@ export const MobileBottomNav = memo(function MobileBottomNav({
   onOpenMore: () => void;
 }) {
   const pathname = usePathname();
-  const coldCount = useColdCount();
 
   // Le créneau central reste réservé au FAB ; chaque côté occupe une moitié
   // pour que ce créneau reste centré.
@@ -95,7 +91,6 @@ export const MobileBottomNav = memo(function MobileBottomNav({
       icon: DotsThree,
       activeWeight: "bold",
       onPress: onOpenMore,
-      badge: coldCount > 0 ? { count: coldCount, label: `${coldCount} froid${coldCount > 1 ? "s" : ""} au feu de camp` } : undefined,
       match: (p) =>
         // Highlight "Plus" whenever we're on a section that lives only in the
         // drawer (finance, contacts, assistant IA, pomodoro…). Dérivé
@@ -188,22 +183,11 @@ const NavTabButton = memo(function NavTabButton({
         // ⚠️ `.button--md` (hors @layer) fixe hauteur/padding/rayon et bat les
         // utilitaires Tailwind : seul l'inline aligne l'onglet sur les `Link`.
         style={{ ...style, height: "100%", padding: 0, borderRadius: 0 }}
-        aria-label={tab.badge ? `${tab.label}, ${tab.badge.label}` : tab.label}
+        aria-label={tab.label}
         aria-current={active ? "page" : undefined}
       >
         {indicator}
-        <span className="relative flex">
-          <Icon size={22} weight={active ? (tab.activeWeight ?? "fill") : "regular"} />
-          {tab.badge && (
-            <span
-              aria-hidden
-              className="absolute -right-2.5 -top-1 min-w-4 rounded-full px-1 text-center font-mono text-[9.5px] font-semibold leading-4 tabular-nums"
-              style={{ background: "var(--sn-ember)", color: "oklch(0.18 0.03 45)" }}
-            >
-              {tab.badge.count > 99 ? "99+" : tab.badge.count}
-            </span>
-          )}
-        </span>
+        <Icon size={22} weight={active ? (tab.activeWeight ?? "fill") : "regular"} />
         <span>{tab.label}</span>
       </Button>
     );

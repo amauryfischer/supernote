@@ -2,8 +2,8 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID, 
 import { CLIENT_ID, createMailMirror, entityIdOf, fieldsOf, inInbox } from "./mail-mirror-backend.mjs";
 import { createPushStore } from "./push-store.mjs";
 
-const CATEGORIES = ["reminder", "event", "followup", "snooze", "habit", "campfire"];
-const SHARED = new Set(["reminder", "event", "habit", "campfire"]);
+const CATEGORIES = ["reminder", "event", "followup", "snooze", "habit"];
+const SHARED = new Set(["reminder", "event", "habit"]);
 const HORIZON_MS = 7 * 24 * 60 * 60 * 1000;
 const MISSED_MS = 15 * 60 * 1000;
 const MAX_ROWS = 200;
@@ -25,7 +25,6 @@ export const DEFAULT_PREFS = Object.freeze({
   reminder: true,
   event: true,
   habit: true,
-  campfire: true,
   followup: true,
   quiet: Object.freeze({ on: true, start: "22:00", end: "07:30" }),
   tz: "Europe/Paris",
@@ -36,8 +35,6 @@ export function validPrefs(p) {
   if (!p || typeof p !== "object" || !["people", "all", "off"].includes(p.mail)) return null;
   const flags = ["reminder", "event", "habit", "followup"];
   if (flags.some((k) => typeof p[k] !== "boolean")) return null;
-  // Facultatif : les préférences enregistrées avant le feu de camp restent valides (absent = activé).
-  if (p.campfire !== undefined && typeof p.campfire !== "boolean") return null;
   const q = p.quiet;
   if (!q || typeof q.on !== "boolean" || !HHMM.test(q.start) || !HHMM.test(q.end)) return null;
   if (typeof p.tz !== "string" || p.tz.length > 64) return null;
@@ -46,7 +43,7 @@ export function validPrefs(p) {
   } catch {
     return null;
   }
-  return { mail: p.mail, ...Object.fromEntries(flags.map((k) => [k, p[k]])), campfire: p.campfire !== false, quiet: { on: q.on, start: q.start, end: q.end }, tz: p.tz };
+  return { mail: p.mail, ...Object.fromEntries(flags.map((k) => [k, p[k]])), quiet: { on: q.on, start: q.start, end: q.end }, tz: p.tz };
 }
 
 export function parsePrefs(text) {
@@ -644,6 +641,8 @@ export async function createPushBackend({ vaultAuthed, vaultProtected, latestOp,
         });
       }
       for (const row of await store.claimDue(now)) {
+        // Rappel d'une catégorie retirée, encore programmé en base.
+        if (row.category !== "later" && !CATEGORIES.includes(row.category)) continue;
         if (now - Number(row.fireat) > MISSED_MS || (await supersededReturn(row, returns))) continue;
         await announce(row);
       }
