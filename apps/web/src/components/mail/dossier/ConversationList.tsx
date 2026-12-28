@@ -3,7 +3,7 @@
 import { memo, useEffect, useMemo, useState, type ComponentProps } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Button, Checkbox, Tooltip } from "@supernote/ui";
-import { CheckCircle, Clock, DotsThree, NotePencil, Paperclip, Snowflake, Sparkle, Star, User, UsersThree } from "@phosphor-icons/react";
+import { CheckCircle, Clock, DotsThree, NotePencil, Paperclip, Sparkle, Star, User, UsersThree } from "@phosphor-icons/react";
 import { useSettings } from "@/components/settings/SettingsContext";
 import { ContactAvatar } from "@/components/contacts/ContactAvatar";
 import { StateIcon } from "@/components/projets/bits";
@@ -26,13 +26,13 @@ type SharedProps = Pick<
   ComponentProps<typeof MailOverlayList>,
   | "onPick" | "onToggleStar" | "labelColors" | "selectedIndex" | "selectedThreadIds" | "onToggleRowSelection" | "onConvertRowToTodo"
   | "onTriageRow" | "canTriage" | "onSnoozeRow" | "onTaskRow" | "onRemindRow" | "onMarkRowRead" | "onApplyLabel" | "userLabels"
-  | "scrollElementRef" | "onSwipeRow" | "onLongPressRow" | "summaries" | "annotations" | "selfNoteIds" | "onRestoreRow" | "coolStages"
-  | "ashedLabelId" | "menuRequest" | "activeKey" | "rows"
+  | "scrollElementRef" | "onSwipeRow" | "onLongPressRow" | "summaries" | "annotations" | "selfNoteIds" | "onRestoreRow"
+  | "menuRequest" | "activeKey" | "rows"
 > & { selfEmails: readonly string[]; lead: WaitingLead | null; onToggleLead: () => void };
 
 type Single = Extract<OverlayRow, { kind: "single" }>;
 
-interface RowShared extends Pick<SharedProps, "labelColors" | "canTriage" | "userLabels" | "summaries" | "annotations" | "selfNoteIds" | "coolStages" | "ashedLabelId" | "selfEmails"> {
+interface RowShared extends Pick<SharedProps, "labelColors" | "canTriage" | "userLabels" | "summaries" | "annotations" | "selfNoteIds" | "selfEmails"> {
   onPick: (row: OverlayRow) => void;
   onToggleSelection?: (row: OverlayRow) => void;
   onTriage?: (row: OverlayRow, action: "archive") => void;
@@ -119,11 +119,8 @@ const Row = memo(function Row({ row, idx, active, cursored, checked, shared }: {
   const { selfEmails, isMobile, annotations, summaries, userLabels, labelColors, canTriage } = shared;
   const [hot, setHot] = useState(false);
   const unread = item.labelIds.includes("UNREAD");
-  const ashed = Boolean(shared.ashedLabelId && item.labelIds.includes(shared.ashedLabelId));
-  const cool = shared.coolStages?.get(item.id);
   const selfNote = isSelfNote(item, selfEmails, shared.selfNoteIds);
-  // En cendres, on l'a laissé mourir : plus d'attente.
-  const wait = ashed ? null : waitOf(item, selfEmails, shared.selfNoteIds);
+  const wait = waitOf(item, selfEmails, shared.selfNoteIds);
   const tally = subjectTally(item.id);
   const annotation = annotations?.get(item.id);
   const note = annotation?.note || undefined;
@@ -132,7 +129,7 @@ const Row = memo(function Row({ row, idx, active, cursored, checked, shared }: {
   const subject = displaySubject(item.subject, item.snippet, annotation) || "(sans objet)";
   const labels = item.labelIds.flatMap((id) => {
     const name = userLabels?.get(id);
-    return name === undefined || id === shared.ashedLabelId || EMAIL_LIKE.test(name) ? [] : [{ id, name }];
+    return name === undefined || EMAIL_LIKE.test(name) ? [] : [{ id, name }];
   });
   const tickets = shared.tickets.get(item.id) ?? [];
   const ticket = tickets.find((t) => t.category !== "TERMINE") ?? tickets[0];
@@ -182,7 +179,7 @@ const Row = memo(function Row({ row, idx, active, cursored, checked, shared }: {
         onPress={() => shared.onPick(row)}
         className="h-full min-h-0 min-w-0 flex-1 flex-col items-stretch justify-center gap-0 whitespace-nowrap rounded-none bg-transparent py-0 pl-2.5 pr-3 text-left font-normal hover:bg-transparent max-md:pr-3.5"
       >
-        <span className="flex w-full min-w-0 flex-col" data-cool={ashed ? "ashed" : cool?.stage}>
+        <span className="flex w-full min-w-0 flex-col">
           <span className="flex min-w-0 items-center gap-[7px] leading-[19px] max-md:leading-[22px]">
             <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-[13px] max-md:text-[15px]" style={{ color: "var(--text-primary)" }}>
               <span className="min-w-14 shrink truncate" title={item.digest?.people.map((p) => p.name || p.email).join(", ") || item.from.email}>
@@ -227,9 +224,6 @@ const Row = memo(function Row({ row, idx, active, cursored, checked, shared }: {
               )}
             </span>
             <WaitMark wait={wait} />
-            {cool?.stage === "cold" && !ashed && (
-              <Snowflake size={11} weight="bold" className="sn-frost" style={{ width: 11, height: 11 }} aria-label={cool.days > 0 ? `Froid depuis ${cool.days} j` : "Froid"} />
-            )}
             <span
               className={`w-[50px] shrink-0 text-right font-mono text-[11.5px] tabular-nums max-md:text-[12px] ${unread ? "font-semibold" : ""}`}
               style={{ color: unread ? "var(--text-primary)" : "var(--text-secondary)" }}
@@ -267,8 +261,8 @@ const Row = memo(function Row({ row, idx, active, cursored, checked, shared }: {
             )}
           </span>
         </span>
-        {(unread || wait?.side === "me" || ashed) && (
-          <span className="sr-only">{[unread && "Non lu", wait?.side === "me" && "À toi de répondre", ashed && "En cendres"].filter(Boolean).join(", ")}</span>
+        {(unread || wait?.side === "me") && (
+          <span className="sr-only">{[unread && "Non lu", wait?.side === "me" && "À toi de répondre"].filter(Boolean).join(", ")}</span>
         )}
       </Button>
       {hot && !isMobile && (
@@ -390,8 +384,6 @@ export function ConversationList({
     summaries: rest.summaries,
     annotations: rest.annotations,
     selfNoteIds: rest.selfNoteIds,
-    coolStages: rest.coolStages,
-    ashedLabelId: rest.ashedLabelId,
     selfEmails: rest.selfEmails,
     onPick: useRelay(onPick)!,
     onToggleSelection: useRelay(onToggleRowSelection),

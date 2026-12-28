@@ -767,7 +767,6 @@ export default function MailPage() {
     selfEmails: selfAddresses,
     selfNoteIds: selfNotes?.ids,
     labelNames,
-    ashedLabelId: cendresLabelId,
   });
   const displayRows = !flat ? sectionRows : filtering ? filters.shown : rows;
   // Le Tunnel prend les fils dans l'ordre de priorité de la boîte : Todo, Étoilés, À toi.
@@ -3070,8 +3069,6 @@ export default function MailPage() {
       separator: i === 0,
       onPress: () => openMeeting(a),
     })),
-    { key: "tunnel", label: "Tunnel", startContent: <Spiral size={14} />, separator: true, onPress: () => navigate("/tunnel") },
-    { key: "campfire", label: coldLabel, startContent: <Fire size={14} />, onPress: () => navigate("/feu-de-camp") },
   ];
   const optionItems: DropdownMenuItem[] = [
     {

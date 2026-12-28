@@ -82,7 +82,7 @@ export function WaitMark({ wait }: { wait: Wait | null }) {
       }}
       title={`${mine ? "Attend ta réponse" : "Tu attends une réponse"} depuis ${age}`}
     >
-      {!mine && <span aria-hidden className="h-1.5 w-1.5 rounded-full" style={{ border: "1.5px solid var(--sn-frost)" }} />}
+      {!mine && <span aria-hidden className="h-1.5 w-1.5 rounded-full" style={{ border: "1.5px solid var(--text-muted)" }} />}
       {age}
     </span>
   );
@@ -152,7 +152,7 @@ export function WaitHeadline({ wait, who, note, lastAt, children }: {
         <span
           aria-hidden
           className="h-[7px] w-[7px] shrink-0 rounded-full"
-          style={wait.side === "me" ? { background: "var(--sn-ember)" } : { border: "1.5px solid var(--sn-frost)" }}
+          style={wait.side === "me" ? { background: "var(--sn-ember)" } : { border: "1.5px solid var(--text-muted)" }}
         />
       )}
       <span>

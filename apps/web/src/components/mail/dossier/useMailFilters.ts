@@ -48,7 +48,7 @@ export interface WaitingLead {
   open: boolean;
 }
 
-export function useMailFilters({ rows, inbox, openId, selfEmails, selfNoteIds, labelNames, ashedLabelId }: {
+export function useMailFilters({ rows, inbox, openId, selfEmails, selfNoteIds, labelNames }: {
   rows: readonly OverlayRow[];
   /** Boîte de réception ; `null` quand la liste chargée est une autre boîte : les comptes restent ceux d'avant. */
   inbox: readonly ThreadListItem[] | null;
@@ -56,7 +56,6 @@ export function useMailFilters({ rows, inbox, openId, selfEmails, selfNoteIds, l
   selfEmails: readonly string[];
   selfNoteIds?: ReadonlySet<string>;
   labelNames: ReadonlyMap<string, string>;
-  ashedLabelId: string | null;
 }) {
   const [filter, setFilterRaw] = useState<MailFilter>("all");
   // Lire un non-lu ou répondre à un « à toi » le ferait sortir du filtre sous les yeux : il reste jusqu'au prochain choix.
@@ -117,12 +116,12 @@ export function useMailFilters({ rows, inbox, openId, selfEmails, selfNoteIds, l
       for (const id of it.labelIds) byLabel.set(id, (byLabel.get(id) ?? 0) + 1);
     }
     const labels = [...labelNames]
-      .filter(([id, name]) => id !== ashedLabelId && !EMAIL_LIKE.test(name) && (byLabel.has(id) || filter === `l:${id}`))
+      .filter(([id, name]) => !EMAIL_LIKE.test(name) && (byLabel.has(id) || filter === `l:${id}`))
       .map<MailFilterLabel>(([id, name]) => ({ id, name, count: byLabel.get(id) ?? 0 }))
       .sort((a, b) => a.name.localeCompare(b.name, "fr", { sensitivity: "base" }));
     return { counts: c, labels };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [counted, selfEmails, selfNoteIds, labelNames, ashedLabelId, filter, tallies, minute]);
+  }, [counted, selfEmails, selfNoteIds, labelNames, filter, tallies, minute]);
 
   return {
     filter,
