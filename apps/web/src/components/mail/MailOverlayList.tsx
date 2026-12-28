@@ -29,7 +29,7 @@ import {
 import type { MailSectionId, MailSectionMarker } from "@/lib/mail-sections";
 import { rowCheckState } from "@/lib/mail-selection";
 import { QUADRANTS, type EisenhowerQuadrant } from "@/lib/mail-eisenhower";
-import { SNOOZE_PRESETS, type TriageAction } from "@/lib/mail-triage";
+import { SNOOZE_PRESETS, isDiscarded, type TriageAction } from "@/lib/mail-triage";
 import type { GmailLabelColor } from "@/lib/gmail";
 import { formatMailDate } from "@/lib/mail-date";
 import { heatLevel, spanLabel } from "@/lib/mail-age";
@@ -1164,8 +1164,8 @@ export function MailRowContextMenu({
   const single = row.kind === "single" ? row.item : null;
   const unread = rowHasUnread(row);
   const starred = rowHasStar(row);
-  const inSpam = single?.labelIds.includes("SPAM") ?? false;
-  const inTrash = single?.labelIds.includes("TRASH") ?? false;
+  const inSpam = single !== null && isDiscarded(single.labelIds, "SPAM");
+  const inTrash = single !== null && isDiscarded(single.labelIds, "TRASH");
   const can = (action: TriageAction) => !single || (canTriage?.(action, single.labelIds) ?? true);
   const run = (fn: () => void) => {
     fn();

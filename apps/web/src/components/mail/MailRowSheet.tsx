@@ -32,7 +32,7 @@ import { useSettings } from "@/components/settings/SettingsContext";
 import { openTicketPanel } from "@/lib/numerisk/panel";
 import { useNumerisk } from "@/lib/numerisk/session";
 import { isUnsureTally, subjectTally } from "@/lib/mail-tour";
-import type { TriageAction } from "@/lib/mail-triage";
+import { isDiscarded, type TriageAction } from "@/lib/mail-triage";
 import type { ThreadListItem } from "@/lib/gmail";
 
 export interface MailRowSheetProps {
@@ -107,8 +107,8 @@ export function MailRowSheet({
   const unread = item?.labelIds.includes("UNREAD") ?? false;
   const starred = item?.labelIds.includes("STARRED") ?? false;
 
-  const inSpam = item?.labelIds.includes("SPAM") ?? false;
-  const inTrash = item?.labelIds.includes("TRASH") ?? false;
+  const inSpam = item !== null && isDiscarded(item.labelIds, "SPAM");
+  const inTrash = item !== null && isDiscarded(item.labelIds, "TRASH");
 
   const silent = item ? subjectTally(item.id) : null;
 

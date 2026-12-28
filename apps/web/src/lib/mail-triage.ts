@@ -365,14 +365,21 @@ export async function applyTriage(
 // ─── Annulation (undo) d'un triage ────────────────────────────────────────────
 
 /**
+ * Fil jeté (corbeille ou spam). Les labels d'un fil sont l'union de ceux de ses messages : une réponse
+ * arrivée après la suppression le remet en boîte alors que les anciens messages gardent `TRASH`. PUR.
+ */
+export const isDiscarded = (labelIds: readonly string[], where: "TRASH" | "SPAM"): boolean =>
+  labelIds.includes(where) && !labelIds.includes(INBOX_LABEL);
+
+/**
  * Ce geste a-t-il un sens sur un fil portant ces labels ? Dans les brouillons,
  * aucun : la ligne montre un brouillon, le geste emporterait toute la conversation. PUR.
  */
 export function canTriage(action: TriageAction | "todo", labelIds: readonly string[], inDrafts: boolean): boolean {
   if (inDrafts) return false;
   if (action === "archive" || action === "snooze") return labelIds.includes(INBOX_LABEL);
-  if (action === "delete") return !labelIds.includes("TRASH");
-  return action === "todo" || !(labelIds.includes(SPAM_LABEL) || labelIds.includes("TRASH"));
+  if (action === "delete") return !isDiscarded(labelIds, "TRASH");
+  return action === "todo" || !(isDiscarded(labelIds, SPAM_LABEL) || isDiscarded(labelIds, "TRASH"));
 }
 
 /**
