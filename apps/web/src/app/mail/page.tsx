@@ -80,6 +80,7 @@ import { LabelPicker } from "@/components/mail/LabelPicker";
 import { usePullToRefresh } from "@/components/mail/usePullToRefresh";
 import { SwipeableRow, type SwipeAction } from "@/components/mail/SwipeableRow";
 import type { ForwardPrefill } from "@/lib/mail-forward";
+import { heldText, holdKeys } from "@/components/command/HeldKeys";
 import { ownsKeyboard, useMailKeyboard } from "@/components/mail/useMailKeyboard";
 import { ActiveTunnel, CampfireTunnel } from "@/components/tunnel/Tunnel";
 import type { TunnelEntry } from "@/components/tunnel/useTunnelQueue";
@@ -278,6 +279,16 @@ function triageMutation(id: string, action: TriageAction): MirrorMutation {
   return action === "delete"
     ? { threadId: id, kind: "trash", removeLabelIds: [INBOX_LABEL] }
     : { threadId: id, kind: "modifyLabels", ...actionToLabelOps(action) };
+}
+
+/** Silence au bout duquel la frappe retenue est rendue quand aucun champ ne prend le focus (fil illisible ou sans réponse possible). */
+const FIELD_FOCUS_MS = 1000;
+
+/** Exécute une action qui ouvre un champ dans le fil affiché. */
+function runIntent(h: EmailThreadHandle, intent: MailActionId, releaseKeys: (quietMs?: number) => void) {
+  const opened =
+    intent === "reply" ? h.focusReply() : intent === "replyAll" ? h.replyAll() : intent === "forward" ? h.forward() : h.openLabelPicker();
+  void Promise.resolve(opened).finally(() => releaseKeys(FIELD_FOCUS_MS));
 }
 
 // Après un clic, le focus reste sur la ligne cliquée : sans ça, j/k affiche un
@@ -874,12 +885,15 @@ export default function MailPage() {
   // Intention différée : `r` / `a` / `f` / `l` sur une ligne de la LISTE ouvrent
   // le fil puis exécutent l'action une fois le fil monté.
   const pendingIntentRef = useRef<MailActionId | null>(null);
+  const releaseKeysRef = useRef<(quietMs?: number) => void>(() => undefined);
+  useEffect(() => () => releaseKeysRef.current(), []);
 
   const itemsOfRef = useRef<(ids: readonly string[]) => ThreadListItem[]>(() => NO_ITEMS);
   const openThread = useCallback(
     async (threadId: string, item = itemsOfRef.current([threadId])[0]) => {
       const reqId = ++reqRef.current;
       pendingIntentRef.current = null;
+      releaseKeysRef.current();
       setThreadError(null);
       setSelectedThreadId(threadId);
       setOpenedItem(item ?? null);
@@ -902,6 +916,7 @@ export default function MailPage() {
         );
       } catch (err) {
         if (reqId !== reqRef.current || partial) return;
+        releaseKeysRef.current(FIELD_FOCUS_MS);
         const cause = syncFailureOf(err);
         setThreadError(`${cause === "unknown" ? "Gmail ne répond pas" : mailSyncFailureLabel(cause)}. Le contenu de cet email n'est pas encore sur cet appareil.`);
       }
@@ -945,16 +960,14 @@ export default function MailPage() {
     if (!intent || !thread) return;
     pendingIntentRef.current = null;
     const h = threadRef.current;
-    if (!h || ownsKeyboard(document.activeElement)) return;
-    if (intent === "reply") h.focusReply();
-    else if (intent === "replyAll") h.replyAll();
-    else if (intent === "forward") h.forward();
-    else if (intent === "label") h.openLabelPicker();
+    if (h && heldText() !== null) runIntent(h, intent, releaseKeysRef.current);
+    else releaseKeysRef.current();
   }, [thread]);
 
   const closeThread = useCallback(() => {
     // Invalide un chargement en vol : sa réponse tardive rouvrirait le fil fermé.
     reqRef.current++;
+    releaseKeysRef.current();
     setSelectedThreadId(null);
     setThread(null);
     setThreadError(null);
@@ -1409,6 +1422,7 @@ export default function MailPage() {
             threadId: id,
             kind: action === "delete" ? "untrash" : "modifyLabels",
             ...ops,
+            thread: before.items.find((it) => it.id === id && it.labelIds.includes(INBOX_LABEL)),
             enqueue: true,
           });
         } else {
@@ -2296,24 +2310,15 @@ export default function MailPage() {
   /** Ouvre le fil visé puis exécute une action qui n'a de sens que fil ouvert. */
   const openThenIntent = useCallback(
     (intent: MailActionId) => {
-      if (selectedThreadId) {
-        const h = threadRef.current;
-        if (!h) {
-          pendingIntentRef.current = intent;
-          return;
-        }
-        if (intent === "reply") h.focusReply();
-        else if (intent === "replyAll") h.replyAll();
-        else if (intent === "forward") h.forward();
-        else if (intent === "label") h.openLabelPicker();
-        return;
-      }
-      const id = targetThreadId();
+      const id = selectedThreadId ?? targetThreadId();
       if (!id) return;
-      void openThread(id);
-      pendingIntentRef.current = intent;
+      if (!selectedThreadId) void openThread(id);
+      releaseKeysRef.current = holdKeys();
+      if (threadError) releaseKeysRef.current(FIELD_FOCUS_MS);
+      else if (selectedThreadId && threadRef.current) runIntent(threadRef.current, intent, releaseKeysRef.current);
+      else pendingIntentRef.current = intent;
     },
-    [selectedThreadId, targetThreadId, openThread],
+    [selectedThreadId, targetThreadId, openThread, threadError],
   );
 
   const moveCursor = useCallback(
