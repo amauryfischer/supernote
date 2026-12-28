@@ -305,6 +305,7 @@ export function buildMailRoutes(
         threadCount: 0,
         pendingOutbox: 0,
         failedOutbox: 0,
+        gestureSeq,
       };
     }
     const s = row(
@@ -333,6 +334,7 @@ export function buildMailRoutes(
       threadCount: tc ? Number(tc["c"]) : 0,
       pendingOutbox: ob ? Number(ob["c"]) : 0,
       failedOutbox: fb ? Number(fb["c"]) : 0,
+      gestureSeq,
     };
   };
 
@@ -354,11 +356,36 @@ export function buildMailRoutes(
     try { return JSON.parse((json as string) || "{}") as Record<string, unknown>; } catch { return {}; }
   };
 
-  const hasPendingMailOp = (accountId: string, threadId: string): boolean =>
-    !!row(db.exec(
-      `SELECT 1 AS x FROM mail_outbox WHERE accountId = ? AND threadId = ? AND status != 'failed' LIMIT 1`,
+  type LabelChange = { addLabelIds?: string[]; removeLabelIds?: string[] };
+  // Gestes confirmés par Gmail, numérotés : l'horloge de l'appareil peut reculer. En mémoire : une lecture
+  // Gmail en vol ne survit pas non plus au rechargement.
+  let passedChanges: Array<LabelChange & { accountId: string; threadId: string; at: number }> = [];
+  let gestureSeq = 0;
+
+  /**
+   * Labels rendus par une lecture Gmail, gestes d'ici rejoués par-dessus : ceux en file, et ceux que Gmail n'a
+   * confirmés que depuis le départ de la lecture (`readAt`, rendu par `mail.getState`). Sans quoi une lecture
+   * partie avant un geste l'effacerait.
+   */
+  const withLocalChanges = (accountId: string, threadId: string, labelIds: string[], readAt = Infinity): string[] => {
+    const passed = passedChanges.filter((c) => c.threadId === threadId && c.accountId === accountId && c.at > readAt);
+    const queued = rows(db.exec(
+      `SELECT payloadJson FROM mail_outbox WHERE accountId = ? AND threadId = ? AND status != 'failed' ORDER BY createdAt ASC`,
       [accountId, threadId],
-    ));
+    )).map((r) => parseFields(r["payloadJson"]) as LabelChange);
+    return [...passed, ...queued].reduce((l, c) => patchLabels(l, c.addLabelIds ?? [], c.removeLabelIds ?? []), labelIds);
+  };
+
+  /** Un fil rejoué n'est plus celui que Gmail a rendu : sans version, la prochaine passe le relit au lieu de le croire à jour. */
+  const replayed = <T extends { id: string; labelIds?: string[]; historyId?: string }>(accountId: string, t: T, readAt?: number): T => {
+    const read = t.labelIds ?? [];
+    const labelIds = withLocalChanges(accountId, t.id, read, readAt);
+    return labelIds.join() === read.join() ? t : { ...t, labelIds, historyId: undefined };
+  };
+
+  /** Un geste d'ici remet-il en boîte ce fil que Gmail dit sorti ? */
+  const putBackHere = (accountId: string, threadId: string, readAt?: number): boolean =>
+    withLocalChanges(accountId, threadId, [], readAt).includes("INBOX");
 
   const isHistoryId = (v: unknown): v is string => typeof v === "string" && /^\d+$/.test(v);
 
@@ -382,10 +409,14 @@ export function buildMailRoutes(
     }
   };
 
-  // Un fil avec une op locale en attente garde son état optimiste : le reçu est
-  // antérieur à l'intention de l'utilisateur sur cet appareil.
   const upsertSharedMailThread = (accountId: string, threadId: string, f: Record<string, unknown>): void => {
-    if (typeof f["eac_label_ids"] !== "string" || hasPendingMailOp(accountId, threadId)) return;
+    if (typeof f["eac_label_ids"] !== "string") return;
+    const historyId = f["eac_thread_history_id"];
+    const t = replayed(accountId, {
+      id: threadId,
+      labelIds: parseStrArr(f["eac_label_ids"]),
+      historyId: isHistoryId(historyId) ? historyId : undefined,
+    });
     db.run(
       `INSERT INTO mail_thread
          (accountId, id, historyId, subject, fromName, fromEmail, snippet, lastDate, lastInternalDate, labelIds, messagesLoaded, updatedAt)
@@ -411,14 +442,14 @@ export function buildMailRoutes(
       [
         accountId,
         threadId,
-        isHistoryId(f["eac_thread_history_id"]) ? f["eac_thread_history_id"] : null,
+        t.historyId ?? null,
         String(f["eac_subject"] ?? ""),
         String(f["eac_from_name"] ?? ""),
         String(f["eac_from_email"] ?? ""),
         String(f["eac_snippet"] ?? ""),
         String(f["eac_date"] ?? ""),
         Number(f["eac_internal_date"]) || 0,
-        f["eac_label_ids"],
+        JSON.stringify(t.labelIds),
         Date.now(),
       ],
     );
@@ -429,7 +460,7 @@ export function buildMailRoutes(
     const tid = f["eac_thread_id"];
     const acct = f["eac_account_email"];
     if (typeof tid !== "string" || typeof acct !== "string" || tid === MAIL_STATE_THREAD_ID) return;
-    if (hasPendingMailOp(acct, tid)) return;
+    if (putBackHere(acct, tid)) return;
     db.run(`DELETE FROM mail_message WHERE accountId = ? AND threadId = ?`, [acct, tid]);
     db.run(`DELETE FROM mail_thread WHERE accountId = ? AND id = ?`, [acct, tid]);
   };
@@ -662,6 +693,58 @@ export function buildMailRoutes(
     return { items };
   };
 
+  type MirrorThread = {
+    id: string;
+    subject?: string;
+    from?: { name?: string; email?: string };
+    snippet?: string;
+    date?: string;
+    internalDate?: number;
+    labelIds?: string[];
+    historyId?: string;
+  };
+
+  const upsertMailThread = (accountId: string, t: MirrorThread, ts: number): void => {
+    // Un résumé (incrémental ou full sync) ne porte pas les messages : par
+    // défaut messagesLoaded est préservé pour qu'un fil déjà complet garde ses
+    // messages quand seul son résumé se rafraîchit. MAIS si la date du dernier
+    // message du résumé diffère de celle déjà mirrorée, un message est
+    // arrivé/reparti sans que le détail stocké le sache → on invalide
+    // "complete" (cf. mailGetThread) pour forcer un refetch au lieu de servir
+    // un fil périmé. Le historyId du fil ne suffit pas comme signal : il bouge
+    // aussi pour un simple changement de label.
+    db.run(
+      `INSERT INTO mail_thread
+         (accountId, id, historyId, subject, fromName, fromEmail, snippet, lastDate, lastInternalDate, labelIds, messagesLoaded, updatedAt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+       ON CONFLICT(accountId, id) DO UPDATE SET
+         historyId = excluded.historyId,
+         subject = excluded.subject,
+         fromName = excluded.fromName,
+         fromEmail = excluded.fromEmail,
+         snippet = excluded.snippet,
+         lastDate = excluded.lastDate,
+         lastInternalDate = excluded.lastInternalDate,
+         labelIds = excluded.labelIds,
+         messagesLoaded = CASE WHEN excluded.lastInternalDate <> mail_thread.lastInternalDate
+                                THEN 0 ELSE mail_thread.messagesLoaded END,
+         updatedAt = excluded.updatedAt`,
+      [
+        accountId,
+        t.id,
+        t.historyId ?? null,
+        t.subject ?? "",
+        t.from?.name ?? "",
+        t.from?.email ?? "",
+        t.snippet ?? "",
+        t.date ?? "",
+        t.internalDate ?? 0,
+        JSON.stringify(t.labelIds ?? []),
+        ts,
+      ],
+    );
+  };
+
   const mailSyncUpsert = async (input: unknown): Promise<unknown> => {
     const {
       accountId,
@@ -669,20 +752,12 @@ export function buildMailRoutes(
       messages,
       labels,
       removeThreadIds,
+      readAt,
       historyId,
       markFullSync,
     } = (input as {
       accountId: string;
-      threads?: Array<{
-        id: string;
-        subject?: string;
-        from?: { name?: string; email?: string };
-        snippet?: string;
-        date?: string;
-        internalDate?: number;
-        labelIds?: string[];
-        historyId?: string;
-      }>;
+      threads?: MirrorThread[];
       messages?: Array<{
         threadId: string;
         labelIds?: string[];
@@ -690,11 +765,16 @@ export function buildMailRoutes(
       }>;
       labels?: Array<{ id: string; name?: string; color?: { textColor: string; backgroundColor: string }; type?: string }>;
       removeThreadIds?: string[];
+      readAt?: number;
       historyId?: string;
       markFullSync?: boolean;
     }) ?? {};
     if (!accountId) return { threads: 0, messages: 0, removed: 0 };
     const ts = Date.now();
+    // Une seule passe à la fois : ce qu'elle savait en partant ne servira plus.
+    passedChanges = passedChanges.filter((c) => c.accountId !== accountId || readAt === undefined || c.at > readAt);
+    const incoming = (threads ?? []).map((t) => replayed(accountId, t, readAt));
+    const removedIds = (removeThreadIds ?? []).filter((id) => !putBackHere(accountId, id, readAt));
     // Batch entier en une transaction : le DELETE des messages d'un thread suivi
     // de leur ré-INSERT ne peut plus laisser un thread vidé sur disque si l'onglet
     // meurt au milieu, et on fait un seul commit au lieu d'un par statement.
@@ -703,45 +783,8 @@ export function buildMailRoutes(
     let messagesUpserted = 0;
     let removed = 0;
 
-    for (const t of threads ?? []) {
-      // Un résumé (incrémental ou full sync) ne porte pas les messages : par
-      // défaut messagesLoaded est préservé pour qu'un fil déjà complet garde ses
-      // messages quand seul son résumé se rafraîchit. MAIS si la date du dernier
-      // message du résumé diffère de celle déjà mirrorée, un message est
-      // arrivé/reparti sans que le détail stocké le sache → on invalide
-      // "complete" (cf. mailGetThread) pour forcer un refetch au lieu de servir
-      // un fil périmé. Le historyId du fil ne suffit pas comme signal : il bouge
-      // aussi pour un simple changement de label.
-      db.run(
-        `INSERT INTO mail_thread
-           (accountId, id, historyId, subject, fromName, fromEmail, snippet, lastDate, lastInternalDate, labelIds, messagesLoaded, updatedAt)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
-         ON CONFLICT(accountId, id) DO UPDATE SET
-           historyId = excluded.historyId,
-           subject = excluded.subject,
-           fromName = excluded.fromName,
-           fromEmail = excluded.fromEmail,
-           snippet = excluded.snippet,
-           lastDate = excluded.lastDate,
-           lastInternalDate = excluded.lastInternalDate,
-           labelIds = excluded.labelIds,
-           messagesLoaded = CASE WHEN excluded.lastInternalDate <> mail_thread.lastInternalDate
-                                  THEN 0 ELSE mail_thread.messagesLoaded END,
-           updatedAt = excluded.updatedAt`,
-        [
-          accountId,
-          t.id,
-          t.historyId ?? null,
-          t.subject ?? "",
-          t.from?.name ?? "",
-          t.from?.email ?? "",
-          t.snippet ?? "",
-          t.date ?? "",
-          t.internalDate ?? 0,
-          JSON.stringify(t.labelIds ?? []),
-          ts,
-        ],
-      );
+    for (const t of incoming) {
+      upsertMailThread(accountId, t, ts);
       threadsUpserted++;
     }
 
@@ -805,7 +848,7 @@ export function buildMailRoutes(
 
     replaceMailLabels(accountId, labels ?? [], ts);
 
-    for (const id of removeThreadIds ?? []) {
+    for (const id of removedIds) {
       db.run(`DELETE FROM mail_message WHERE accountId = ? AND threadId = ?`, [accountId, id]);
       db.run(`DELETE FROM mail_thread WHERE accountId = ? AND id = ?`, [accountId, id]);
       removed++;
@@ -829,6 +872,7 @@ export function buildMailRoutes(
     });
 
     // Fils avant curseur : un appareil qui adopte le curseur a déjà reçu les fils.
+    // Ce que Gmail a rendu, tel quel : un geste qu'il n'a pas encore accepté ne regarde que cet appareil.
     runInTransaction(db, () => {
       for (const t of threads ?? []) {
         upsertEmailAiCacheEntity(accountId, t.id, {
@@ -862,6 +906,7 @@ export function buildMailRoutes(
       addLabelIds = [],
       removeLabelIds = [],
       dropThread,
+      thread,
       enqueue = true,
     } = (input as {
       accountId: string;
@@ -871,6 +916,7 @@ export function buildMailRoutes(
       addLabelIds?: string[];
       removeLabelIds?: string[];
       dropThread?: boolean;
+      thread?: MirrorThread;
       enqueue?: boolean;
     }) ?? {};
     if (!accountId || !threadId || !opId) return { ok: false };
@@ -883,12 +929,14 @@ export function buildMailRoutes(
       db.run(`DELETE FROM mail_message WHERE accountId = ? AND threadId = ?`, [accountId, threadId]);
       db.run(`DELETE FROM mail_thread WHERE accountId = ? AND id = ?`, [accountId, threadId]);
     } else {
-      const t = row(
-        db.exec(`SELECT labelIds FROM mail_thread WHERE accountId = ? AND id = ?`, [accountId, threadId]),
-      );
+      const stored = () =>
+        row(db.exec(`SELECT labelIds FROM mail_thread WHERE accountId = ? AND id = ?`, [accountId, threadId]));
+      if (thread && !stored()) upsertMailThread(accountId, thread, ts);
+      const t = stored();
       if (t) {
         const next = patchLabels(parseStrArr(t["labelIds"]), addLabelIds, removeLabelIds);
-        db.run(`UPDATE mail_thread SET labelIds = ?, updatedAt = ? WHERE accountId = ? AND id = ?`, [
+        // Sans version : refusé ou sans effet chez Gmail, ce geste n'y laisserait aucune trace qui fasse relire le fil.
+        db.run(`UPDATE mail_thread SET labelIds = ?, historyId = NULL, updatedAt = ? WHERE accountId = ? AND id = ?`, [
           JSON.stringify(next),
           ts,
           accountId,
@@ -927,7 +975,7 @@ export function buildMailRoutes(
           ts,
         ],
       );
-    }
+    } else passedChanges.push({ accountId, threadId, at: ++gestureSeq, addLabelIds, removeLabelIds });
     return { ok: true };
     });
   };
@@ -975,6 +1023,15 @@ export function buildMailRoutes(
     let resolved = 0;
     for (const opId of opIds) {
       if (outcome === "ack") {
+        const op = row(db.exec(`SELECT accountId, threadId, payloadJson FROM mail_outbox WHERE opId = ?`, [opId]));
+        if (op) {
+          passedChanges.push({
+            ...(parseFields(op["payloadJson"]) as LabelChange),
+            accountId: op["accountId"] as string,
+            threadId: op["threadId"] as string,
+            at: ++gestureSeq,
+          });
+        }
         db.run(`DELETE FROM mail_outbox WHERE opId = ?`, [opId]);
       } else {
         db.run(

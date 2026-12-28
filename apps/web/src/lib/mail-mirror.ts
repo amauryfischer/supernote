@@ -66,12 +66,30 @@ export async function mirrorRetryFailed(accountId: string): Promise<number> {
   return r.retried;
 }
 
+let gestures = 0;
+/** Fils touchés par un geste depuis le chargement : leurs labels se lisent dans le miroir, Gmail peut encore rendre ceux d'avant. */
+export const handled = new Set<string>();
+
 /** Generate an idempotent outbox op id (matches the worker's opId column). */
 function newOpId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
   }
   return `op_${Date.now()}_${Math.round(Math.random() * 1e9)}`;
+}
+
+/** Map a Gmail list item to the mirror's thread-upsert shape. */
+export function toThreadInput(it: ThreadListItem) {
+  return {
+    id: it.id,
+    subject: it.subject,
+    from: it.from,
+    snippet: it.snippet,
+    date: it.date,
+    internalDate: Date.parse(it.date) || 0,
+    labelIds: it.labelIds,
+    historyId: it.historyId ?? undefined,
+  };
 }
 
 export interface MirrorThreadFilter {
@@ -127,6 +145,18 @@ export async function mirrorListLabels(accountId: string): Promise<GmailLabel[]>
   return res.labels;
 }
 
+/** Boîte et labels du miroir, relus si un geste est passé pendant la lecture : la réponse l'effacerait de l'écran. */
+export async function mirrorReadInbox(accountId: string): Promise<[ThreadListItem[], GmailLabel[]]> {
+  for (;;) {
+    const before = gestures;
+    const read = await Promise.all([
+      mirrorListThreads(accountId, { labelId: "INBOX", limit: 500 }),
+      mirrorListLabels(accountId),
+    ]);
+    if (before === gestures) return read;
+  }
+}
+
 /**
  * Read a mirrored thread's messages. Returns null when the thread isn't
  * mirrored yet, or `{ thread, complete }` — `complete=false` means only the
@@ -151,6 +181,8 @@ export interface MirrorMutation {
   removeLabelIds?: string[];
   /** Remove the thread from the mirror entirely (archive/trash leaving the list). */
   dropThread?: boolean;
+  /** Résumé à remettre si une synchro a déjà retiré le fil du miroir (annulation). */
+  thread?: ThreadListItem;
   /**
    * Enqueue an outbox op (default true). Pass false to patch the mirror only,
    * when the UI itself issues the direct Gmail call (avoids double-push).
@@ -167,6 +199,8 @@ export async function mirrorApplyMutation(
   m: MirrorMutation,
 ): Promise<string> {
   const opId = newOpId();
+  gestures++;
+  handled.add(m.threadId);
   await trpcVanillaClient.mail.applyLocalMutation.mutate({
     accountId,
     opId,
@@ -175,6 +209,7 @@ export async function mirrorApplyMutation(
     addLabelIds: m.addLabelIds ?? [],
     removeLabelIds: m.removeLabelIds ?? [],
     dropThread: m.dropThread,
+    thread: m.thread && toThreadInput(m.thread),
     enqueue: m.enqueue ?? true,
   });
   if (m.enqueue ?? true) emitOutboxChange();

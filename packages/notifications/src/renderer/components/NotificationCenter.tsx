@@ -77,7 +77,7 @@ export function NotificationCenter({ open, onClose }: NotificationCenterProps) {
             <button onClick={clearAll} style={btnStyle} aria-label="Tout supprimer">
               Tout supprimer
             </button>
-            <button onClick={onClose} style={btnStyle} aria-label="Close notification center">
+            <button autoFocus onClick={onClose} style={btnStyle} aria-label="Close notification center">
               Close
             </button>
           </div>
