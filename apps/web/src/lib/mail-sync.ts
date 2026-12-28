@@ -426,7 +426,10 @@ export async function completeDigests(clientId: string, accountId: string, onScr
       .map((it) => it.id);
     const lead = new Set(onScreen);
     const shown = missing.filter((id) => lead.has(id));
-    const queue = [...shown, ...missing.filter((id) => !lead.has(id))];
+    const rest = missing.filter((id) => !lead.has(id));
+    // Départ au hasard : deux appareils ouverts ensemble liraient sinon les mêmes fils à la même seconde.
+    const from = Math.floor(Math.random() * rest.length);
+    const queue = [...shown, ...rest.slice(from), ...rest.slice(0, from)];
     const slice = queue.slice(0, DIGEST_SLICE);
     if (slice.length === 0) return null;
     const { items, failed } = await getThreadSummaries(clientId, slice, shown.length > 0 ? "sync" : "idle");
