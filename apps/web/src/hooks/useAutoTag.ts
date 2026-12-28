@@ -230,7 +230,7 @@ export function useAutoTag(): UseAutoTagResult {
       currentTags?: string[],
     ): Promise<string[]> => {
       const trimmed = body.trim();
-      if (trimmed.length < 30) return [];
+      if (trimmed.length < 30 || !isAiRuntimeAllowed()) return [];
       // Don't overwrite manual tags — caller should also enforce, but we double-check.
       if (currentTags && currentTags.length > 0) return [];
       // No vocabulary → nothing to pick from. Skip the LLM call entirely.

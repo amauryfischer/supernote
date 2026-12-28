@@ -16,17 +16,42 @@
  *  rester appelable hors React. */
 const MOBILE_MAX_WIDTH = 767;
 
-export function isAiRuntimeAllowed(): boolean {
-  if (typeof window === "undefined") return false;
+const AI_ON_KEY = "supernote.ai.on";
+
+/** Réglage « Activer l'IA », par appareil. Coupé par défaut : le modèle local sature la machine. */
+export function isAiOn(): boolean {
   try {
-    return !window.matchMedia(`(max-width: ${MOBILE_MAX_WIDTH}px)`).matches;
+    return typeof window !== "undefined" && window.localStorage.getItem(AI_ON_KEY) === "1";
   } catch {
-    // matchMedia absent : on ne peut pas conclure « desktop », donc on
-    // s'abstient plutôt que de lancer une passe sur un appareil inconnu.
     return false;
   }
 }
 
+export function setAiOn(on: boolean): void {
+  try {
+    window.localStorage.setItem(AI_ON_KEY, on ? "1" : "0");
+  } catch {
+    /* stockage refusé : l'IA reste coupée */
+  }
+}
+
+function isPhone(): boolean {
+  try {
+    return window.matchMedia(`(max-width: ${MOBILE_MAX_WIDTH}px)`).matches;
+  } catch {
+    // matchMedia absent : on ne peut pas conclure « desktop », donc on
+    // s'abstient plutôt que de lancer une passe sur un appareil inconnu.
+    return true;
+  }
+}
+
+export function isAiRuntimeAllowed(): boolean {
+  return typeof window !== "undefined" && isAiOn() && !isPhone();
+}
+
 /** Raison affichable quand l'IA est volontairement en retrait. */
-export const AI_MOBILE_NOTICE =
-  "IA en pause sur mobile — l'analyse se fera au retour sur l'ordinateur.";
+export function aiPausedNotice(): string {
+  return isPhone()
+    ? "IA en pause sur mobile — l'analyse se fera au retour sur l'ordinateur."
+    : "IA coupée. Pour la rallumer : Réglages → IA & Ollama → Activer l'IA.";
+}

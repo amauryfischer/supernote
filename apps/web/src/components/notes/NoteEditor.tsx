@@ -2481,7 +2481,7 @@ export function NoteEditor({ note, dimBlocks = false }: NoteEditorProps) {
               onOpenSubpage={(id) => void handleOpenSubpage(id)}
               renderSubpage={renderSubpageCard}
               gmailEmbed={gmailEmbed}
-              aiClient={aiClient}
+              aiClient={aiRuntimeAllowed ? aiClient : undefined}
               aiPromptResolver={aiPromptResolver}
               noteTitle={title}
               onAIError={onAIError}
