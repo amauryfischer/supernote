@@ -6,7 +6,7 @@ import { ArrowLeft, CaretDown, CaretRight, CaretUp, CircleNotch, PencilSimple } 
 import { Button } from "@supernote/ui";
 import { MobileSheet } from "@/components/shell/mobile/MobileSheet";
 import type { EpicField, EpicItem } from "@/lib/numerisk/api";
-import { FIELD_LABEL, cellId, dismissError, useEpicEdits } from "@/lib/numerisk/epicEdits";
+import { FIELD_LABEL, cellId, dismissError, draftOf, useEpicEdits } from "@/lib/numerisk/epicEdits";
 import { formatDateFull } from "@/lib/dateFormat";
 import { isLate, type ColId, type Column, type Row } from "@/lib/numerisk/tableau";
 import { EditNote } from "./EditNote";
@@ -70,8 +70,12 @@ function Card({ epic, shows, today, mails, unfolded, canEdit, onOpen, onToggle, 
 
 /** Les champs modifiables d'un epic, un par ligne ; chacun s'ouvre à la place de la liste. */
 function EditSheet({ epic, columns, today, onClose }: { epic: EpicItem; columns: readonly Column[]; today: string; onClose: () => void }) {
-  const { cells } = useEpicEdits();
+  const { cells, last } = useEpicEdits();
   const [field, setField] = useState<EpicField | null>(null);
+  // Titre refusé : le champ se rouvre avec le texte tapé.
+  useEffect(() => {
+    if (last?.error && draftOf(epic)?.clash) setField((f) => f ?? "title");
+  }, [last, epic.title]);
   const editable = columns.flatMap((c) => (FIELD_OF[c.id] ? [{ col: c.id, field: FIELD_OF[c.id]! }] : []));
   return (
     <MobileSheet isOpen onClose={onClose} title={field ? `${epic.key} · ${FIELD_LABEL[field]}` : `Modifier ${epic.key}`} size={field === "ownerIds" ? "lg" : "md"}>

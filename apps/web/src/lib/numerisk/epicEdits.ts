@@ -89,10 +89,17 @@ export const valueOf = (epic: EpicDetail, field: EpicField): EditValue => (field
 export const sendsMail = (c: Pick<Change, "field" | "from" | "to">) => c.field === "status" && c.to === "TERMINE" && c.from !== "TERMINE";
 export const MAIL_TO = "aux porteurs, contributeurs et abonnés";
 
-const NO_DRAFT = { key: "", from: "", text: "" };
+interface Draft {
+  key: string;
+  from: string;
+  text: string;
+  /** Refusé parce qu'un collègue a changé le titre entre-temps. */
+  clash?: boolean;
+}
+const NO_DRAFT: Draft = { key: "", from: "", text: "" };
 /** Titre tapé et pas encore enregistré : retrouvé en rouvrant la case. */
 let draft = NO_DRAFT;
-export const draftTitle = (e: EpicItem) => (draft.key === e.key && draft.from === e.title ? draft.text : "");
+export const draftOf = (e: EpicItem) => (draft.key === e.key && draft.from === e.title ? draft : null);
 export const keepTitle = (e: EpicItem, text: string) => void (draft = text === e.title ? NO_DRAFT : { key: e.key, from: e.title, text });
 
 const patchFor = (field: EpicField, value: EditValue): Partial<EpicItem> =>
@@ -103,7 +110,7 @@ async function send({ epicId, epicKey, field, from, to }: Change): Promise<boole
   const current = valueOf(await fetchEpic(epicKey), field);
   if (same(current, to)) return false;
   if (!same(current, from)) {
-    throw new ChangedError(`Un collègue l'a changé entre-temps (« ${valueLabel(field, current)} ») : rien n'a été écrit.`, patchFor(field, current));
+    throw new ChangedError(`Un collègue l'a changé entre-temps (« ${valueLabel(field, current)} ») : rien n'a été écrit.${field === "title" ? " Ton texte est gardé dans la case." : ""}`, patchFor(field, current));
   }
   try {
     await patchEpic(epicId, field, typeof to === "string" ? to || null : to.map((p) => p.id));
@@ -154,6 +161,7 @@ async function run(client: QueryClient, change: Change, undone: boolean): Promis
       return "failed";
     }
     if (err instanceof ChangedError) {
+      if (err.patch.title && !undone) draft = { key: change.epicKey, from: err.patch.title, text: String(change.to), clash: true };
       await patchEpicCache(client, change.epicKey, err.patch);
       set({ history: store.history.filter((h) => h.epicKey !== change.epicKey || h.field !== change.field) });
     }

@@ -6,7 +6,7 @@ import { Check, X } from "@phosphor-icons/react";
 import { Button, Input } from "@supernote/ui";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { fetchEpic, type EpicField, type EpicItem, type Person } from "@/lib/numerisk/api";
-import { FIELD_LABEL, MAIL_TO, draftTitle, editEpic, keepTitle, sendsMail, type EditValue } from "@/lib/numerisk/epicEdits";
+import { FIELD_LABEL, MAIL_TO, dismissError, draftOf, editEpic, keepTitle, sendsMail, type EditValue } from "@/lib/numerisk/epicEdits";
 import { usePeople } from "@/lib/numerisk/queries";
 import { fold, matches } from "@/lib/numerisk/text";
 import { MailConfirm } from "./MailConfirm";
@@ -202,8 +202,8 @@ function DateEditor({ label, value, onSubmit, onCancel }: { label: string; value
 
 export function TitleEditor({ epic, seed, inline = false, onSubmit, onCancel }: { epic: EpicItem; seed?: string; inline?: boolean; onSubmit: (v: string, move: Move) => void; onCancel: (left?: boolean) => void }) {
   const box = useRef<HTMLDivElement>(null);
-  const [restored] = useState(() => (seed ? "" : draftTitle(epic)));
-  const [text, setText] = useState(seed ?? (restored || epic.title));
+  const [restored] = useState(() => (seed ? null : draftOf(epic)));
+  const [text, setText] = useState(seed ?? restored?.text ?? epic.title);
   const [error, setError] = useState("");
   useEffect(() => {
     const input = box.current?.querySelector("input");
@@ -219,9 +219,9 @@ export function TitleEditor({ epic, seed, inline = false, onSubmit, onCancel }: 
   };
   const cancel = () => {
     keepTitle(epic, epic.title);
+    dismissError(epic.key, "title");
     onCancel();
   };
-  const isRestored = restored !== "" && text === restored;
   return (
     <div
       ref={box}
@@ -256,9 +256,11 @@ export function TitleEditor({ epic, seed, inline = false, onSubmit, onCancel }: 
           setError("");
         }}
       />
-      {isRestored && (
-        <span role="status" title="Texte tapé plus tôt et jamais enregistré." className={inline ? "shrink-0 px-1 text-[11.5px]" : "text-[13px]"} style={{ color: "var(--sn-ember-ink)" }}>
-          {inline ? "Brouillon repris" : "Brouillon repris, pas encore enregistré. Annuler revient au titre actuel."}
+      {restored && text === restored.text && (
+        <span role="status" title={restored.clash ? `Un collègue a mis « ${epic.title} » entre-temps. Échap garde son titre.` : "Texte tapé plus tôt et jamais enregistré."} className={inline ? "shrink-0 px-1 text-[11.5px]" : "text-[13px]"} style={{ color: "var(--sn-ember-ink)" }}>
+          {restored.clash
+            ? inline ? "Changé par un collègue" : `Un collègue a mis « ${epic.title} » entre-temps : ton texte est gardé ici, pas encore enregistré. Annuler garde le sien.`
+            : inline ? "Brouillon repris" : "Brouillon repris, pas encore enregistré. Annuler revient au titre actuel."}
         </span>
       )}
       {inline ? (
@@ -322,9 +324,9 @@ export function FieldEditor({ epic, field, seed, onDone, onCancel }: { epic: Epi
   if (finishing)
     return (
       <MailConfirm
+        to={MAIL_TO}
         text={`Terminer ${start.key} envoie un mail ${MAIL_TO}. Annuler ne le rattrapera pas.`}
         stay="Ne pas terminer"
-        to={MAIL_TO}
         go="Terminer et envoyer le mail"
         onStay={onCancel}
         onGo={() => save(value, "TERMINE", 0)}

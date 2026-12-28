@@ -7,7 +7,7 @@ import { Popover } from "@heroui/react";
 import { ArrowDown, ArrowUp, CaretDown, CaretRight, CircleNotch, Check, WarningCircle } from "@phosphor-icons/react";
 import { Button, Kbd } from "@supernote/ui";
 import type { EpicItem } from "@/lib/numerisk/api";
-import { cellId, dismissError, undoEdit, useEpicEdits, type CellState } from "@/lib/numerisk/epicEdits";
+import { cellId, dismissError, draftOf, undoEdit, useEpicEdits, type CellState } from "@/lib/numerisk/epicEdits";
 import { COLUMNS, toggleSort, type ColId, type Column, type Row, type TablePrefs } from "@/lib/numerisk/tableau";
 import { EditNote } from "./EditNote";
 import { EpicTickets, MailCount, TicketHits, ticketKeys } from "./EpicTickets";
@@ -159,7 +159,7 @@ export interface GridProps {
 /** Le tableau des epics, une seule case dans l'ordre de tabulation, flèches pour circuler. */
 export function EpicGrid({ rows, columns, prefs, today, canEdit, epicKey, ticketKey, open, hits, mails, empty, onOpen, onOpenTicket, onToggle, onToggleGroup, onSearch, onEditing }: GridProps) {
   const client = useQueryClient();
-  const { cells } = useEpicEdits();
+  const { cells, last } = useEpicEdits();
   const scroller = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState({ row: place.row, col: place.col });
   const [editing, setEditing] = useState<{ row: string; col: ColId; seed?: string } | null>(null);
@@ -207,6 +207,11 @@ export function EpicGrid({ rows, columns, prefs, today, canEdit, epicKey, ticket
     // La case qui avait la main a disparu : sans cela, la frappe suivante irait aux raccourcis de l'application.
     if (current && inside.current && !editing && document.activeElement === document.body) cellOf(current.id, col.id)?.focus({ preventScroll: true });
   });
+  const shownTitle = current?.kind === "epic" ? current.epic.title : "";
+  // Titre refusé, la main encore sur la case : elle se rouvre avec le texte tapé.
+  useEffect(() => {
+    if (last?.error && !editing && inside.current && col.id === "title" && current?.kind === "epic" && draftOf(current.epic)?.clash) setEditing({ row: current.id, col: "title" });
+  }, [last, shownTitle]);
   const editedRow = editing?.row ?? null;
   useEffect(() => onEditing(editedRow), [editedRow, onEditing]);
   const wasOpen = useRef(narrow);
