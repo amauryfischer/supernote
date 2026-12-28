@@ -115,7 +115,7 @@ function keepUnchanged<T extends object>(prev: T[], next: T[], keyOf: (t: T) => 
   return same ? prev : out;
 }
 
-const rowKeyOf = (r: OverlayRow) => (r.kind === "single" ? `t:${r.item.id}` : r.key);
+export const rowKeyOf = (r: OverlayRow) => (r.kind === "single" ? `t:${r.item.id}` : r.key);
 
 function keepMap<V>(prev: Map<string, V>, next: Map<string, V>): Map<string, V> {
   if (prev.size !== next.size) return next;
@@ -139,7 +139,7 @@ export function useMailList({
   const [labelColors, setLabelColors] = useState<Map<string, GmailLabelColor>>(new Map());
   const [nextPageToken, setNextPageToken] = useState<string | undefined>(undefined);
   const [moreLoading, setMoreLoading] = useState(false);
-  const [listLoading, setListLoading] = useState(false);
+  const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
   const [truncatedTotal, setTruncatedTotal] = useState<number | null>(null);
   // Anti-course : une réponse réseau plus lente qu'un souhait plus récent est
