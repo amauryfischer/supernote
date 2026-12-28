@@ -190,6 +190,8 @@ export const GetStateOutput = z.object({
   pendingOutbox: z.number().int().nonnegative(),
   /** Outbox ops that exhausted their retries (status = 'failed'). */
   failedOutbox: z.number().int().nonnegative(),
+  /** Numéro du dernier geste confirmé, à rendre en `readAt` de la lecture qui commence. */
+  gestureSeq: z.number().int().nonnegative(),
 });
 export type GetStateOutput = z.infer<typeof GetStateOutput>;
 
@@ -230,6 +232,8 @@ export const SyncUpsertInput = z.object({
   labels: z.array(MailLabelRowSchema).optional(),
   /** Thread ids that disappeared server-side (deleted / no longer matched). */
   removeThreadIds: z.array(z.string()).optional(),
+  /** `gestureSeq` au départ de la lecture Gmail : un geste confirmé depuis garde ses labels et sa ligne. */
+  readAt: z.number().optional(),
   /** New reconciliation cursor (Gmail historyId of this batch). */
   historyId: z.string().optional(),
   /** Stamp lastFullSyncAt (a full reseed just completed). */
@@ -345,17 +349,6 @@ export type SetReturnInput = z.infer<typeof SetReturnInput>;
 export const SetReturnOutput = z.object({ ok: z.boolean() });
 export type SetReturnOutput = z.infer<typeof SetReturnOutput>;
 
-// ── mail.setCoolingMarks ───────────────────────────────────────────────────
-// Dates de rallumage / mise en cendres / dernier feu de camp : entités cooling_mark, synchronisées.
-
-export const SetCoolingMarksInput = z.object({
-  marks: z.array(z.object({ ref: z.string().min(1), at: z.number() })),
-});
-export type SetCoolingMarksInput = z.infer<typeof SetCoolingMarksInput>;
-
-export const SetCoolingMarksOutput = z.object({ ok: z.boolean() });
-export type SetCoolingMarksOutput = z.infer<typeof SetCoolingMarksOutput>;
-
 // ── mail.getAiCache ────────────────────────────────────────────────────────
 // Bulk read AI classification + summary for a list of threads (used by hooks
 // to hydrate on mount without a full listThreads call).
@@ -396,6 +389,8 @@ export const ApplyLocalMutationInput = z.object({
   removeLabelIds: z.array(z.string()).default([]),
   /** Remove the thread row from the mirror (archive/trash leaving the view). */
   dropThread: z.boolean().optional(),
+  /** Résumé à remettre si une synchro a déjà retiré le fil du miroir (annulation). */
+  thread: MailThreadInputSchema.optional(),
   /**
    * Enqueue an outbox op for the background pusher (default true). Pass false to
    * patch the mirror only — used when the caller pushes to Gmail itself (the UI

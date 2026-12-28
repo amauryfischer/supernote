@@ -20,6 +20,8 @@ const PREFIX = "supernote.numerisk.draft.sent.";
 /** Le relais abandonne à 20 s : passé ce délai, un envoi introuvable n'arrivera plus. */
 const SETTLE_MS = 30_000;
 const POLL_MS = 4_000;
+/** Temps pendant lequel un envoi peut encore arriver chez Numérisk. */
+export const settleLeft = (at: number, now = Date.now()) => Math.max(0, Math.min(SETTLE_MS, at + SETTLE_MS - now));
 const TRACE_MS = 86_400_000;
 
 function load(slot: string): Send | null {
@@ -60,12 +62,6 @@ export function finishSend(slot: string) {
 
 const tell = () => window.dispatchEvent(new Event(CHANGED));
 
-/** Oublie un envoi sans savoir s'il est arrivé : à dire à la personne. */
-export function dropSend(slot: string) {
-  localStorage.removeItem(PREFIX + slot);
-  tell();
-}
-
 /** Envoi en suspens, à signaler hors du formulaire. */
 export function usePendingSend(slot: string): Send | null {
   const [send, setSend] = useState<Send | null>(null);
@@ -90,8 +86,24 @@ export class TwinError extends Error {
 
 const added = async (send: Send, list: () => Promise<string[]>) => (await list()).filter((k) => !send.known.includes(k)).at(-1) ?? null;
 
+/** À appeler sous `sendLock`. Rend ce que l'envoi a créé, à clore par `finishSend` ; sinon l'oublie. */
+export async function dropSend(slot: string, list: () => Promise<string[]>): Promise<string | null> {
+  const send = load(slot);
+  if (!send) return null;
+  const key =
+    send.key ??
+    (await settle(send, list).catch((err: unknown) => {
+      // Epic disparu ou devenu inaccessible : la réponse ne changera plus, l'envoi doit pouvoir s'oublier.
+      if (err instanceof NumeriskError && !err.uncertain && !["offline", "auth", "rate"].includes(err.kind)) return null;
+      throw err;
+    }));
+  if (key) update(slot, { ...send, key });
+  else localStorage.removeItem(PREFIX + slot);
+  return key;
+}
+
 async function settle(send: Send, list: () => Promise<string[]>): Promise<string | null> {
-  const end = performance.now() + Math.max(0, Math.min(SETTLE_MS, send.at + SETTLE_MS - Date.now()));
+  const end = performance.now() + settleLeft(send.at);
   for (;;) {
     const key = await added(send, list);
     const left = end - performance.now();

@@ -32,7 +32,6 @@ import {
   trashThread,
   untrashThread,
   isTransientGmailError,
-  type ThreadListItem,
   type EmailThread,
   type GmailLabel,
 } from "@/lib/gmail";
@@ -40,8 +39,10 @@ import type { GmailPriority } from "@/lib/gmail-budget";
 import { trpcVanillaClient } from "@/lib/trpc/client";
 import {
   emitOutboxChange,
+  handled,
   mirrorAvailable,
   mirrorGetThread,
+  toThreadInput,
   MAIL_SYNCED_EVENT,
   MAIL_SYNC_PROGRESS_EVENT,
   MAIL_SYNC_STATE_EVENT,
@@ -61,20 +62,6 @@ const FULL_RECONCILE_MS = 6 * 60 * 60_000;
 const PAGE_SIZE = 50;
 /** Attente du salon avant de tirer Gmail : au-delà, la passe part de ce qui est reçu. */
 const SHARED_MIRROR_WAIT_MS = 15_000;
-
-/** Map a Gmail list item to the mirror's thread-upsert shape. */
-function toThreadInput(it: ThreadListItem) {
-  return {
-    id: it.id,
-    subject: it.subject,
-    from: it.from,
-    snippet: it.snippet,
-    date: it.date,
-    internalDate: Date.parse(it.date) || 0,
-    labelIds: it.labelIds,
-    historyId: it.historyId ?? undefined,
-  };
-}
 
 function toLabelInput(l: GmailLabel) {
   return { id: l.id, name: l.name, ...(l.color ? { color: l.color } : {}) };
@@ -114,6 +101,7 @@ const inFlight = new Map<string, Promise<void>>();
  * dont le historyId diffère du miroir sont relus (threads.get coûte 40 unités).
  */
 export async function fullSync(clientId: string, accountId: string): Promise<void> {
+  const { gestureSeq: readAt } = await trpcVanillaClient.mail.getState.query({ accountId });
   const profile = await getGmailProfileFull(clientId, "sync");
   const labels = await listLabels(clientId, "sync").catch(() => [] as GmailLabel[]);
   const mirrorHistory = new Map(
@@ -143,6 +131,7 @@ export async function fullSync(clientId: string, accountId: string): Promise<voi
     fetchedIds.push(...page.items.map((t) => t.id).filter((id) => !missing.has(id)));
     await trpcVanillaClient.mail.syncUpsert.mutate({
       accountId,
+      readAt,
       threads: summaries.items.map(toThreadInput),
       ...(i === 0 && labels.length ? { labels: labels.map(toLabelInput) } : {}),
     });
@@ -163,6 +152,7 @@ export async function fullSync(clientId: string, accountId: string): Promise<voi
 
   await trpcVanillaClient.mail.syncUpsert.mutate({
     accountId,
+    readAt,
     removeThreadIds: computeFullSyncRemovals(existing, fetchedIds, reachedEnd),
     historyId: profile.historyId || undefined,
     markFullSync: true,
@@ -178,6 +168,7 @@ export async function incrementalSync(
   accountId: string,
   startHistoryId: string,
 ): Promise<boolean> {
+  const { gestureSeq: readAt } = await trpcVanillaClient.mail.getState.query({ accountId });
   const hist = await listHistory(clientId, startHistoryId, "sync");
   if (!hist.ok) return false;
   // L'historique couvre toute la boîte (envoyés, archives, labels) : relire chaque fil
@@ -223,6 +214,7 @@ export async function incrementalSync(
   // n'avance qu'une fois tous les fils relus.
   await trpcVanillaClient.mail.syncUpsert.mutate({
     accountId,
+    readAt,
     labels: labelInput,
     removeThreadIds: [...gone, ...leftHere],
     historyId: toRead.length === 0 ? hist.historyId : undefined,
@@ -241,6 +233,7 @@ export async function incrementalSync(
     const last = i + PAGE_SIZE >= toRead.length;
     await trpcVanillaClient.mail.syncUpsert.mutate({
       accountId,
+      readAt,
       threads: stillInbox.map(toThreadInput),
       removeThreadIds: [...missing, ...leftInbox],
       // Curseur figé tant qu'un fil n'a pu être relu : le prochain passage le reprend.
@@ -311,7 +304,11 @@ export async function ensureThread(
     });
     threadFetchInFlight.set(key, fetch);
   }
-  const t = await fetch;
+  let t = await fetch;
+  if (canMirror && handled.has(threadId)) {
+    const local = await mirrorGetThread(accountId, threadId).catch(() => null);
+    if (local) t = { ...t, labelIds: local.thread.labelIds };
+  }
 
   // Persiste seulement les fils déjà suivis par le mirror (résumé existant) :
   // un fil hors mirror (ex. envoyé, contact externe) n'a pas de ligne mail_thread
