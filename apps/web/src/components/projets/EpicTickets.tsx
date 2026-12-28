@@ -4,7 +4,8 @@ import { useState, type KeyboardEvent } from "react";
 import { ArrowRight, BookmarkSimple, EnvelopeSimple } from "@phosphor-icons/react";
 import { Button } from "@supernote/ui";
 import type { TicketItem } from "@/lib/numerisk/api";
-import { useEpic } from "@/lib/numerisk/queries";
+import { formatAgo } from "@/lib/dateFormat";
+import { useEpic, willRetry } from "@/lib/numerisk/queries";
 import { DueDate, PriorityMark, StateIcon, TicketKey, errorText } from "./bits";
 
 const DONE = "TERMINE";
@@ -46,10 +47,20 @@ export function EpicTickets({ epicKey, selected, mails, onOpen, onOpenEpic }: { 
   const query = useEpic(epicKey, { staleTime: STALE_MS });
   const [showDone, setShowDone] = useState(false);
   const all = query.data?.tickets;
+  const failed = query.error && !query.isFetching && (
+    <div className="flex flex-wrap items-center gap-x-1 px-2 text-[12.5px]" style={{ color: "var(--color-danger)" }}>
+      <span role="status">
+        {errorText(query.error)}
+        {all && ` Dernière lecture complète ${formatAgo(query.dataUpdatedAt)}.`}
+        {willRetry(query.error) && " Nouvel essai dans une minute."}
+      </span>
+      <Button variant="ghost" className="h-11 min-h-11 px-2 text-[12.5px] md:h-8 md:min-h-8" onPress={() => void query.refetch()}>Réessayer</Button>
+    </div>
+  );
   if (!all)
-    return (
-      <p role="status" className="px-2 py-2 text-[12.5px]" style={{ color: query.error ? "var(--color-danger)" : "var(--text-muted)" }}>
-        {query.error ? errorText(query.error) : query.isFetching ? "Lecture des tickets…" : "Connecte-toi à Numérisk pour lire ces tickets."}
+    return failed || (
+      <p role="status" className="px-2 py-2 text-[12.5px]" style={{ color: "var(--text-muted)" }}>
+        {query.isFetching ? "Lecture des tickets…" : "Connecte-toi à Numérisk pour lire ces tickets."}
       </p>
     );
   if (!all.length) return <p className="px-2 py-2 text-[12.5px]" style={{ color: "var(--text-muted)" }}>Pas encore de ticket.</p>;
@@ -68,6 +79,7 @@ export function EpicTickets({ epicKey, selected, mails, onOpen, onOpenEpic }: { 
   const done = all.filter((t) => t.category === DONE).length;
   return (
     <div className="flex flex-col py-1">
+      {failed}
       {lines.slice(0, MAX_SHOWN).map(({ t, inStory }) => {
         const own = t.story ? under(t.id) : [];
         return (

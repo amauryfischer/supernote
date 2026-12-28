@@ -53,6 +53,10 @@ function writeCache(name: string, data: unknown, at = Date.now()) {
   }
 }
 
+/** Quota ou panne passagère : ce qui est encore à l'écran se relit seul. */
+export const willRetry = (err: unknown) => err instanceof NumeriskError && (err.kind === "rate" || err.uncertain);
+const RETRY_MS = 60_000;
+
 /** Dernier état gardé sur l'appareil affiché tout de suite, rafraîchi derrière. */
 function useCached<T>(name: string, fetcher: () => Promise<T>, opts: { enabled?: boolean; load?: boolean; staleTime?: number } = {}): UseQueryResult<T> {
   const { enabled, status } = useNumerisk();
@@ -72,6 +76,7 @@ function useCached<T>(name: string, fetcher: () => Promise<T>, opts: { enabled?:
     initialDataUpdatedAt: () => readCache<T>(name)?.at,
     staleTime: opts.staleTime ?? 60_000,
     refetchOnWindowFocus: true,
+    refetchInterval: (q) => willRetry(q.state.error) && RETRY_MS,
     networkMode: "always",
   });
 }
@@ -91,9 +96,14 @@ export const usePeople = (enabled = true) => useCached<Person[]>("people", fetch
 async function fetchEpicStates(key: string): Promise<EpicDetail> {
   const epic = await fetchEpic(key);
   const first = epic.tickets[0];
-  const siblings = first ? await fetchTicket(first.key).then((t) => t.siblings, () => []) : [];
+  if (!first) return epic;
+  // Sans les états, des tickets terminés passeraient pour ouverts : la lecture entière échoue, le dernier état complet reste.
+  const { siblings, columns } = await fetchTicket(first.key).catch((err: unknown) => {
+    throw err instanceof NumeriskError ? new NumeriskError(err.kind, `Lecture incomplète, l'état des tickets manque. ${err.message}`) : err;
+  });
   const states = new Map(siblings.map((s) => [s.id, s.category]));
-  return { ...epic, tickets: epic.tickets.map((t) => ({ ...t, category: states.get(t.id) ?? "" })) };
+  const byColumn = new Map(columns.map((c) => [c.name, c.category]));
+  return { ...epic, tickets: epic.tickets.map((t) => ({ ...t, category: states.get(t.id) ?? byColumn.get(t.column) ?? "" })) };
 }
 
 /** `load: false` : montre le dernier état gardé, sans rien demander. */
@@ -115,6 +125,7 @@ export function useTicketSearch(q: string) {
     queryFn: () => searchTickets(query),
     enabled: enabled && status === "connected" && query.length >= 2,
     staleTime: 60_000,
+    refetchInterval: (q) => willRetry(q.state.error) && RETRY_MS,
     networkMode: "always",
   });
 }
