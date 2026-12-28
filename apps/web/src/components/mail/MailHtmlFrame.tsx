@@ -41,6 +41,7 @@ export function MailHtmlFrame({
   const ref = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(0);
   const [docVersion, setDocVersion] = useState(0);
+  const setUpDoc = useRef<Document | null>(null);
   const onSelectRef = useRef(onSelectText);
   onSelectRef.current = onSelectText;
   const srcDoc = useMemo(
@@ -58,6 +59,7 @@ export function MailHtmlFrame({
       const doc = iframe.contentDocument;
       const root = doc?.getElementById("sn-root");
       if (!doc || !root) return;
+      setUpDoc.current = doc;
       const cs = getComputedStyle(iframe);
       if (templated) {
         doc.documentElement.style.colorScheme = "light";
@@ -122,14 +124,14 @@ export function MailHtmlFrame({
       };
     };
     iframe.addEventListener("load", setup);
-    const initialDoc = iframe.contentDocument;
-    if (initialDoc?.readyState === "complete") setup();
+    if (iframe.contentDocument?.readyState === "complete") setup();
     // `load` attend toutes les images : un serveur lent laisserait le texte masqué.
     // Borné : remonté sur un document déjà chargé, aucun nouveau document ne viendra.
     const deadline = performance.now() + 5000;
     let frame = requestAnimationFrame(function whenParsed(now) {
       const doc = iframe.contentDocument;
-      if (doc && doc !== initialDoc && doc.readyState !== "loading") setup();
+      // Reconnu à son adresse : quand cet effet part tard, le document vide de départ est déjà remplacé.
+      if (doc?.URL === "about:srcdoc" && doc !== setUpDoc.current && doc.readyState !== "loading") setup();
       else if (now < deadline) frame = requestAnimationFrame(whenParsed);
     });
     const stopWaiting = () => cancelAnimationFrame(frame);
