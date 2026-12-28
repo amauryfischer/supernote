@@ -60,21 +60,26 @@ export function MailHtmlFrame({
       const root = doc?.getElementById("sn-root");
       if (!doc || !root) return;
       setUpDoc.current = doc;
-      const cs = getComputedStyle(iframe);
+      doc.body.style.fontFamily = getComputedStyle(iframe).fontFamily;
+      const linkInk = doc.head.appendChild(doc.createElement("style"));
+      // Mail simple : prend les couleurs de l'app. Même color-scheme que la page, sinon Chrome
+      // peint l'iframe en blanc opaque.
+      const wearTheme = () => {
+        const cs = getComputedStyle(iframe);
+        doc.documentElement.style.colorScheme = cs.colorScheme;
+        doc.documentElement.style.setProperty("--sn-ink", cs.color);
+        doc.body.style.color = cs.color;
+        linkInk.textContent = `a{color:${cs.getPropertyValue("--accent")}}`;
+      };
+      const theme = new MutationObserver(wearTheme);
       if (templated) {
         doc.documentElement.style.colorScheme = "light";
         doc.body.style.background = "#fff";
         doc.body.style.color = "#000";
       } else {
-        // Mail simple : prend la typo et les couleurs de l'app. Même color-scheme que
-        // la page, sinon Chrome peint l'iframe en blanc opaque.
-        doc.documentElement.style.colorScheme = cs.colorScheme;
-        doc.body.style.color = cs.color;
-        doc.body.style.fontFamily = cs.fontFamily;
-        const accent = cs.getPropertyValue("--accent").trim();
-        if (accent) doc.head.insertAdjacentHTML("beforeend", `<style>a{color:${accent}}</style>`);
+        wearTheme();
+        theme.observe(document.documentElement, { attributeFilter: ["data-theme"] });
       }
-      doc.body.style.fontFamily ||= cs.fontFamily;
       const fit = () => {
         root.style.width = "";
         root.style.transform = "";
@@ -117,6 +122,7 @@ export function MailHtmlFrame({
       doc.addEventListener("selectionchange", relaySelection);
       setDocVersion((v) => v + 1);
       cleanup = () => {
+        theme.disconnect();
         inner.disconnect();
         outer.disconnect();
         doc.removeEventListener("keydown", relayKey);
