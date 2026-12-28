@@ -51,7 +51,12 @@ import {
   tombstoneClear,
 } from "./entity-helpers";
 
-const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const RETENTION_MS = 30 * 24 * HOUR_MS;
+/** Délai entre l'expiration constatée et l'effacement : une horloge qui avance par erreur a le temps d'être corrigée. */
+const GRACE_MS = 24 * HOUR_MS;
+/** Stockage plein : ce qui vient d'être supprimé ne cède pas sa place à la suite de la même sélection. */
+const FRESH_MS = HOUR_MS;
 const TRASH_DIR = [".supernote", "trash"];
 /** À la racine de la corbeille : ids effacés pour de bon, et chemins d'une restauration en cours. */
 const ERASED = "erased.json";
@@ -105,15 +110,20 @@ function titleOf(fields: Record<string, unknown>, filePath: string): string {
   return (filePath.split("/").pop() ?? filePath).replace(/\.(md|markdown)$/i, "");
 }
 
+/** Écriture qui inscrit la copie dans la liste, ou `null` si l'entité n'a pas sa place à la corbeille. */
+export type TrashRecord = (() => void) | null;
+
 export interface Trash {
   /**
    * Copie l'entité à la corbeille, à appeler avant de toucher à son fichier. Rend l'écriture à jouer dans la
    * transaction qui supprime la ligne, ou `null` si l'entité n'y a pas sa place. Lève si la copie échoue.
    */
-  capture(id: string, deletedAt?: string): Promise<(() => void) | null>;
+  capture(id: string, deletedAt?: string): Promise<TrashRecord>;
+  /** Retire les copies d'entités finalement pas supprimées. */
+  discard(ids: string[]): Promise<void>;
   /** L'entité est revenue par un autre chemin (annulation, autre appareil). */
   forget(id: string): Promise<void>;
-  /** Retire ce qui a plus de 30 jours. */
+  /** Retire ce qui a plus de 30 jours, un jour après l'avoir constaté. */
   sweep(): Promise<void>;
   routes: Record<string, RouteHandler>;
 }
@@ -247,7 +257,8 @@ export function buildTrash(
   const makeRoom = async (needed: number): Promise<boolean> => {
     const victims: string[] = [];
     let freed = 0;
-    for (const r of rows(db.exec(`SELECT id FROM trash ORDER BY expiresAt`))) {
+    const settled = new Date(Date.now() + RETENTION_MS - FRESH_MS).toISOString();
+    for (const r of rows(db.exec(`SELECT id FROM trash WHERE expiresAt < ? ORDER BY expiresAt`, [settled]))) {
       const id = r["id"] as string;
       victims.push(id);
       for (const name of [FILE, SCENE, SNAPSHOT]) freed += (await kept(id, name))?.length ?? 0;
@@ -323,6 +334,14 @@ export function buildTrash(
     return () => record(item);
   };
 
+  const discard: Trash["discard"] = async (ids) => {
+    for (const id of ids) {
+      await runSerialized(id, async () => {
+        if (row(db.exec(`SELECT 1 FROM entity WHERE id = ?`, [id]))) await deleteVaultDirectory(vaultHandle, dirOf(id));
+      }).catch((err) => console.warn("[trash] nettoyage impossible", id, err));
+    }
+  };
+
   const inTrash = (id: string): boolean => !!row(db.exec(`SELECT 1 FROM trash WHERE id = ?`, [id]));
 
   const forget: Trash["forget"] = async (id) => {
@@ -336,7 +355,15 @@ export function buildTrash(
 
   const sweep: Trash["sweep"] = async () => {
     await ready;
-    await erase(rows(db.exec(`SELECT id FROM trash WHERE expiresAt < ?`, [now()])).map((r) => r["id"] as string));
+    const at = now();
+    // Une date de constat dans le futur vient d'une horloge corrigée depuis : le délai repart d'ici.
+    db.run(
+      `UPDATE trash SET expiredSeenAt = CASE WHEN expiresAt >= ? THEN NULL WHEN expiredSeenAt <= ? THEN expiredSeenAt ELSE ? END
+        WHERE expiresAt < ? OR expiredSeenAt IS NOT NULL`,
+      [at, at, at, at],
+    );
+    const seenBefore = new Date(Date.now() - GRACE_MS).toISOString();
+    await erase(rows(db.exec(`SELECT id FROM trash WHERE expiredSeenAt <= ?`, [seenBefore])).map((r) => r["id"] as string));
   };
 
   const takenFile = async (path: string, id: string, copy: Uint8Array | null): Promise<boolean> =>
@@ -459,6 +486,7 @@ export function buildTrash(
 
   return {
     capture,
+    discard,
     forget,
     sweep,
     routes: {

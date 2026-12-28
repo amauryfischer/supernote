@@ -24,7 +24,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useConfirm, usePrompt } from "@/hooks/usePrompt";
 import { useToast } from "@supernote/ui";
-import { useDeleteFailure, useOfferUndo } from "@/components/trash/useTrash";
+import { noteDeletionNotice, useDeleteFailure, useOfferUndo } from "@/components/trash/useTrash";
 import { folderAccentVars, folderColorFromTree } from "@/lib/folderAccent";
 import {
   useMobileFab,
@@ -316,15 +316,14 @@ function NotesPageContent() {
     const note = notes.find((n) => n.id === id);
     const ok = await confirm({
       title: note ? `Supprimer "${note.title}" ?` : "Supprimer la note ?",
-      description:
-        "La note part dans la corbeille du coffre, où vous pourrez la restaurer pendant 30 jours.",
+      description: noteDeletionNotice(note?.folderPath ?? ""),
       confirmLabel: "Supprimer",
       destructive: true,
     });
     if (!ok) return;
     try {
       await deleteNote(id);
-      offerUndo([id], "Note supprimée");
+      void offerUndo([id], "Note supprimée");
     } catch (err) {
       console.error("[handleDeleteNote] failed", err);
       deleteFailed("Impossible de supprimer la note", err, () =>

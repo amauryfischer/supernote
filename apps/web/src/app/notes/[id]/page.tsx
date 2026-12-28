@@ -57,7 +57,7 @@ import { useShareEnabled } from "@/lib/share/shareApi";
 import { useCreateDraft } from "@/components/notes/useCreateDraft";
 import { useGmailConnected } from "@/hooks/useGmailConnected";
 import { Button, useToast } from "@supernote/ui";
-import { useDeleteFailure, useOfferUndo } from "@/components/trash/useTrash";
+import { noteDeletionNotice, useDeleteFailure, useOfferUndo } from "@/components/trash/useTrash";
 import { trpcVanillaClient } from "@/lib/trpc/client";
 import { NoteViewSwitch, type NoteViewMode } from "@/components/notes/NoteViewSwitch";
 import type { Note } from "@/components/notes";
@@ -493,7 +493,7 @@ function NoteDetailContent() {
       );
       return;
     }
-    offerUndo([deleteTarget], "Note supprimée");
+    void offerUndo([deleteTarget], "Note supprimée");
     forgetRecentNote(deleteTarget);
     setDeleteTarget(null);
     // Deleting a note OTHER than the one being edited (via the list's
@@ -815,6 +815,7 @@ function NoteDetailContent() {
         <DeleteNoteModal
           isOpen
           isPending={isDeleting}
+          notice={noteDeletionNotice(notes.find((n) => n.id === deleteTarget)?.folderPath ?? "")}
           onConfirm={handleDeleteConfirm}
           onCancel={() => setDeleteTarget(null)}
         />

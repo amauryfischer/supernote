@@ -9,7 +9,8 @@ import {
   RoutineCard,
 } from "@/components/routines";
 import type { RoutineFixture, TemplateKey } from "@/components/routines";
-import { trpc } from "@/lib/trpc/client";
+import { useDeleteFailure } from "@/components/trash/useTrash";
+import { trpc, trpcVanillaClient } from "@/lib/trpc/client";
 import { Plus, Lightning, CaretDown } from "@phosphor-icons/react";
 import { useRouter } from "next/navigation";
 import { useState, useCallback } from "react";
@@ -98,9 +99,11 @@ export default function RoutinesPage() {
     onSuccess: () => { void utils.entities.list.invalidate({ typeId: ROUTINE_TYPE_ID }); },
     onError: (err) => showToast(`Activation non enregistrée : ${err.message}`, false),
   });
+  const deleteFailed = useDeleteFailure();
   const deleteMutation = trpc.entities.delete.useMutation({
     onSuccess: () => { void utils.entities.list.invalidate({ typeId: ROUTINE_TYPE_ID }); },
-    onError: (err) => showToast(`Suppression impossible : ${err.message}`, false),
+    onError: (err, { id }) =>
+      deleteFailed("Suppression impossible", err, () => trpcVanillaClient.entities.delete.mutate({ id, moveToTrash: false })),
   });
   const runMutation = trpc.routines.run.useMutation();
 

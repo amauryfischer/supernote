@@ -786,7 +786,7 @@ export default function TodosPage() {
         await trpcVanillaClient.entities.delete.mutate({ id: row.id });
         await utils.entities.list.invalidate({ typeId: TODO_TYPE_ID });
         setEditing(null);
-        offerUndo([row.id], "Tâche supprimée");
+        void offerUndo([row.id], "Tâche supprimée");
       } catch (err) {
         deleteFailed("Suppression impossible", err, () =>
           trpcVanillaClient.entities.delete.mutate({ id: row.id, moveToTrash: false }),

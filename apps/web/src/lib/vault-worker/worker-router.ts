@@ -17,7 +17,7 @@ import { buildDriveSyncRoutes } from "./drive-sync-routes";
 import { buildChecklistRoutes } from "./checklists";
 import { buildMailRoutes } from "./mail-routes";
 import { buildSyncRoutes } from "./sync-routes";
-import { buildTrash } from "./trash";
+import { buildTrash, type TrashRecord } from "./trash";
 import {
   now,
   buildFtsMatch,
@@ -723,21 +723,34 @@ export function buildRouter(
    * .md files lingered on disk.
    */
   const foldersDelete = async (input: unknown): Promise<FolderEntry[]> => {
-    const { path, moveToTrash } = (input ?? {}) as { path?: string; moveToTrash?: boolean };
+    const { path, moveToTrash = true } = (input ?? {}) as { path?: string; moveToTrash?: boolean };
     const cleaned = sanitizeFolderPath(path ?? "");
     if (!cleaned) throw new Error("Invalid folder path");
     if (isSystemFolder(cleaned)) {
       throw new Error(`Cannot delete system folder: ${cleaned}`);
     }
 
-    // Refusé avant d'avoir commencé : chaque entité montée le serait une à une.
-    if (isMountedPath(cleaned)) throw new Error("Lecture seule : ce dossier appartient à un coffre monté.");
-
     // 1. Un fichier déposé ou collé à l'instant n'a pas encore de ligne : l'adopter d'abord, pour qu'il passe par la corbeille.
     await reindexVault();
 
     // 2. Delete every entity inside the folder (including all sub-folders).
-    for (const r of entitiesInFolder(cleaned)) await entitiesDelete({ id: r["id"], moveToTrash });
+    //    Toutes les copies d'abord : si l'une échoue, rien n'est supprimé.
+    const affected = entitiesInFolder(cleaned).map((r) => ({ id: r["id"] as string, updatedAt: r["updatedAt"] as string }));
+    const copies = new Map<string, TrashRecord>();
+    if (moveToTrash) {
+      try {
+        for (const { id } of affected) copies.set(id, await runSerialized(id, () => trash.capture(id)));
+      } catch (err) {
+        await trash.discard([...copies.keys()]);
+        throw err;
+      }
+    }
+    for (const { id, updatedAt } of affected) {
+      // Modifiée depuis sa copie : on la refait.
+      await deleteEntity(id, async (current) =>
+        !moveToTrash ? null : current === updatedAt ? (copies.get(id) ?? null) : trash.capture(id),
+      );
+    }
 
     // 3. Drop the folder + every nested folder from the explicit list.
     const explicit = readExplicitFolders().filter(
@@ -1599,14 +1612,16 @@ export function buildRouter(
 
   const entitiesDelete = async (input: unknown): Promise<unknown> => {
     const { id, moveToTrash = true } = input as { id: string; moveToTrash?: boolean };
-    return runSerialized(id, async () => {
-    const existing = row(db.exec(`SELECT filePath, sourceVaultId FROM entity WHERE id = ?`, [id]));
-    if (existing?.["sourceVaultId"]) {
-      throw new Error("Lecture seule : cet élément appartient à un coffre monté, supprimez-le depuis ce coffre.");
-    }
+    return deleteEntity(id, async () => (moveToTrash ? trash.capture(id) : null));
+  };
+
+  /** `copyToTrash` reçoit la date de l'entité telle qu'elle va être supprimée. */
+  const deleteEntity = (id: string, copyToTrash: (updatedAt: string) => Promise<TrashRecord>): Promise<unknown> =>
+    runSerialized(id, async () => {
+    const existing = row(db.exec(`SELECT filePath, sourceVaultId, updatedAt FROM entity WHERE id = ?`, [id]));
     const previousForHook = existing ? await entitiesGet({ id }).catch(() => null) : null;
     if (existing) {
-      const recordTrash = moveToTrash ? await trash.capture(id) : null;
+      const recordTrash = await copyToTrash(existing["updatedAt"] as string);
       const filePath = (existing["filePath"] as string) ?? "";
       try {
         await deleteVaultFile(vaultHandle, filePath.split("/"));
@@ -1618,18 +1633,17 @@ export function buildRouter(
       // Le tombstone doit partir avec le DELETE : sans lui, un kill entre les deux
       // laissait le reindex ressusciter la note si le .md avait survécu.
       runInTransaction(db, () => {
-        const deletedAt = nextTs(db, id);
+        const deletedAt = nextTs(db, id, existing["sourceVaultId"] as string | null);
         db.run(`DELETE FROM entity WHERE id = ?`, [id]);
         ftsRemove(db, id);
         mentionsRemove(db, id);
-        tombstoneAdd(db, id, null, deletedAt);
+        tombstoneAdd(db, id, existing["sourceVaultId"] as string | null, deletedAt);
         recordTrash?.();
       });
     }
     try { hooks.onEntityDeleted?.(id, previousForHook); } catch (e) { console.warn("[hook] onEntityDeleted", e); }
     return { id, deleted: true };
     });
-  };
 
   /**
    * `entities.search` returns EntitySummary[] (matches the AppRouter type

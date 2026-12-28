@@ -13,7 +13,7 @@ import { useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { getQueryKey } from "@trpc/react-query";
 import { useToast } from "@supernote/ui";
 import { trpc, trpcVanillaClient } from "@/lib/trpc/client";
-import { useDeleteFailure } from "@/components/trash/useTrash";
+import { useDeleteFailure, useOfferUndo } from "@/components/trash/useTrash";
 import type { EntityType, Field } from "@supernote/core";
 import type { View, FilterClause, SortClause } from "@supernote/ipc";
 import { isCodaBase } from "@/lib/coda/bindings";
@@ -165,6 +165,7 @@ export function useEntityMutations(typeId: string | undefined) {
   const utils = trpc.useUtils();
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const offerUndo = useOfferUndo();
   const deleteFailed = useDeleteFailure();
   const { data: ipcSchema } = trpc.schemas.get.useQuery(
     { id: typeId ?? "" },
@@ -286,19 +287,28 @@ export function useEntityMutations(typeId: string | undefined) {
       await utils.views.queryForView.cancel();
       return { snaps: patchRows((rows) => rows.filter((r) => r.id !== vars.id)) };
     },
-    onError: (e, { id }, ctx) => {
-      rollback(ctx);
-      deleteFailed("Suppression impossible", e, () => trpcVanillaClient.entities.delete.mutate({ id, moveToTrash: false }));
-    },
+    onError: (_e, _v, ctx) => rollback(ctx),
     onSettled: reconcile,
   });
+
+  const remove = async (ids: string[]): Promise<void> => {
+    const results = await Promise.allSettled(ids.map((id) => del.mutateAsync({ id })));
+    const done = ids.filter((_, i) => results[i]?.status === "fulfilled");
+    const failed = ids.filter((id) => !done.includes(id));
+    if (done.length > 0) void offerUndo(done, done.length > 1 ? `${done.length} entrées supprimées` : "Entrée supprimée");
+    if (failed.length === 0) return;
+    const { reason } = results.find((r) => r.status === "rejected") as PromiseRejectedResult;
+    deleteFailed(failed.length > 1 ? `${failed.length} entrées non supprimées` : "Suppression impossible", reason, () =>
+      Promise.all(failed.map((id) => trpcVanillaClient.entities.delete.mutate({ id, moveToTrash: false }))),
+    );
+  };
 
   // A Coda-mirrored base is read-only: block every write at the single
   // chokepoint every view goes through, so no view kind (grid, kanban, form…)
   // can mutate its data. The schema has no native read-only flag; the binding
   // registry is the source of truth (cf. mounts, also an app-level invariant).
   const readOnly = typeof typeId === "string" && typeId.length > 0 && isCodaBase(typeId);
-  if (!readOnly) return { create, update, delete: del, typeId, readOnly: false, validate };
+  if (!readOnly) return { create, update, remove, typeId, readOnly: false, validate };
 
   const blocked = {
     mutate: () => toast({ title: "Base Coda en lecture seule", variant: "danger" }),
@@ -310,7 +320,7 @@ export function useEntityMutations(typeId: string | undefined) {
   return {
     create: { ...create, ...blocked } as unknown as typeof create,
     update: { ...update, ...blocked } as unknown as typeof update,
-    delete: { ...del, ...blocked } as unknown as typeof del,
+    remove: blocked.mutateAsync,
     typeId,
     readOnly: true,
     validate,

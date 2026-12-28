@@ -16,7 +16,6 @@ import { Plus, Trash, ArrowUp, ArrowDown, CaretDown, ArrowsOutSimple } from "@ph
 import type { EntityType, Field, SelectOption } from "@supernote/core";
 import type { View, SortClause } from "@supernote/ipc";
 import { EmptyState, useToast, Button } from "@supernote/ui";
-import { useOfferUndo } from "@/components/trash/useTrash";
 import { trpc } from "@/lib/trpc/client";
 import { coreFieldToIpc } from "@/components/schemas/adapters";
 import { Cell, READONLY_KINDS, type AdvanceDir } from "./Cell";
@@ -146,7 +145,6 @@ export function DataGrid({ base, view, maxHeight, readOnly = false, searchQuery 
   const mut = useEntityMutations(base.id);
   const { update: updateView } = useViewMutations();
   const { toast } = useToast();
-  const offerUndo = useOfferUndo();
   const { openColumnEditor, openEntityPeek } = useShellChrome();
 
   // Mutation schéma (renommer colonne, supprimer colonne)
@@ -631,16 +629,6 @@ export function DataGrid({ base, view, maxHeight, readOnly = false, searchQuery 
     [fieldById],
   );
 
-  const deleteWithUndo = useCallback(
-    (ids: string[]) => {
-      if (ids.length === 0) return;
-      for (const id of ids) mut.delete.mutate({ id });
-      if (mut.readOnly) return;
-      offerUndo(ids, ids.length > 1 ? `${ids.length} entrées supprimées` : "Entrée supprimée");
-    },
-    [mut.delete, mut.readOnly, offerUndo],
-  );
-
   // ── Dupliquer une entité (menu contextuel + Cmd/Ctrl+D) ───────────────────
   const duplicateEntity = useCallback(
     (entityId: string) => {
@@ -689,11 +677,11 @@ export function DataGrid({ base, view, maxHeight, readOnly = false, searchQuery 
         return;
       }
       setSelectedIds(new Set());
-      deleteWithUndo(ids);
+      void mut.remove(ids);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selectedIds, deleteWithUndo, duplicateEntity]);
+  }, [selectedIds, mut.remove, duplicateEntity]);
 
   // ── Navigation + copier/coller clavier ───────────────────────────────────
   const itemsRef = useRef(items);
@@ -1607,7 +1595,7 @@ export function DataGrid({ base, view, maxHeight, readOnly = false, searchQuery 
                       size="sm"
                       className="rounded p-1 opacity-0 transition-opacity hover:bg-[var(--surface-2)] group-hover:opacity-100"
                       aria-label="Supprimer la ligne"
-                      onPress={() => deleteWithUndo([entity.id])}
+                      onPress={() => void mut.remove([entity.id])}
                       style={{ color: "var(--text-muted)" }}
                     >
                       <Trash size={14} />
@@ -1846,10 +1834,10 @@ export function DataGrid({ base, view, maxHeight, readOnly = false, searchQuery 
           }}
           onDelete={() => {
             if (selectedIds.size > 1 && selectedIds.has(rowMenu.entityId)) {
-              deleteWithUndo(Array.from(selectedIds));
+              void mut.remove(Array.from(selectedIds));
               setSelectedIds(new Set());
             } else {
-              deleteWithUndo([rowMenu.entityId]);
+              void mut.remove([rowMenu.entityId]);
             }
             setRowMenu(null);
           }}

@@ -6,6 +6,7 @@ import { Button } from "@supernote/ui";
 interface DeleteNoteModalProps {
   isOpen: boolean;
   isPending: boolean;
+  notice: string;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -13,6 +14,7 @@ interface DeleteNoteModalProps {
 export function DeleteNoteModal({
   isOpen,
   isPending,
+  notice,
   onConfirm,
   onCancel,
 }: DeleteNoteModalProps) {
@@ -42,7 +44,7 @@ export function DeleteNoteModal({
               Supprimer cette note ?
             </h2>
             <p className="mt-1 text-sm" style={{ color: "var(--text-muted)" }}>
-              La note part dans la corbeille du coffre, où vous pourrez la restaurer pendant 30 jours.
+              {notice}
             </p>
           </div>
 

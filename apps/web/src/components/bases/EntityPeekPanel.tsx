@@ -27,7 +27,6 @@ import { ipcEntityTypeToCore } from "@/components/schemas/adapters";
 import { useShellChrome } from "@/components/shell/shell-chrome-context";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useConfirm } from "@/lib/confirm";
-import { useOfferUndo } from "@/components/trash/useTrash";
 import { Cell } from "./Cell";
 import { useEntityMutations } from "./hooks";
 import { deriveCardTitle, fieldValueOf } from "./entity-summary";
@@ -52,7 +51,6 @@ export function EntityPeekPanel({ baseId, entityId }: EntityPeekPanelProps) {
   const confirm = useConfirm();
   const utils = trpc.useUtils();
   const mut = useEntityMutations(baseId);
-  const offerUndo = useOfferUndo();
 
   const { data: ipcBase } = trpc.schemas.get.useQuery({ id: baseId });
   const { data: entity, isLoading } = trpc.entities.get.useQuery({ id: entityId });
@@ -114,13 +112,8 @@ export function EntityPeekPanel({ baseId, entityId }: EntityPeekPanelProps) {
     });
     if (!ok) return;
     closeEntityPeek();
-    try {
-      await mut.delete.mutateAsync({ id: entityId });
-    } catch {
-      return; // signalé par useEntityMutations
-    }
-    if (!mut.readOnly) offerUndo([entityId], "Entrée supprimée");
-  }, [confirm, mut.delete, mut.readOnly, entityId, closeEntityPeek, offerUndo]);
+    await mut.remove([entityId]);
+  }, [confirm, mut.remove, entityId, closeEntityPeek]);
 
   const openNote = useCallback(() => {
     if (!entity) return;

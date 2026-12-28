@@ -2,8 +2,15 @@
 
 import { useCallback } from "react";
 import { useToast } from "@supernote/ui";
+import { MOUNT_PATH_PREFIX } from "@/lib/online-sync/room-id";
 import { TRASH_COPY_FAILED } from "@/lib/trash-copy-failed";
 import { trpc, trpcVanillaClient } from "@/lib/trpc/client";
+
+/** Texte de confirmation : une note de coffre monté ne passe pas par la corbeille. */
+export const noteDeletionNotice = (path: string): string =>
+  path.startsWith(`${MOUNT_PATH_PREFIX}/`)
+    ? "Cette note vient d'un coffre monté : elle ne passe pas par la corbeille du coffre et ne pourra pas être restaurée ici."
+    : "La note part dans la corbeille du coffre, où vous pourrez la restaurer pendant 30 jours.";
 
 /** Par lots : un appel au worker expire après 15 s, alors qu'il continue de travailler. */
 const BATCH = 20;
@@ -69,12 +76,16 @@ export function useEraseFromTrash() {
   );
 }
 
-/** Toast « Annuler » après une suppression. */
+/** Toast « Annuler » après une suppression ; rien si l'élément n'est pas passé par la corbeille (coffre monté). */
 export function useOfferUndo() {
   const restore = useRestoreFromTrash();
   const { toast } = useToast();
   return useCallback(
-    (ids: string[], title: string) => {
+    async (deleted: string[], title: string) => {
+      const { items } = await trpcVanillaClient.trash.list.query();
+      const inTrash = new Set(items.map((item) => item.id));
+      const ids = deleted.filter((id) => inTrash.has(id));
+      if (ids.length === 0) return;
       toast({
         title,
         duration: 6000,

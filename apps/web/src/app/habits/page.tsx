@@ -28,6 +28,8 @@ import {
 } from "@/components/shell";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { Badge, useToast, Button } from "@supernote/ui";
+import { useDeleteFailure } from "@/components/trash/useTrash";
+import { trpcVanillaClient } from "@/lib/trpc/client";
 import { GridNine, Plus, Sparkle } from "@phosphor-icons/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useConfirm } from "@/lib/confirm";
@@ -85,6 +87,7 @@ export default function HabitsPage() {
   const remaining = habits.filter((h) => !periodProgress(h, new Date()).complete).length;
   const remainingLabel = `${remaining} restante${remaining > 1 ? "s" : ""}`;
 
+  const deleteFailed = useDeleteFailure();
   const reportError = useCallback(
     (action: string, err: unknown) => {
       toast({
@@ -236,10 +239,12 @@ export default function HabitsPage() {
       try {
         await source.removeHabit(habit.id);
       } catch (err) {
-        reportError("Suppression échouée", err);
+        deleteFailed("Suppression échouée", err, () =>
+          trpcVanillaClient.entities.delete.mutate({ id: habit.id, moveToTrash: false }),
+        );
       }
     },
-    [confirm, source, reportError],
+    [confirm, source, deleteFailed],
   );
 
   // ── Chrome mobile ─────────────────────────────────────────────────────────

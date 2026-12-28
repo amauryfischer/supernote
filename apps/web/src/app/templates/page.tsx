@@ -5,7 +5,8 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 import { TemplateEditor, TemplateList } from "@/components/templates";
 import { useApplyTemplate } from "@/components/templates/useApplyTemplate";
 import { useTemplateList } from "@/components/templates/useTemplateList";
-import { trpc } from "@/lib/trpc/client";
+import { useDeleteFailure } from "@/components/trash/useTrash";
+import { trpc, trpcVanillaClient } from "@/lib/trpc/client";
 import { useConfirm } from "@/lib/confirm";
 import { EmptyState, useToast } from "@supernote/ui";
 import type { Template } from "@supernote/templates";
@@ -41,6 +42,7 @@ function TemplatesPageContent() {
   const isMobile = useIsMobile();
   const confirm = useConfirm();
   const { toast } = useToast();
+  const deleteFailed = useDeleteFailure();
   const utils = trpc.useUtils();
   const { hasBackend, templates, isLoading, error } = useTemplateList();
   const saveMutation = trpc.templates.save.useMutation();
@@ -152,10 +154,12 @@ function TemplatesPageContent() {
         if (selected?.id === id) setSelectedId(null);
         await utils.templates.list.invalidate();
       } catch (err) {
-        toast({ title: "Impossible de supprimer le modèle", description: errorMessage(err), variant: "danger" });
+        deleteFailed("Impossible de supprimer le modèle", err, () =>
+          trpcVanillaClient.entities.delete.mutate({ id, moveToTrash: false }),
+        );
       }
     },
-    [templates, confirm, deleteMutation, selected?.id, utils, toast],
+    [templates, confirm, deleteMutation, selected?.id, utils, deleteFailed],
   );
 
   // Éditeur ouvert : le FAB applique le template (miroir du bouton « Appliquer ») ;

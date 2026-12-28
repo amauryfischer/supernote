@@ -422,7 +422,8 @@ CREATE TABLE IF NOT EXISTS "trash" (
     "title" TEXT NOT NULL,
     "filePath" TEXT NOT NULL,
     "deletedAt" TEXT NOT NULL,
-    "expiresAt" TEXT NOT NULL
+    "expiresAt" TEXT NOT NULL,
+    "expiredSeenAt" TEXT
 );
 
 CREATE INDEX IF NOT EXISTS "drive_sync_file_entity_idx" ON "drive_sync_file" ("linkId", "entityId");
