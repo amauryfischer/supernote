@@ -25,6 +25,7 @@ import {
   searchThreadsPage,
   listLabels,
   ccKnown,
+  draftsKnown,
   getThread,
   getThreadsFull,
   modifyThreadLabels,
@@ -283,7 +284,7 @@ export async function ensureThread(
   let cached: { thread: EmailThread; complete: boolean } | null = null;
   if (canMirror) {
     cached = await mirrorGetThread(accountId, threadId).catch(() => null);
-    const usable = (c: typeof cached) => c?.complete && (!opts.withCc || ccKnown(c.thread));
+    const usable = (c: typeof cached) => c?.complete && draftsKnown(c.thread) && (!opts.withCc || ccKnown(c.thread));
     if (cached && usable(cached) && !opts.refresh) return cached.thread;
     if (cached && cached.thread.messages.length > 0) opts.onCached?.(cached.thread);
     // Lecture d'avance déjà partie : la doubler coûterait 120 unités. Bornée, elle peut attendre le quota.
@@ -323,9 +324,7 @@ export async function ensureThread(
             threadId,
             items: t.messages.map((m) => ({
               ...m,
-              // EmailMessage carries no per-message labels; fill with the thread
-              // union so optimistic label patches on messages stay coherent.
-              labelIds: t.labelIds,
+              labelIds: m.labelIds ?? t.labelIds,
               internalDate: Date.parse(m.date) || 0,
             })),
           },
@@ -394,7 +393,7 @@ export async function prefetchThreadBodies(
         accountId,
         messages: items.map((t) => ({
           threadId: t.id,
-          items: t.messages.map((m) => ({ ...m, labelIds: t.labelIds, internalDate: Date.parse(m.date) || 0 })),
+          items: t.messages.map((m) => ({ ...m, labelIds: m.labelIds ?? t.labelIds, internalDate: Date.parse(m.date) || 0 })),
         })),
       });
     }

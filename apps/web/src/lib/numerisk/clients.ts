@@ -1,11 +1,11 @@
 import { useQuery, type QueryClient } from "@tanstack/react-query";
 import { isAutomatedAddress, isWebmailDomain } from "@/lib/contact-from-email";
-import type { EmailAddress, EmailMessage, EmailThread } from "@/lib/gmail";
+import { isDraft, type EmailAddress, type EmailMessage, type EmailThread } from "@/lib/gmail";
 import { isSelfAddress } from "@/lib/mail-awaiting";
 import { arr, call, num, obj, read, str, type Raw } from "./api";
 import { finishSend, sendLock, sendOnce } from "./once";
 import { ROOT, useCached } from "./queries";
-import { NumeriskError, useNumerisk } from "./session";
+import { CACHE_PREFIX, NumeriskError, useNumerisk } from "./session";
 
 /** Clients de Numérisk (communes et intercommunalités) et leur fil « Échanges ». */
 
@@ -115,13 +115,13 @@ async function fetchExchanges(id: string, kind?: "note" | "email"): Promise<{ to
   return { total: num(raw["total"]), items: arr(raw["items"]).map(parseExchange) };
 }
 
-/** Un domaine grand public ne dit rien du client, même si Numérisk le rapprochait. */
-async function clientsOfAddress(email: string): Promise<FoundClient[]> {
-  const { clients } = parseFound(await ask("chercher_client", { emails: [email] }));
-  return isWebmailDomain(domainOf(email)) ? clients.filter((c) => !c.raison.startsWith("domaine")) : clients;
-}
-
 const domainOf = (email: string) => email.slice(email.lastIndexOf("@") + 1).toLowerCase();
+
+/** Ici seulement : `alerte@` d'une mairie peut écrire en personne, et reste « À toi » dans la boîte. */
+const BROADCAST = /^(news|alertes?|infolettre)[._+@-]/i;
+
+/** Une adresse personnelle ou de diffusion ne part jamais d'elle-même chez Numérisk : à la personne de choisir le client. */
+export const mayAsk = (email: string): boolean => !isWebmailDomain(domainOf(email)) && !isAutomatedAddress(email) && !BROADCAST.test(email);
 
 /** À moi, ou à un collègue du même domaine. */
 export function isInternal(email: string, self: readonly string[]): boolean {
@@ -131,7 +131,7 @@ export function isInternal(email: string, self: readonly string[]): boolean {
 
 /** La personne d'en face : dernier expéditeur extérieur, sinon dernier destinataire extérieur. */
 export function correspondentOf(thread: EmailThread, self: readonly string[]): EmailAddress | null {
-  const recent = [...thread.messages].reverse();
+  const recent = thread.messages.filter((m) => !isDraft(m)).reverse();
   return (
     [...recent.map((m) => m.from), ...recent.flatMap((m) => [...m.to, ...(m.cc ?? [])])].find((p) => p.email.includes("@") && !isInternal(p.email, self)) ?? null
   );
@@ -141,8 +141,8 @@ export function correspondentOf(thread: EmailThread, self: readonly string[]): E
 
 /** Clients possibles d'une adresse. Seule l'adresse part chez Numérisk. */
 export const useClientsOfAddress = (email: string | null, load: boolean) =>
-  useCached<FoundClient[]>(`adresse.${email ?? ""}`, () => clientsOfAddress(email!), {
-    enabled: Boolean(email) && !isAutomatedAddress(email!),
+  useCached<FoundClient[]>(`adresse.${email ?? ""}`, async () => parseFound(await ask("chercher_client", { emails: [email!] })).clients, {
+    enabled: email !== null && mayAsk(email),
     load,
     staleTime: 6 * 3_600_000,
   });
@@ -173,6 +173,14 @@ export function useClientSearch(q: string) {
     staleTime: 10 * 60_000,
     networkMode: "always",
   });
+}
+
+export const isDenied = (err: unknown): boolean => err instanceof NumeriskError && err.kind === "forbidden";
+
+/** Accès retiré : ce qui a été lu avant ne reste pas sur l'appareil. */
+export function forgetClients(client: QueryClient) {
+  client.removeQueries({ type: "inactive", predicate: ({ queryKey: [root, kind] }) => root === ROOT && ["client", "clients", "adresse", "echanges"].includes(String(kind)) });
+  for (const k of Object.keys(localStorage)) if (/^(client|adresse)\./.test(k.slice(CACHE_PREFIX.length)) && k.startsWith(CACHE_PREFIX)) localStorage.removeItem(k);
 }
 
 export const refreshExchanges = (client: QueryClient, id: string) => client.invalidateQueries({ queryKey: [ROOT, "echanges", id] });
@@ -212,10 +220,12 @@ export const bareId = (messageId: string) => messageId.trim().replace(/^<|>$/g, 
 
 export const pourSlot = (clientId: string, message: EmailMessage) => `verser.${clientId}.${message.id}`;
 
+/** Longueur et coupe comptées comme Numérisk : un emoji vaut un, et ne se coupe pas en deux. */
+export const sizeOf = (s: string): number => [...s].length;
+export const cut = (s: string, max: number): string => (s.length <= max ? s : [...s].slice(0, max).join(""));
+
 /** Ce que Numérisk exige d'un mail, dit avant l'envoi plutôt que par un refus. */
-export function whyNotPour(thread: EmailThread, message: EmailMessage, self: readonly string[]): string {
-  // Gmail range un brouillon en dernier message du fil, sans autre marque ici que le label du fil.
-  if (thread.labelIds.includes("DRAFT") && message === thread.messages.at(-1) && isSelfAddress(message.from.email, self)) return "C'est un brouillon : il n'a pas été envoyé.";
+export function whyNotPour(message: EmailMessage): string {
   if (!/^(<[^\s<>]+>|[^\s<>]+)$/.test(message.messageId?.trim() ?? "")) return "Ce message n'a pas d'identifiant : Numérisk ne pourrait pas éviter les doublons.";
   const at = Date.parse(message.date);
   if (!at) return "Ce message n'a pas de date lisible, et Numérisk en demande une.";
@@ -228,9 +238,9 @@ export const pourHead = (message: EmailMessage, self: readonly string[]) => ({
   message_id: message.messageId?.trim() ?? "",
   sens: isInternal(message.from.email, self) ? "envoye" : "recu",
   date: message.date,
-  objet: message.subject.slice(0, 500),
+  objet: cut(message.subject, 500),
   expediteur_email: message.from.email,
-  expediteur_nom: message.from.name.slice(0, 200),
+  expediteur_nom: cut(message.from.name, 200),
 });
 
 /** Verse un message dans les Échanges, une seule fois. Rend vrai s'il y était déjà. */
@@ -261,5 +271,7 @@ if (import.meta.env.DEV) {
   const self = ["moi@societe.fr"];
   console.assert(correspondentOf(fil(m("a@x.fr", self[0]!), m(self[0]!, "b@y.fr")), self)?.email === "a@x.fr");
   console.assert(correspondentOf(fil(m(self[0]!, "b@y.fr")), self)?.email === "b@y.fr" && correspondentOf(fil(m("col@societe.fr", self[0]!)), self) === null);
+  console.assert(["a@orange.fr", "no.reply@x.fr", "ne_pas_repondre@x.fr", "noreponse@x.fr", "news@x.fr", "alerte@x.fr"].every((e) => !mayAsk(e)) && mayAsk("mairie@x.fr") && mayAsk("newton@x.fr"));
+  console.assert(cut("a😀b", 2) === "a😀" && sizeOf("a😀b") === 3);
   console.assert(!isInternal("a@gmail.com", ["moi@gmail.com"]) && bareId(" <Ab@C> ") === "ab@c");
 }

@@ -17,11 +17,13 @@ import { linkClient, type LinkScope } from "@/lib/numerisk/client-links";
 import {
   EXTRACT_MAX,
   bareId,
+  cut,
   isInternal,
   pourHead,
   pourMail,
   pourSlot,
   refreshExchanges,
+  sizeOf,
   useClientSearch,
   useExchanges,
   whyNotPour,
@@ -31,7 +33,7 @@ import { usePendingSend } from "@/lib/numerisk/once";
 import { CLIENT_PANEL_EVENT, type ClientPanelTarget } from "@/lib/numerisk/panel";
 import { useNumerisk } from "@/lib/numerisk/session";
 import { Fine } from "./parts";
-import { pourTarget } from "./pour-target";
+import { pourTarget, pourable } from "./pour-target";
 import { useDossierClient, type DossierClient } from "./useDossierClient";
 
 /** Monté une fois : la colonne peut être repliée quand le panneau s'ouvre au clavier. */
@@ -50,7 +52,10 @@ function ClientPanel({ target, onClose }: { target: ClientPanelTarget; onClose: 
   const dossier = useDossierClient(thread, accountId, note);
   const { status } = useNumerisk();
   const pour = mode === "pour";
-  const client = pour ? (dossier.link?.client ?? null) : null;
+  const linked = pour ? (dossier.link?.client ?? null) : null;
+  // Figé à l'ouverture : un rattachement corrigé ailleurs ne doit pas changer le client sous le doigt.
+  const [client, setClient] = useState(linked);
+  if (!client && linked) setClient(linked);
   // Client choisi ici : un second Entrée ne doit pas verser avant que l'aperçu soit lu.
   const [picked, setPicked] = useState(false);
   return (
@@ -64,8 +69,10 @@ function ClientPanel({ target, onClose }: { target: ClientPanelTarget; onClose: 
         {status !== "connected" && <ConnectNotice />}
         {pour && note ? (
           <p>Une note à toi-même ne se verse pas dans les Échanges d'un client.</p>
+        ) : pour && !pourable(thread).length ? (
+          <p>Ce brouillon n'est pas parti : il n'y a rien à verser.</p>
         ) : client ? (
-          <PourForm target={target} client={client} dossier={dossier} picked={picked} onClose={onClose} />
+          <PourForm target={target} client={client} linked={linked} onAim={setClient} dossier={dossier} picked={picked} onClose={onClose} />
         ) : (
           <Picker target={target} dossier={dossier} onPick={pour ? () => setPicked(true) : undefined} onDone={pour ? undefined : onClose} />
         )}
@@ -129,7 +136,7 @@ function Picker({ target, dossier, onPick, onDone }: {
       />
       {address && person && (
         <div role="group" aria-label="Rattacher" className="flex gap-0.5 rounded-[var(--radius-md)] p-0.5" style={{ background: "var(--surface-2)" }}>
-          {([["thread", "Ce mail seulement"], ["address", `Tous les mails ${/^[aeiouyhàâéèêëîïôû]/i.test(shortName(person)) ? "d'" : "de "}${shortName(person)}`]] as const).map(([key, label]) => (
+          {([["thread", "Ce mail seulement"], ["address", `Toujours pour ${shortName(person)}`]] as const).map(([key, label]) => (
             <Button
               key={key}
               variant="ghost"
@@ -183,7 +190,16 @@ function Picker({ target, dossier, onPick, onDone }: {
   );
 }
 
-function PourForm({ target, client, dossier, picked, onClose }: { target: ClientPanelTarget; client: ClientRef; dossier: DossierClient; picked: boolean; onClose: () => void }) {
+function PourForm({ target, client, linked, onAim, dossier, picked, onClose }: {
+  target: ClientPanelTarget;
+  client: ClientRef;
+  /** Client rattaché maintenant, qui peut avoir changé depuis l'ouverture. */
+  linked: ClientRef | null;
+  onAim: (client: ClientRef) => void;
+  dossier: DossierClient;
+  picked: boolean;
+  onClose: () => void;
+}) {
   const queries = useQueryClient();
   const { status } = useNumerisk();
   const { thread } = target;
@@ -192,7 +208,10 @@ function PourForm({ target, client, dossier, picked, onClose }: { target: Client
   const exchanges = useExchanges(client.id, true);
   const poured = useMemo(() => new Set((exchanges.data?.items ?? []).map((e) => e.messageId).filter(Boolean)), [exchanges.data]);
   const [id, setId] = useState(() => pourTarget(thread, self, poured).message?.id ?? "");
-  const message = thread.messages.find((m) => m.id === id);
+  const messages = pourable(thread);
+  const message = messages.find((m) => m.id === id);
+  const [kept, setKept] = useState<string | null>(null);
+  const moved = linked?.id !== client.id && kept !== (linked?.id ?? "");
   const [edits, setEdits] = useState<Record<string, string>>({});
   const whole = useMemo(() => (message ? parseEmailBody(message.bodyText).body.trim() || message.snippet : ""), [message]);
   const [done, setDone] = useState<Record<string, "new" | "old">>({});
@@ -204,16 +223,18 @@ function PourForm({ target, client, dossier, picked, onClose }: { target: Client
   if (!message) return null;
 
   const head = pourHead(message, self);
-  const text = edits[id] ?? whole.slice(0, EXTRACT_MAX);
-  const blocked = whyNotPour(thread, message, self);
-  const there = done[id] ?? (poured.has(bareId(head.message_id)) ? "old" : null);
+  const text = edits[id] ?? cut(whole, EXTRACT_MAX);
+  const extra = sizeOf(text.trim()) - EXTRACT_MAX;
+  const blocked = whyNotPour(message);
+  const pair = `${client.id}:${id}`;
+  const there = done[pair] ?? (poured.has(bareId(head.message_id)) ? "old" : null);
   const files = message.attachments.filter((a) => !a.inline).map((a) => a.filename);
   const submit = () => {
-    if (send.isPending || blocked || there || status !== "connected") return;
+    if (send.isPending || blocked || there || moved || extra > 0 || status !== "connected") return;
     void send.run(async () => {
       setError(null);
       const already = await pourMail(client.id, slot, head, text.trim(), since.current);
-      setDone((d) => ({ ...d, [id]: already ? "old" : "new" }));
+      setDone((d) => ({ ...d, [pair]: already ? "old" : "new" }));
       void refreshExchanges(queries, client.id);
     }, setError);
   };
@@ -226,7 +247,7 @@ function PourForm({ target, client, dossier, picked, onClose }: { target: Client
   ];
   return (
     <>
-      {thread.messages.length > 1 && (
+      {messages.length > 1 && (
         <PickField
           label="Message à verser"
           required
@@ -237,10 +258,10 @@ function PourForm({ target, client, dossier, picked, onClose }: { target: Client
             setId(next);
             setError(null);
           }}
-          options={[...thread.messages].reverse().map((m) => ({
+          options={[...messages].reverse().map((m) => ({
             id: m.id,
             label: `${isInternal(m.from.email, self) ? "Envoyé, " : ""}${m.from.name || m.from.email}, ${m.date ? new Date(m.date).toLocaleString("fr-FR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "sans date"}`,
-            ...(done[m.id] || poured.has(bareId(m.messageId ?? "")) ? { hint: "déjà versé" } : {}),
+            ...(done[`${client.id}:${m.id}`] || poured.has(bareId(m.messageId ?? "")) ? { hint: "déjà versé" } : {}),
           }))}
         />
       )}
@@ -265,23 +286,47 @@ function PourForm({ target, client, dossier, picked, onClose }: { target: Client
             aria-label="Texte versé"
             autoFocus={picked && !isMobile}
             value={text}
-            maxLength={EXTRACT_MAX}
             readOnly={send.isPending}
             rows={9}
             className="min-h-32 text-[13px] leading-5 max-md:text-base"
             onChange={(e) => setEdits((d) => ({ ...d, [id]: e.target.value }))}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-                e.preventDefault();
-                submit();
-              }
+              if (e.key !== "Enter") return;
+              if (e.ctrlKey || e.metaKey) submit();
+              // Entrée encore tenue depuis le choix du client : elle ajouterait des lignes vides en tête.
+              else if (!e.repeat) return;
+              e.preventDefault();
             }}
           />
           <Fine>
             {!text.trim()
               ? "Sans texte : seuls l'objet, la date et l'expéditeur partiront."
-              : `${text.length} signes sur ${EXTRACT_MAX}, à retoucher ou couper avant l'envoi.${edits[id] === undefined && whole.length > EXTRACT_MAX ? ` Le mail en compte ${whole.length} : la fin ne part pas.` : ""} Citations et signature déjà retirées.`}
+              : extra > 0
+                ? `${extra} signe${extra > 1 ? "s" : ""} de trop : Numérisk en prend ${EXTRACT_MAX}.`
+                : `${sizeOf(text)} signes sur ${EXTRACT_MAX}, à retoucher ou couper avant l'envoi.${edits[id] === undefined && sizeOf(whole) > EXTRACT_MAX ? ` Le mail en compte ${sizeOf(whole)} : la fin ne part pas.` : ""} Citations et signature déjà retirées.`}
           </Fine>
+        </div>
+      )}
+      {moved && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border px-2.5 py-2" style={{ borderColor: "var(--border-strong)", background: "var(--surface-0)" }}>
+          <p className="basis-full">
+            {linked ? `Ce mail est maintenant rattaché à ${linked.nom}.` : `Ce mail n'est plus rattaché à ${client.nom}.`} Cette fenêtre vise toujours {client.nom}.
+          </p>
+          {linked && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="px-2.5 text-[13px] max-md:h-10"
+              isDisabled={send.isPending}
+              onPress={() => {
+                onAim(linked);
+                setError(null);
+              }}
+            >
+              Viser {linked.nom}
+            </Button>
+          )}
+          {!there && <Button size="sm" variant="ghost" className="px-2.5 text-[13px] max-md:h-10" isDisabled={send.isPending} onPress={() => setKept(linked?.id ?? "")}>Garder {client.nom}</Button>}
         </div>
       )}
       {error && !there && <Fine role="alert">{error}</Fine>}
@@ -291,7 +336,7 @@ function PourForm({ target, client, dossier, picked, onClose }: { target: Client
         {there || blocked ? (
           <Button key="close" autoFocus variant="secondary" className="max-md:h-11" onPress={onClose}>Fermer</Button>
         ) : (
-          <Button key="send" autoFocus={!picked} variant="primary" className="max-md:h-11" isDisabled={status !== "connected"} onPress={submit}>
+          <Button key="send" autoFocus={!picked} variant="primary" className="max-md:h-11" isDisabled={status !== "connected" || moved || extra > 0} onPress={submit}>
             <FeedbackIcon state={send.state} error={send.error} size={14} idle={<DownloadSimple size={14} aria-hidden />} />
             Verser
             <span className="flex max-md:hidden"><Kbd>{MOD_KEY}</Kbd><Kbd>↵</Kbd></span>

@@ -58,7 +58,7 @@ function ContactLine({ sheet, dossier, contact }: { sheet: ClientSheet; dossier:
           {name}
           {known?.fonction && <Small>{known.fonction}</Small>}
           {phone && (
-            <a href={`tel:${phone.replace(/[^+\d]/g, "")}`} className="sn-hit flex w-fit items-center font-mono text-[11.5px] leading-[18px] hover:underline" style={{ color: "var(--text-secondary)" }}>
+            <a href={`tel:${phone.replace(/[^+\d]/g, "")}`} className="-my-[7px] flex min-h-8 w-fit items-center font-mono text-[11.5px] leading-[18px] hover:underline" style={{ color: "var(--text-secondary)" }}>
               {phone}
             </a>
           )}
@@ -79,12 +79,14 @@ export function ClientSkeleton() {
   );
 }
 
-export function ClientBlock({ thread, accountId, note, dossier, query, planned, now, contact }: {
+export function ClientBlock({ thread, accountId, note, dossier, query, denied, planned, now, contact }: {
   thread: EmailThread;
   accountId: string;
   note: boolean;
   dossier: DossierClient;
   query: { data: ClientSheet | undefined; error: unknown };
+  /** Plus d'accès aux clients : la colonne le dit déjà en haut. */
+  denied: boolean;
   planned: readonly CalEventRow[];
   now: number;
   contact: EntityRef | null;
@@ -154,10 +156,10 @@ export function ClientBlock({ thread, accountId, note, dossier, query, planned, 
         </div>
       )}
       {failed}
-      {!sheet && (status !== "connected" || Boolean(query.error)) && (
+      {!sheet && !denied && (status !== "connected" || Boolean(query.error)) && (
         <Fine>{gone ? "Ce client n'est plus dans Numérisk : choisis-en un autre." : status === "connected" ? "Fiche indisponible tant que Numérisk ne répond pas." : "Fiche indisponible tant que Numérisk n'est pas connecté."}</Fine>
       )}
-      {!sheet && status === "connected" && !query.error && (
+      {!sheet && !denied && status === "connected" && !query.error && (
         <div aria-busy="true" className="mt-2 grid gap-2.5">
           <Skeleton className="h-3 w-4/5 rounded" />
           <Skeleton className="h-3 w-3/5 rounded" />

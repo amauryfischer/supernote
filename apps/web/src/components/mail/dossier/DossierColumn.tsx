@@ -50,7 +50,7 @@ function Dossier({ thread, accountId, note, contact, agendas, events, now, onOpe
   const navigate = useNavigate();
   const tasks = useThreadTasks(thread.id);
   const dossier = useDossierClient(thread, accountId, note);
-  const { sheet, exchanges } = useClientData(dossier);
+  const { sheet, exchanges, denied, error, at } = useClientData(dossier);
   const meetings = agendas.filter((a) => thread.labelIds.includes(a.labelId));
   const planned = eventsWith(events, now, thread, dossier, sheet.data).filter((e) => !meetings.some((a) => a.event.id === e.id));
   const { client } = dossier;
@@ -66,8 +66,8 @@ function Dossier({ thread, accountId, note, contact, agendas, events, now, onOpe
         dossier={dossier}
         sheet={sheet.data}
         exchanges={exchanges.data?.items ?? NO_EXCHANGES}
-        error={dossier.error ?? sheet.error ?? exchanges.error}
-        at={sheet.data ? sheet.dataUpdatedAt : 0}
+        error={error}
+        at={at}
         tasks={tasks}
       />
       {meetings.map((a) => (
@@ -89,9 +89,9 @@ function Dossier({ thread, accountId, note, contact, agendas, events, now, onOpe
       {dossier.finding ? (
         <ClientSkeleton />
       ) : (
-        <ClientBlock key={thread.id} thread={thread} accountId={accountId} note={note} dossier={dossier} query={sheet} planned={planned} now={now} contact={contact} />
+        <ClientBlock key={thread.id} thread={thread} accountId={accountId} note={note} dossier={dossier} query={sheet} denied={denied} planned={planned} now={now} contact={contact} />
       )}
-      {client && <Exchanges key={client.id} client={client} sure={!dossier.guess} query={exchanges} />}
+      {client && !denied && <Exchanges key={client.id} client={client} sure={!dossier.guess} query={exchanges} />}
       {!client && planned.length > 0 && (
         <Section title="Agenda">
           {planned.slice(0, 3).map((e) => (
@@ -109,7 +109,7 @@ function Dossier({ thread, accountId, note, contact, agendas, events, now, onOpe
           ))}
         </Section>
       )}
-      {contact && !sheet.data && !dossier.finding && (
+      {contact && !sheet.data && (
         <section className="border-t" style={{ borderColor: "var(--border-subtle)" }}>
           <ThreadDossier contact={contact} />
         </section>
@@ -145,7 +145,7 @@ export function DossierRail({ onOpen, onTicket, onTask, thread, accountId, note 
       {thread && enabled && (
         <IconTool
           placement="left"
-          label={client ? `${guess ? "Client proposé" : "Client"} : ${client.nom}` : "Rattacher à un client"}
+          label={client ? `${guess ? "Client proposé" : "Client"} : ${client.nom}` : "Choisir le client"}
           shortcut={shortcutKey("client")}
           icon={<Buildings size={16} />}
           isOn={Boolean(client && !guess)}
@@ -178,10 +178,10 @@ export function DossierGist({ thread, accountId, note, events, now, onOpen }: Pi
     >
       {name && <b className="min-w-0 truncate font-semibold" style={{ color: "var(--text-primary)" }}>{name}</b>}
       {ticket && (
-        <span className="flex min-w-0 items-center gap-1.5">
+        <span className="flex min-w-24 items-center gap-1.5 overflow-hidden">
           <StateIcon category={ticket.category} size={13} />
           <span className="shrink-0 font-mono text-[11.5px]">{ticket.key}</span>
-          <span className="min-w-0 truncate text-[12px]">{client ? ticket.column.toLowerCase() : ticket.title}</span>
+          <span className={`min-w-0 truncate text-[12px] ${client ? "max-[400px]:hidden" : ""}`}>{client ? ticket.column.toLowerCase() : ticket.title}</span>
         </span>
       )}
       {next && (

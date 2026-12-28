@@ -141,12 +141,13 @@ const WEBMAIL_LABELS = new Set([
 const WEBMAIL_DOMAINS = new Set([
   "orange.fr", "free.fr", "sfr.fr", "laposte.net", "me.com", "mac.com", "pm.me",
   "mail.com", "hey.com", "club-internet.fr", "numericable.fr", "aliceadsl.fr",
+  "noos.fr", "cegetel.net", "libertysurf.fr", "tiscali.fr", "voila.fr", "nordnet.fr", "netcourrier.com", "mailo.com",
 ]);
 // Suffixes publics à deux niveaux (gouv.fr, co.uk…) : l'organisation est le label d'avant.
 const SECOND_LEVEL = new Set(["co", "com", "org", "net", "gov", "gouv", "ac", "edu", "asso", "nom"]);
 
 const AUTOMATED_LOCAL =
-  /(^|[._+-])(no-?reply|do-?not-?reply|ne-?pas-?repondre|notifications?|notify|alerts?|mailer-daemon|postmaster|bounces?|newsletters?|digest|automated|robot)([._+-]|$)/i;
+  /(^|[._+-])(no[-._]?reply|do[-._]?not[-._]?reply|ne[-._]?pas[-._]?repondre|no[-._]?reponse|notifications?|notify|alerts?|mailer-daemon|postmaster|bounces?|newsletters?|digest|automated|robot)([._+-]|$)/i;
 const GENERIC_LOCAL =
   /^(contact|info|infos|information|hello|bonjour|admin|support|help|aide|sales|ventes?|commercial|compta|comptabilite|facturation|factures?|billing|invoices?|rh|hr|jobs|recrutement|careers|accueil|secretariat|direction|office|team|equipe|services?|communication|presse|press|marketing|webmaster|reservations?|booking)$/i;
 

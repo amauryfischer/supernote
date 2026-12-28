@@ -92,11 +92,12 @@ export function MailBlock({ thread, accountId, note, onTicket, onTask, onArchive
   const subject = thread.messages[0]?.subject ?? "";
   const last = thread.messages.at(-1);
   const client = dossier.link?.client ?? null;
-  const canPour = enabled && !note && client !== null;
   const poured = useMemo(() => new Set(exchanges.map((e) => e.messageId).filter(Boolean)), [exchanges]);
   const { message, done } = pourTarget(thread, dossier.self, poured);
+  const canPour = enabled && !note && client !== null && message !== undefined;
   const waiting = usePendingSend(client && message ? pourSlot(client.id, message) : "");
   const canAttach = enabled && !dossier.client && !dossier.several.length;
+  const offerClient = canAttach && dossier.address !== null && !dossier.finding;
   const attach = () => openClientPanel({ accountId, thread, note, mode: "pick" });
   const bare = !links.length && !stuck && !offers.length && !tasks.tasks.length && !canPour;
   const today = dayIn(0);
@@ -115,7 +116,7 @@ export function MailBlock({ thread, accountId, note, onTicket, onTask, onArchive
               </span>
             )}
             {onTask && <IconTool label="En tâche, puis ranger" shortcut={shortcutKey("toTask")} icon={<Checks size={16} aria-hidden />} onPress={onTask} />}
-            {canAttach && <IconTool label="Rattacher à un client" shortcut={shortcutKey("client")} icon={<Buildings size={16} aria-hidden />} onPress={attach} />}
+            {canAttach && !offerClient && <IconTool label="Choisir le client" shortcut={shortcutKey("client")} icon={<Buildings size={16} aria-hidden />} onPress={attach} />}
           </span>
         )
       }
@@ -196,7 +197,7 @@ export function MailBlock({ thread, accountId, note, onTicket, onTask, onArchive
         <ActionRow
           icon={done ? <CheckCircle weight="fill" aria-hidden style={{ ...ICON, color: "var(--color-success)" }} /> : <DownloadSimple aria-hidden style={ICON} />}
           label={done ? "Versé dans les Échanges" : "Verser dans les Échanges"}
-          small={waiting && !done ? "Parti sans réponse : ouvre pour vérifier" : message && whyNotPour(thread, message, dossier.self) ? "Impossible pour ce message" : done && thread.messages.length > 1 ? "Verser un autre message du fil" : "Visible de toute l'équipe"}
+          small={waiting && !done ? "Parti sans réponse : ouvre pour vérifier" : whyNotPour(message) ? "Impossible pour ce message" : done && thread.messages.length > 1 ? "Verser un autre message du fil" : "Visible de toute l'équipe"}
           onPress={() => openClientPanel({ accountId, thread, note, mode: "pour" })}
         />
       )}
@@ -205,15 +206,15 @@ export function MailBlock({ thread, accountId, note, onTicket, onTask, onArchive
           {onTicket && <ActionRow icon={<Kanban style={ICON} aria-hidden />} label="Lier ou créer un ticket" shortcut={shortcutKey("ticket")} onPress={onTicket} />}
           {onTask && <ActionRow icon={<Checks style={ICON} aria-hidden />} label="En tâche, puis ranger" shortcut={shortcutKey("toTask")} onPress={onTask} />}
           {last && (
-            <span className="-mx-2 flex [&_button]:w-full [&_button]:justify-start [&_button]:!gap-2 [&_button]:!pl-[19px] [&_button]:!pr-2 [&_svg]:!m-0 [&_svg]:!size-4 max-md:[&_button]:h-11">
+            <span className="-mx-2 flex [&_button]:h-9 [&_button]:w-full [&_button]:justify-start [&_button]:!gap-2 [&_button]:!pl-[19px] [&_button]:!pr-2 [&_svg]:!m-0 [&_svg]:!size-4 max-md:[&_button]:h-11">
               <EmailToEventButton message={last}>
                 <span className="text-[13px] font-medium" style={{ color: "var(--text-primary)" }}>Rendez-vous</span>
               </EmailToEventButton>
             </span>
           )}
-          {canAttach && <ActionRow icon={<Buildings style={ICON} aria-hidden />} label="Rattacher à un client" shortcut={shortcutKey("client")} onPress={attach} />}
         </div>
       )}
+      {(bare ? canAttach : offerClient) && <ActionRow icon={<Buildings style={ICON} aria-hidden />} label="Choisir le client" shortcut={shortcutKey("client")} onPress={attach} />}
       {justDone && onArchive && (
         <div className="flex items-center justify-between gap-2 pl-[11px] text-xs" style={{ color: "var(--text-muted)" }}>
           <span>Le mail reste dans ta boîte.</span>

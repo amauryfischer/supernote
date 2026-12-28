@@ -16,7 +16,8 @@ const WINDOW_MS = 60_000;
 const MAX_KEYS = 2_000;
 const CALLBACK_PATH = "/numerisk/callback";
 
-const text = (max) => (v) => typeof v === "string" && v.length <= max;
+// Numérisk compte en caractères : un emoji y vaut un, et deux en JavaScript.
+const text = (max) => (v) => typeof v === "string" && (v.length <= max || [...v].length <= max);
 const id = (v) => typeof v === "string" && /^[0-9a-f-]{36}$/i.test(v);
 const key = (v) => typeof v === "string" && /^[A-Z][A-Z0-9]{0,9}-\d{1,6}(-\d{1,6})?$/.test(v);
 const day = (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
