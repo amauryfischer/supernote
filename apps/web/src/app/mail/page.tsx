@@ -245,9 +245,6 @@ const NO_IDS: string[] = [];
 /** Pause sans j/k avant de lire d'avance les voisins du fil ouvert. */
 const NEIGHBOR_PAUSE_MS = 400;
 
-/** Lien direct hors ligne ou sans jeton : attente du coffre, qui a peut-être le fil. */
-const WORKER_BOOT_WAIT_MS = 5_000;
-
 const TRIAGE_DONE_PLURAL: Record<TriageAction, string> = {
   archive: "emails archivés",
   snooze: "emails reportés",
@@ -936,23 +933,27 @@ export default function MailPage() {
         if (reqId === reqRef.current) setThread(t);
       };
       let partial = false;
-      // Lien direct, app fermée : Gmail répond avant que le coffre soit prêt ; sans lui, seul le miroir a le fil.
-      if (hasWorkerBackend() && !isWorkerReady() && !(navigator.onLine && hasGmailToken(clientId))) {
-        await new Promise((r) => {
-          window.addEventListener("supernote:vault-ready", r, { once: true });
-          window.setTimeout(r, WORKER_BOOT_WAIT_MS);
+      let done = false;
+      const read = () =>
+        ensureThread(clientId, accountId, threadId, {
+          onCached: (t) => {
+            if (done) return;
+            partial = true;
+            show(t);
+          },
         });
-        if (reqId !== reqRef.current) return;
-      }
       try {
-        show(
-          await ensureThread(clientId, accountId, threadId, {
-            onCached: (t) => {
-              partial = true;
-              show(t);
-            },
-          }),
-        );
+        // Lien direct, app fermée : Gmail répond souvent avant que le coffre soit prêt ; hors ligne ou sans jeton, seul le coffre a le fil.
+        const t = await (hasWorkerBackend() && !isWorkerReady()
+          ? Promise.any([
+              read(),
+              new Promise((ready) => window.addEventListener("supernote:vault-ready", ready, { once: true })).then(read),
+            ]).catch((err: AggregateError) => {
+              throw err.errors.at(-1);
+            })
+          : read());
+        done = true;
+        show(t);
       } catch (err) {
         if (reqId !== reqRef.current || partial) return;
         releaseKeysRef.current(FIELD_FOCUS_MS);
