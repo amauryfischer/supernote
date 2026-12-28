@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { Popover } from "@heroui/react";
 import { CaretDown } from "@phosphor-icons/react";
 import { Button, Checkbox } from "@supernote/ui";
+import { CONTROL } from "./chrome";
 
 export interface CheckOption {
   id: string;
@@ -28,20 +29,23 @@ export function CheckGroup({ label, options, value, onChange }: { label: string;
   );
 }
 
-/** Bouton de filtre à choix multiple ; il porte le nombre de choix actifs. */
-export function CheckMenu({ label, options, value, onChange, count = value.length }: { label: string; options: readonly CheckOption[]; value: readonly string[]; onChange: (ids: string[]) => void; count?: number }) {
+/** Commande à chevron qui ouvre un panneau sous elle. */
+export function BarMenu({ label, count = 0, width = "w-60", children }: { label: string; count?: number; width?: string; children: ReactNode }) {
   return (
     <Popover>
-      <Button variant={count ? "secondary" : "ghost"} className="h-8 min-h-8 gap-1 px-2 text-[13px] font-normal" aria-label={count ? `${label}, ${count}` : label}>
+      <Button variant="outline" className={CONTROL} aria-label={count ? `${label}, ${count}` : label}>
         {label}
-        {count > 0 && <span className="font-mono text-[11.5px] font-semibold tabular-nums">{count}</span>}
-        <CaretDown size={11} aria-hidden style={{ width: 11, height: 11, color: "var(--text-muted)" }} />
+        {count > 0 && <span className="rounded-full px-1.5 text-[11px] font-semibold tabular-nums" style={{ background: "var(--btn-primary-bg)", color: "var(--btn-primary-fg)" }}>{count}</span>}
+        <CaretDown size={12} aria-hidden style={{ width: 12, height: 12 }} />
       </Button>
-      <Popover.Content placement="bottom start" className="w-60 p-1">
-        <Popover.Dialog aria-label={label} className="flex max-h-[60vh] flex-col overflow-y-auto outline-none">
-          <CheckGroup label={label} options={options} value={value} onChange={onChange} />
-        </Popover.Dialog>
+      <Popover.Content placement="bottom start" className={`projets-root ${width} p-1`}>
+        <Popover.Dialog aria-label={label} className="flex max-h-[60vh] flex-col overflow-y-auto outline-none">{children}</Popover.Dialog>
       </Popover.Content>
     </Popover>
   );
 }
+
+/** Filtre à choix multiple ; il porte le nombre de choix actifs. */
+export const CheckMenu = ({ count, ...group }: { label: string; options: readonly CheckOption[]; value: readonly string[]; onChange: (ids: string[]) => void; count?: number }) => (
+  <BarMenu label={group.label} count={count ?? group.value.length}><CheckGroup {...group} /></BarMenu>
+);

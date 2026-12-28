@@ -2,17 +2,17 @@
 
 import type { CSSProperties, ReactNode } from "react";
 import {
-  Alarm, CaretDoubleUp, CaretDown, CaretUp, CheckCircle, Circle, Equals, Lightning, PauseCircle, PlayCircle, XCircle, type Icon,
+  Alarm, CaretDoubleUp, CaretDown, CaretUp, CheckCircle, Circle, ClipboardText, DotsThreeCircle, Equals, FolderOpen, Lightning, Moon, PauseCircle, PlayCircle, Prohibit, XCircle, type Icon,
 } from "@phosphor-icons/react";
 import { formatDateFull } from "@/lib/dateFormat";
-import { EPIC_STATUS, PRIORITIES, epicUrl, priorityLabel, type EpicField, type EpicItem } from "@/lib/numerisk/api";
-import { STATUSES, URGENCIES, isLate, type ColId } from "@/lib/numerisk/tableau";
+import { EPIC_STATUS, PRIORITIES, epicUrl, priorityLabel, type Column, type EpicField, type EpicItem } from "@/lib/numerisk/api";
+import { SIGNALS, STATUSES, URGENCIES, isLate, type ColId, type LegendKey, type Signal } from "@/lib/numerisk/tableau";
 import { dayIn } from "./bits";
 import type { PickItem } from "./epicEditors";
 
 /** Mêmes teintes que Numérisk, assombries comme là-bas pour rester lisibles en petit. */
 const ink = (token: string) => `color-mix(in oklab, var(${token}) 62%, var(--text-primary))`;
-export const BLUE = ink("--info");
+export const BLUE = `var(--projets-lien, ${ink("--info")})`;
 const GREEN = ink("--color-success");
 const RED = "var(--color-danger)";
 const MUTED = "var(--text-muted)";
@@ -36,6 +36,27 @@ function Mark({ of }: { of: { icon: Icon; tone: string } | undefined }) {
   const style: CSSProperties = { width: 14, height: 14, flexShrink: 0, color: of.tone };
   return <of.icon size={14} weight="bold" aria-hidden style={style} />;
 }
+
+/** État d'un ticket par la catégorie de sa colonne ; la seconde colonne « en cours » a son icône, comme dans Numérisk. */
+export function CategoryMark({ category, column, workflow = [] }: { category: string; column?: string; workflow?: readonly Column[] }) {
+  if (category === "TERMINE") return <Mark of={STATUS_MARK["TERMINE"]} />;
+  if (category !== "EN_COURS") return <Mark of={STATUS_MARK["A_LANCER"]} />;
+  const first = workflow.find((c) => c.category === "EN_COURS");
+  return <Mark of={first && column && first.id !== column ? { icon: DotsThreeCircle, tone: BLUE } : STATUS_MARK["EN_COURS"]} />;
+}
+export const CATEGORY_NAMES: Record<string, string> = { A_FAIRE: "À faire", EN_COURS: "En cours", TERMINE: "Terminé" };
+export const PriorityIcon = ({ priority }: { priority: string }) => <Mark of={PRIORITY_MARK[priority]} />;
+
+const SIGNAL_ICON: Record<Signal, Icon> = { FIN_DEPASSEE: Alarm, TICKET_EN_RETARD: Alarm, SILENCE: Moon, SANS_ACTION: ClipboardText, BLOQUE_RETARD: Prohibit };
+export const SignalIcon = ({ signal, tone = "currentColor" }: { signal: Signal; tone?: string }) => <Mark of={{ icon: SIGNAL_ICON[signal], tone }} />;
+export const LEGEND_ICON: Record<LegendKey, ReactNode> = {
+  ouverts: <Mark of={{ icon: FolderOpen, tone: "var(--text-secondary)" }} />,
+  "en-cours": <Mark of={STATUS_MARK["EN_COURS"]} />,
+  urgents: <Lightning size={14} weight="fill" aria-hidden style={{ width: 14, height: 14, flexShrink: 0, color: "var(--text-primary)" }} />,
+  critiques: <Mark of={PRIORITY_MARK["CRITIQUE"]} />,
+  "sans-action": <SignalIcon signal="SANS_ACTION" tone="var(--text-primary)" />,
+  retard: <SignalIcon signal="TICKET_EN_RETARD" tone={RED} />,
+};
 
 const Bolt = () => <Lightning size={14} weight="fill" aria-hidden style={{ width: 14, height: 14, flexShrink: 0 }} />;
 
@@ -66,7 +87,13 @@ export function PriorityTag({ priority }: { priority: string }) {
   return priority === "NORMALE" ? <Plain>{label}</Plain> : <Tag icon={<Mark of={PRIORITY_MARK[priority]} />}>{label}</Tag>;
 }
 
-function Initials({ name }: { name: string }) {
+export function PoleTags({ codes, prefix = "" }: { codes: readonly string[]; prefix?: string }) {
+  return codes.map((c) => (
+    <span key={c} className="inline-flex h-4 shrink-0 items-center rounded-[4px] border px-1 text-[11px] font-medium leading-none" style={{ borderColor: "var(--border)", color: "var(--text-secondary)" }}>{prefix}{c}</span>
+  ));
+}
+
+export function Initials({ name }: { name: string }) {
   const words = name.trim().split(/\s+/);
   return (
     <span aria-hidden className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full text-[10px] font-semibold uppercase leading-none" style={{ background: "var(--surface-3)", color: "var(--text-primary)" }}>
@@ -121,7 +148,12 @@ export function EpicCell({ epic, col, today }: { epic: EpicItem; col: ColId; tod
         </a>
       );
     case "title":
-      return <span className="truncate font-medium" title={epic.title}>{epic.title}</span>;
+      return (
+        <span className="flex min-w-0 items-center gap-1.5" title={epic.title}>
+          <span className="truncate font-medium">{epic.title}</span>
+          <PoleTags codes={(epic.associated ?? []).map((p) => p.code)} prefix="+" />
+        </span>
+      );
     case "status":
       return <StatusTag status={epic.status} />;
     case "owners":
@@ -161,6 +193,7 @@ export const FIELD_OF: Partial<Record<ColId, EpicField>> = {
   owners: "ownerIds",
   urgency: "urgency",
   priority: "priority",
+  startDate: "startDate",
   targetEnd: "targetEnd",
 };
 
@@ -171,6 +204,7 @@ export const URGENCY_OPTIONS: readonly PickItem[] = URGENCIES.map((u) => ({
   icon: u.key === "URGENT" ? <Bolt /> : undefined,
 }));
 export const PRIORITY_OPTIONS: readonly PickItem[] = PRIORITIES.map((p) => ({ id: p.key, label: p.label, icon: p.key === "NORMALE" ? undefined : <Mark of={PRIORITY_MARK[p.key]} /> }));
+export const SIGNAL_OPTIONS: readonly PickItem[] = SIGNALS.map((x) => ({ id: x.id, label: x.label, icon: <SignalIcon signal={x.id} /> }));
 export const personOption = (id: string, name: string): PickItem => ({
   id,
   label: name,

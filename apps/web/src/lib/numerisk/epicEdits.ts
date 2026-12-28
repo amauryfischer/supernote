@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import { formatDateFull } from "@/lib/dateFormat";
-import { EPIC_STATUS, fetchEpic, patchEpic, priorityLabel, type EpicDetail, type EpicField, type EpicItem, type Person } from "./api";
+import { EPIC_STATUS, EPIC_VISIBILITY, fetchEpic, patchEpic, priorityLabel, type EpicDetail, type EpicField, type EpicItem, type Person } from "./api";
 import { sendLock } from "./once";
 import { patchEpicCache } from "./queries";
 import { NumeriskError, sessionStamp } from "./session";
@@ -35,6 +35,7 @@ interface Store {
   asking: Change | null;
 }
 
+export const isDate = (field: EpicField): field is "startDate" | "targetEnd" => field === "startDate" || field === "targetEnd";
 const HISTORY_MAX = 20;
 const SAVED_MS = 1600;
 
@@ -43,8 +44,10 @@ export const FIELD_LABEL: Record<EpicField, string> = {
   status: "Statut",
   urgency: "Urgence",
   priority: "Priorité",
+  startDate: "Début",
   targetEnd: "Fin cible",
   ownerIds: "Porteur(s)",
+  visibility: "Visibilité",
 };
 
 const EMPTY: Store = { cells: new Map(), history: [], last: null, asking: null };
@@ -80,7 +83,8 @@ export function valueLabel(field: EpicField, value: EditValue): string {
   if (field === "status") return EPIC_STATUS.find((s) => s.key === value)?.label ?? value;
   if (field === "urgency") return URGENCIES.find((u) => u.key === value)?.label ?? value;
   if (field === "priority") return priorityLabel(value) || value;
-  return field === "targetEnd" ? formatDateFull(value, "DD/MM/YYYY") : value;
+  if (field === "visibility") return EPIC_VISIBILITY.find((v) => v.key === value)?.label ?? value;
+  return isDate(field) ? formatDateFull(value, "DD/MM/YYYY") : value;
 }
 
 export const valueOf = (epic: EpicDetail, field: EpicField): EditValue => (field === "ownerIds" ? epic.team : (epic[field] ?? ""));
@@ -103,7 +107,7 @@ export const draftOf = (e: EpicItem) => (draft.key === e.key && draft.from === e
 export const keepTitle = (e: EpicItem, text: string) => void (draft = text === e.title ? NO_DRAFT : { key: e.key, from: e.title, text });
 
 const patchFor = (field: EpicField, value: EditValue): Partial<EpicItem> =>
-  typeof value === "string" ? { [field]: value } : { owners: value.map((p) => p.name) };
+  typeof value === "string" ? { [field]: value } : { owners: value.map((p) => p.name), ownerIds: value.map((p) => p.id) };
 
 /** `false` : la valeur y était déjà, rien n'a été écrit. */
 async function send({ epicId, epicKey, field, from, to }: Change): Promise<boolean> {
@@ -175,7 +179,7 @@ async function run(client: QueryClient, change: Change, undone: boolean): Promis
 export async function editEpic(client: QueryClient, change: Change): Promise<void> {
   if (same(change.from, change.to)) return;
   // Numérisk refuse de revenir à une urgence ou une priorité vide : ce premier choix ne s'annule pas.
-  const undoable = change.from !== "" || change.field === "targetEnd";
+  const undoable = change.from !== "" || isDate(change.field);
   if ((await run(client, change, false)) === "written" && undoable) set({ history: [...store.history, change].slice(-HISTORY_MAX) });
 }
 

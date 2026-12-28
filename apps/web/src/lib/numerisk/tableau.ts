@@ -1,8 +1,8 @@
 import { useSyncExternalStore } from "react";
-import { epicKeyOf, type EpicItem } from "./api";
-import { matches } from "./text";
+import type { Board, EpicItem } from "./api";
+import { fold } from "./text";
 
-/** Tableau des epics, tel que /admin/projets : colonnes, ordre, filtres et valeurs par défaut. */
+/** Écran Tableau de /admin/projets : colonnes, ordre, compteurs, filtres et valeurs par défaut, repris tels quels. */
 
 export type ColId =
   | "key" | "title" | "status" | "owners" | "urgency" | "priority" | "stories" | "startDate" | "targetEnd" | "driveUrl" | "lastActivity";
@@ -28,39 +28,146 @@ const rank = (list: readonly string[], v: string | undefined) => (v && list.incl
 const urgencyRank = (e: EpicItem) => rank(URGENCIES.map((u) => u.key), e.urgency);
 
 export const COLUMNS: readonly Column[] = [
-  { id: "key", label: "ID", width: 112, sort: (e) => e.key },
-  { id: "title", label: "Epic", width: 340, sort: (e) => e.title.toLowerCase() },
-  { id: "status", label: "Statut", width: 116, sort: (e) => rank(STATUSES, e.status) },
+  { id: "key", label: "ID", width: 84, sort: (e) => e.key },
+  { id: "title", label: "Epic", width: 412, sort: (e) => e.title.toLowerCase() },
+  { id: "status", label: "Statut", width: 110, sort: (e) => rank(STATUSES, e.status) },
   { id: "owners", label: "Porteur(s)", width: 160, sort: (e) => e.owners[0]?.toLowerCase() || null },
-  { id: "urgency", label: "Urgence", width: 104, sort: urgencyRank },
-  { id: "priority", label: "Priorité", width: 98, sort: (e) => rank(PRIORITY_ORDER, e.priority) },
+  { id: "urgency", label: "Urgence", width: 100, sort: urgencyRank },
+  { id: "priority", label: "Priorité", width: 94, sort: (e) => rank(PRIORITY_ORDER, e.priority) },
   { id: "stories", label: "Stories", width: 88, sort: (e) => (e.stories ? e.stories.done / e.stories.total : null) },
-  { id: "startDate", label: "Début", width: 96, sort: (e) => e.startDate || null },
-  { id: "targetEnd", label: "Fin cible", width: 176, sort: (e) => e.targetEnd || null },
+  { id: "startDate", label: "Début", width: 88, sort: (e) => e.startDate || null },
+  { id: "targetEnd", label: "Fin cible", width: 172, sort: (e) => e.targetEnd || null },
   { id: "driveUrl", label: "Lien Drive", width: 110, sort: (e) => e.driveUrl || null },
-  { id: "lastActivity", label: "Dernière MAJ", width: 118, sort: (e) => e.lastActivity || null },
+  { id: "lastActivity", label: "Dernière MAJ", width: 112, sort: (e) => e.lastActivity || null },
 ];
 
 /** Colonnes que Numérisk fournit : les autres n'existent pas à l'écran. */
 export const providedColumns = (epics: readonly EpicItem[]) => COLUMNS.filter((c) => epics.some((e) => e[c.id] !== undefined));
 
-export const isLate = (e: EpicItem, today: string) => Boolean(e.targetEnd) && e.targetEnd < today && !CLOSED.has(e.status);
-const isOutside = (e: EpicItem) => e.title === "Hors projet";
+const isOpen = (e: EpicItem) => !CLOSED.has(e.status);
+export const isLate = (e: EpicItem, today: string) => Boolean(e.targetEnd) && e.targetEnd < today && isOpen(e);
 /** Les prestations ont leur propre écran dans Numérisk. */
 const isService = (e: EpicItem) => e.key.startsWith("PRE-");
 
+// ── Ce que disent les tickets d'un epic ────────────────────────────────────
+
+export const SIGNALS = [
+  { id: "FIN_DEPASSEE", label: "Fin en retard" },
+  { id: "TICKET_EN_RETARD", label: "Ticket en retard" },
+  { id: "SILENCE", label: "Silence > 30 j" },
+  { id: "SANS_ACTION", label: "Sans prochaine action" },
+  { id: "BLOQUE_RETARD", label: "Bloqué par un retard" },
+] as const;
+export type Signal = (typeof SIGNALS)[number]["id"];
+const STALE_DAYS = 30;
+
+/** Story ou ticket montré sous son epic. */
+export interface ChildLine {
+  key: string;
+  title: string;
+  story: boolean;
+  /** Vide quand Numérisk n'a rendu que la clé et le titre. */
+  category: string;
+  assigneeId: string;
+  storyKey: string;
+  progress: { done: number; total: number } | null;
+}
+
+export interface EpicFacts {
+  signals: Signal[];
+  lateTickets: number;
+  lines: ChildLine[];
+  /** Prochain ticket à faire, cherché avec l'epic. */
+  next: string;
+}
+
+const DONE = "TERMINE";
+const daysBetween = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
+const byKey = new Intl.Collator("fr", { numeric: true }).compare;
+
+function read(e: EpicItem, today: string): EpicFacts {
+  const all = e.tickets ?? [];
+  const byId = new Map(all.map((t) => [t.id, t]));
+  const storyKeyOf = (parentId: string) => {
+    // Deux rattachements simultanés peuvent laisser un cycle en base.
+    const seen = new Set<string>();
+    for (let up = byId.get(parentId); up && !seen.has(up.id); up = byId.get(up.parentId)) {
+      if (up.story) return up.key;
+      seen.add(up.id);
+    }
+    return "";
+  };
+  const line = (t: (typeof all)[number]): ChildLine => ({ key: t.key, title: t.title, story: t.story, category: t.category, assigneeId: t.assigneeId, storyKey: t.story ? "" : storyKeyOf(t.parentId), progress: null });
+  const tickets = all.filter((t) => !t.story).map(line);
+  const stories = all
+    .filter((t) => t.story)
+    .map((s) => {
+      const own = tickets.filter((t) => t.storyKey === s.key);
+      return { ...line(s), progress: own.length ? { done: own.filter((t) => t.category === DONE).length, total: own.length } : null };
+    })
+    .sort((a, b) => byKey(a.key, b.key));
+  const open = all.filter((t) => !t.story && t.category !== DONE);
+  const late = open.filter((t) => t.dueDate && t.dueDate < today).length;
+  const next = [...open].sort((a, b) => (a.dueDate || "9999").localeCompare(b.dueDate || "9999"))[0];
+  const signals: Signal[] = [];
+  if (isOpen(e)) {
+    if (isLate(e, today)) signals.push("FIN_DEPASSEE");
+    if (late) signals.push("TICKET_EN_RETARD");
+    if (open.some((t) => t.blockers.some((due) => due && due < today))) signals.push("BLOQUE_RETARD");
+    if (e.lastActivity && daysBetween(e.lastActivity, today) > STALE_DAYS) signals.push("SILENCE");
+    if (e.tickets && !open.length) signals.push("SANS_ACTION");
+  }
+  return { signals, lateTickets: late, lines: [...stories, ...tickets], next: next ? `${next.key} ${next.title}` : "" };
+}
+
+let memo = new WeakMap<EpicItem, EpicFacts>();
+let memoDay = "";
+export function factsOf(e: EpicItem, today: string): EpicFacts {
+  if (today !== memoDay) {
+    memo = new WeakMap();
+    memoDay = today;
+  }
+  const known = memo.get(e) ?? read(e, today);
+  memo.set(e, known);
+  return known;
+}
+
+export type LegendKey = "ouverts" | "en-cours" | "urgents" | "critiques" | "sans-action" | "retard";
+
+export const LEGEND: readonly {
+  key: LegendKey;
+  label: string;
+  one: string;
+  /** Se lit dans les tickets, que l'ancien Numérisk ne donne pas. */
+  fromTickets?: boolean;
+  test: (e: EpicItem, today: string) => boolean;
+}[] = [
+  { key: "ouverts", label: "epics ouverts", one: "epic ouvert", test: isOpen },
+  { key: "en-cours", label: "en cours", one: "en cours", test: (e) => e.status === "EN_COURS" },
+  { key: "urgents", label: "urgents", one: "urgent", test: (e) => isOpen(e) && e.urgency === "URGENT" },
+  { key: "critiques", label: "critiques", one: "critique", test: (e) => isOpen(e) && e.priority === "CRITIQUE" },
+  { key: "sans-action", label: "sans prochaine action", one: "sans prochaine action", fromTickets: true, test: (e, today) => factsOf(e, today).signals.includes("SANS_ACTION") },
+  { key: "retard", label: "tickets en retard", one: "ticket en retard", fromTickets: true, test: (e, today) => isOpen(e) && factsOf(e, today).lateTickets > 0 },
+];
+
+/** Signaux qu'on peut chercher dans ce que Numérisk a rendu. */
+export const providedSignals = (board: Board) => SIGNALS.filter((s) => board.full || s.id === "FIN_DEPASSEE" || (s.id === "SILENCE" && board.epics.some((e) => e.lastActivity !== undefined)));
+
 // ── Réglages ───────────────────────────────────────────────────────────────
 
-export type PageView = "tableau" | "moi" | "epics";
+export type PageView = "tableau" | "moi";
 
 export interface TablePrefs {
   view: PageView;
   q: string;
+  /** Codes de pôle. */
+  poles: string[];
+  /** Identifiants ; noms tant que Numérisk ne donne pas les identifiants. */
   owners: string[];
   statuses: string[];
-  priorities: string[];
-  urgencies: string[];
-  late: boolean;
+  signals: string[];
+  legend: string;
+  stories: boolean;
   showDone: boolean;
   showOutside: boolean;
   hidden: string[];
@@ -68,16 +175,19 @@ export interface TablePrefs {
   closedGroups: string[];
   sortBy: string;
   sortDown: boolean;
+  /** Derniers filtres repris de Numérisk : ils ne reviennent que s'ils y ont changé. */
+  seen: string;
 }
 
 export const DEFAULTS: TablePrefs = {
   view: "tableau",
   q: "",
+  poles: [],
   owners: [],
   statuses: [],
-  priorities: [],
-  urgencies: [],
-  late: false,
+  signals: [],
+  legend: "",
+  stories: false,
   showDone: false,
   showOutside: false,
   hidden: ["lastActivity", "driveUrl", "stories"],
@@ -85,9 +195,34 @@ export const DEFAULTS: TablePrefs = {
   closedGroups: [],
   sortBy: "",
   sortDown: false,
+  seen: "",
 };
 
-export const NO_FILTERS = { q: "", owners: [], statuses: [], priorities: [], urgencies: [], late: false } satisfies Partial<TablePrefs>;
+export const NO_FILTERS = { q: "", poles: [], owners: [], statuses: [], signals: [], legend: "" } satisfies Partial<TablePrefs>;
+
+/** Filtres de l'adresse de /admin/projets, tels qu'une vue ou le dernier passage les garde. */
+export function fromSearch(search: string): Partial<TablePrefs> {
+  const sp = new URLSearchParams(search);
+  const list = (k: string) => (sp.get(k) ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  const only = (xs: string[], allowed: readonly string[]) => xs.filter((x) => allowed.includes(x));
+  const [, down, col] = /^(-?)([a-zA-Z]+)$/.exec(sp.get("tri") ?? "") ?? [];
+  const shown = list("inclure");
+  return {
+    q: sp.get("q")?.trim() ?? "",
+    poles: list("pole"),
+    owners: list("porteur"),
+    statuses: only(list("statut"), STATUSES),
+    signals: only(list("signal"), SIGNALS.map((s) => s.id)),
+    legend: LEGEND.find((l) => l.key === sp.get("legende"))?.key ?? "",
+    stories: sp.get("stories") === "1",
+    showDone: shown.includes("termines"),
+    showOutside: shown.includes("hors-projet"),
+    hidden: sp.get("masquer") === null ? DEFAULTS.hidden : list("masquer"),
+    grouped: sp.get("groupe") === "theme",
+    sortBy: COLUMNS.some((c) => c.id === col) ? col! : "",
+    sortDown: Boolean(down),
+  };
+}
 
 const KEY = "supernote.numerisk.tableau";
 let lastRaw: string | null = null;
@@ -136,8 +271,7 @@ export const usePrefs = () => useSyncExternalStore(listen, snapshot);
 /** Seule, pour que la page ne se redessine pas à chaque lettre cherchée. */
 export const usePageView = () => useSyncExternalStore(listen, () => snapshot().view);
 
-export const filterCount = (p: TablePrefs) =>
-  [p.owners, p.statuses, p.priorities, p.urgencies].filter((l) => l.length).length + Number(p.late);
+export const isFiltered = (p: TablePrefs) => Boolean(p.q.trim() || p.legend || p.poles.length || p.owners.length || p.statuses.length || p.signals.length);
 
 /** Croissant, décroissant, puis retour à l'ordre par défaut. */
 export function toggleSort(id: ColId) {
@@ -148,8 +282,6 @@ export function toggleSort(id: ColId) {
 }
 
 // ── Lignes ─────────────────────────────────────────────────────────────────
-
-const byKey = new Intl.Collator("fr", { numeric: true }).compare;
 
 function compare(a: string | number | null, b: string | number | null, down = false): number {
   if (a === null || b === null) return Number(a === null) - Number(b === null);
@@ -164,101 +296,124 @@ const byDefault = (a: EpicItem, b: EpicItem) =>
   compare(rank(DEFAULT_STATUS_ORDER, a.status), rank(DEFAULT_STATUS_ORDER, b.status)) ||
   byKey(a.key, b.key);
 
+const ownerIn = (e: EpicItem, wanted: readonly string[]) => e.owners.some((name, i) => wanted.includes(e.ownerIds?.[i] ?? name) || wanted.includes(name));
+
+/** Clés des stories et tickets qui répondent à la recherche. */
+function hitsOf(e: EpicItem, q: string, today: string): ReadonlySet<string> {
+  if (q.length < 2) return new Set();
+  // L'ID d'un epic (« DG-14 ») figure dans celui de tous ses tickets : le chercher ne les déplie pas.
+  const byId = !fold(e.key).includes(q);
+  return new Set(factsOf(e, today).lines.filter((l) => fold(l.title).includes(q) || (byId && fold(l.key).includes(q))).map((l) => l.key));
+}
+
 export interface Selection {
   rows: EpicItem[];
+  /** Sans le compteur choisi : ce que comptent les compteurs. */
+  base: EpicItem[];
   total: number;
-  late: number;
   hiddenDone: number;
   hiddenOutside: number;
 }
 
-/** `found` : epics dont un ticket répond à la recherche ; `held` : gardés à l'écran, leur case dit encore ce qu'elle devient. */
+/** `found` : epics dont Numérisk a trouvé un ticket ; `held` : gardés à l'écran, leur case dit encore ce qu'elle devient. */
 export function selectEpics(epics: readonly EpicItem[], p: TablePrefs, today: string, found: ReadonlySet<string> = new Set(), held: ReadonlySet<string> = new Set()): Selection {
   const own = epics.filter((e) => !isService(e));
-  const has = (list: string[], v: string | undefined) => !list.length || list.includes(v ?? "");
-  const kept = own.filter(
-    (e) =>
-      held.has(e.key) ||
-      (has(p.statuses, e.status) &&
-        has(p.priorities, e.priority) &&
-        has(p.urgencies, e.urgency) &&
-        (!p.owners.length || e.owners.some((o) => p.owners.includes(o))) &&
-        (!p.q.trim() || found.has(e.key) || matches(`${e.key} ${e.title} ${e.owners.join(" ")} ${e.theme?.name ?? ""}`, p.q))),
-  );
-  const hidesDone = !p.showDone && !p.statuses.includes("TERMINE");
-  const done = hidesDone ? kept.filter((e) => e.status === "TERMINE" && !held.has(e.key)) : [];
-  const outside = p.showOutside ? [] : kept.filter((e) => isOutside(e) && !done.includes(e));
-  const open = kept.filter((e) => !done.includes(e) && !outside.includes(e));
-  const rows = p.late ? open.filter((e) => held.has(e.key) || isLate(e, today)) : open;
+  const q = fold(p.q);
+  const legend = LEGEND.find((l) => l.key === p.legend);
+  const passes = (e: EpicItem) =>
+    held.has(e.key) ||
+    ((!p.poles.length || p.poles.includes(poleOf(e)) || (e.associated ?? []).some((x) => p.poles.includes(x.code))) &&
+      (!p.owners.length || ownerIn(e, p.owners) || factsOf(e, today).lines.some((l) => l.story && p.owners.includes(l.assigneeId))) &&
+      (!p.statuses.length || p.statuses.includes(e.status)) &&
+      (!p.signals.length || factsOf(e, today).signals.some((s) => p.signals.includes(s))) &&
+      (!q || found.has(e.key) || fold(`${e.title} ${e.key} ${e.objective ?? ""} ${e.theme?.name ?? ""} ${e.owners.join(" ")} ${factsOf(e, today).next}`).includes(q) || hitsOf(e, q, today).size > 0));
+  const counted = (e: EpicItem) => !legend || held.has(e.key) || legend.test(e, today);
+  const masksDone = !p.showDone && !p.statuses.includes(DONE);
+  const isDone = (e: EpicItem) => masksDone && e.status === DONE && !held.has(e.key);
+  const isOutside = (e: EpicItem) => !p.showOutside && e.title === "Hors projet" && !held.has(e.key);
+  const visible = own.filter((e) => !isDone(e) && !isOutside(e));
+  const base = visible.filter(passes);
+  const rows = base.filter(counted);
   const column = COLUMNS.find((c) => c.id === p.sortBy);
   rows.sort((a, b) => (column ? compare(column.sort(a), column.sort(b), p.sortDown) : 0) || byDefault(a, b));
-  return {
-    rows,
-    total: own.length,
-    late: open.filter((e) => isLate(e, today)).length,
-    hiddenDone: p.late ? 0 : done.length,
-    hiddenOutside: outside.length,
-  };
+  const masked = own.filter((e) => passes(e) && counted(e));
+  return { rows, base, total: visible.length, hiddenDone: masked.filter(isDone).length, hiddenOutside: masked.filter(isOutside).length };
 }
 
-export function countText({ rows, total, hiddenDone, hiddenOutside }: Selection, short = false): string {
-  const masked = hiddenDone + hiddenOutside;
-  if (short) return `${rows.length} sur ${total}${masked ? ` · ${masked} masqué${masked > 1 ? "s" : ""}` : " epics"}`;
+export function countText({ rows, total, hiddenDone, hiddenOutside }: Selection): string {
+  const s = (n: number) => (n > 1 ? "s" : "");
   return [
-    rows.length === total ? `${total} epics` : `${rows.length} sur ${total} epics`,
-    hiddenDone && `${hiddenDone} terminé${hiddenDone > 1 ? "s" : ""} masqué${hiddenDone > 1 ? "s" : ""}`,
-    hiddenOutside && `${hiddenOutside} hors projet masqué${hiddenOutside > 1 ? "s" : ""}`,
+    rows.length < total && `${rows.length} sur ${total} epics`,
+    hiddenDone > 0 && `${hiddenDone} terminé${s(hiddenDone)} masqué${s(hiddenDone)}`,
+    hiddenOutside > 0 && `${hiddenOutside} hors projet masqué${s(hiddenOutside)}`,
   ]
     .filter(Boolean)
     .join(" · ");
 }
 
 export type Row =
-  | { kind: "pole" | "theme"; id: string; label: string; count: number; closed: boolean }
+  | { kind: "pole" | "theme"; id: string; code: string; label: string; count: number; closed: boolean }
   | { kind: "epic"; id: string; epic: EpicItem }
-  | { kind: "tickets"; id: string; epic: EpicItem };
+  | { kind: "line"; id: string; epic: EpicItem; line: ChildLine };
 
-/** Lignes à l'écran ; `epics` garde l'ordre du serveur, qui est celui des pôles et des thèmes. */
-export function buildRows(rows: readonly EpicItem[], epics: readonly EpicItem[], p: TablePrefs, hasTickets: (key: string) => boolean): Row[] {
-  const withTickets = (list: readonly EpicItem[]): Row[] =>
-    list.flatMap((epic): Row[] => [
-      { kind: "epic", id: epic.key, epic },
-      ...(hasTickets(epic.key) ? [{ kind: "tickets" as const, id: `${epic.key}/tickets`, epic }] : []),
-    ]);
-  if (!p.grouped) return withTickets(rows);
-  const poleOf = (e: EpicItem) => e.key.split("-")[0]!;
-  const themeOf = (e: EpicItem) => `${poleOf(e)}/${e.theme?.id ?? ""}`;
-  const poles = [...new Set(epics.map(poleOf))].filter((x) => rows.some((e) => poleOf(e) === x));
-  const themes = [...new Map(epics.map((e) => [themeOf(e), e])).entries()];
-  return poles.flatMap((pole): Row[] => {
-    const inPole = rows.filter((e) => poleOf(e) === pole);
-    const closed = poles.length > 1 && p.closedGroups.includes(pole);
-    const head: Row[] = poles.length > 1 ? [{ kind: "pole", id: pole, label: inPole[0]?.pole || pole, count: inPole.length, closed }] : [];
+export const poleOf = (e: EpicItem) => e.key.split("-")[0]!;
+
+/** Stories et tickets à montrer sous un epic : toutes les stories si demandé, sinon ce que le filtre a trouvé. */
+export function linesOf(epic: EpicItem, p: TablePrefs, today: string, remote: readonly { key: string; title: string }[] = []): ChildLine[] {
+  if (!epic.tickets) return remote.map((h) => ({ ...h, story: false, category: "", assigneeId: "", storyKey: "", progress: null }));
+  const { lines } = factsOf(epic, today);
+  const hits = hitsOf(epic, fold(p.q), today);
+  const found = lines.filter((l) => !l.story && hits.has(l.key));
+  return [
+    ...lines
+      .filter((l) => l.story && (p.stories || p.owners.includes(l.assigneeId) || hits.has(l.key) || found.some((t) => t.storyKey === l.key)))
+      .flatMap((s) => [s, ...found.filter((t) => t.storyKey === s.key)]),
+    ...found.filter((t) => !t.storyKey),
+  ];
+}
+
+/** Lignes à l'écran, rangées par pôle et par thème si demandé. */
+export function buildRows(rows: readonly EpicItem[], board: Board, p: TablePrefs, linesFor: (e: EpicItem) => readonly ChildLine[]): Row[] {
+  const withLines = (list: readonly EpicItem[]): Row[] =>
+    list.flatMap((epic): Row[] => [{ kind: "epic", id: epic.key, epic }, ...linesFor(epic).map((line) => ({ kind: "line" as const, id: `${epic.key}/${line.key}`, epic, line }))]);
+  if (!p.grouped) return withLines(rows);
+  // Sans la liste des pôles, l'ordre des epics rendus par Numérisk est celui des pôles et des thèmes.
+  const themes = new Map(
+    board.poles.length
+      ? board.poles.filter((x) => x.code !== "PRE").flatMap((x) => x.themes.map((t) => [t.id, { code: x.code, pole: x.name, label: t.name }] as const))
+      : board.epics.filter((e) => !isService(e)).map((e) => [`${poleOf(e)}/${e.theme?.id ?? ""}`, { code: poleOf(e), pole: e.pole || poleOf(e), label: e.theme?.name || "Sans thème" }] as const),
+  );
+  const themeOf = (e: EpicItem) => (board.poles.length ? (e.theme?.id ?? "") : `${poleOf(e)}/${e.theme?.id ?? ""}`);
+  const byTheme = new Map<string, EpicItem[]>();
+  for (const e of rows) byTheme.set(themeOf(e), [...(byTheme.get(themeOf(e)) ?? []), e]);
+  const shown = [...themes].filter(([id]) => byTheme.has(id) || !isFiltered(p));
+  const poles = [...new Set(shown.map(([, t]) => t.code))];
+  return poles.flatMap((code): Row[] => {
+    const own = shown.filter(([, t]) => t.code === code);
+    const closed = poles.length > 1 && p.closedGroups.includes(code);
+    const head: Row[] = poles.length > 1 ? [{ kind: "pole", id: code, code, label: own[0]![1].pole, count: own.reduce((n, [id]) => n + (byTheme.get(id)?.length ?? 0), 0), closed }] : [];
     if (closed) return head;
     return [
       ...head,
-      ...themes.flatMap(([id, first]): Row[] => {
-        const inTheme = inPole.filter((e) => themeOf(e) === id);
-        if (!inTheme.length) return [];
+      ...own.flatMap(([id, t]): Row[] => {
+        const list = byTheme.get(id) ?? [];
         const shut = p.closedGroups.includes(id);
-        const label = first.theme?.name || "Sans thème";
-        return [{ kind: "theme", id, label, count: inTheme.length, closed: shut }, ...(shut ? [] : withTickets(inTheme))];
+        return [{ kind: "theme", id, code, label: t.label, count: list.length, closed: shut }, ...(shut ? [] : withLines(list))];
       }),
     ];
   });
 }
 
-/** Tickets trouvés par la recherche, rangés sous leur epic. */
-export function hitsByEpic(hits: readonly { key: string; title: string }[]): Map<string, { key: string; title: string }[]> {
-  const map = new Map<string, { key: string; title: string }[]>();
-  for (const h of hits) if (epicKeyOf(h.key) !== h.key) map.set(epicKeyOf(h.key), [...(map.get(epicKeyOf(h.key)) ?? []), h]);
-  return map;
-}
-
 if (import.meta.env.DEV) {
   const e = (key: string, x: Partial<EpicItem>): EpicItem => ({ id: key, key, title: key, status: "EN_COURS", priority: "", targetEnd: "", owners: [], ...x });
-  const all = [e("DG-10", { priority: "HAUTE" }), e("DG-9", { priority: "HAUTE" }), e("DG-1", { urgency: "URGENT" }), e("DG-2", { status: "TERMINE" }), e("PRE-1", {})];
-  const s = selectEpics(all, DEFAULTS, "2026-01-01");
-  console.assert(s.rows.map((r) => r.key).join() === "DG-1,DG-9,DG-10" && countText(s) === "3 sur 4 epics · 1 terminé masqué");
-  console.assert(selectEpics(all, { ...DEFAULTS, sortBy: "priority", sortDown: true }, "").rows.at(-1)?.key === "DG-1");
+  const t = (key: string, x: object = {}) => ({ id: key, key, title: `Fiche ${key}`, story: false, parentId: "", category: "A_FAIRE", dueDate: "", assigneeId: "", visibility: "", blockers: [], ...x });
+  const all = [e("DG-10", { priority: "HAUTE" }), e("DG-9", { priority: "HAUTE", tickets: [t("DG-9-1", { story: true }), t("DG-9-2", { parentId: "DG-9-1", dueDate: "2025-01-01" })] }), e("DG-1", { urgency: "URGENT" }), e("DG-2", { status: DONE }), e("PRE-1", {})];
+  const day = "2026-01-01";
+  const s = selectEpics(all, DEFAULTS, day);
+  console.assert(s.rows.map((r) => r.key).join() === "DG-1,DG-9,DG-10" && countText(s) === "1 terminé masqué");
+  console.assert(selectEpics(all, { ...DEFAULTS, sortBy: "priority", sortDown: true }, day).rows.at(-1)?.key === "DG-1");
+  const searched = { ...DEFAULTS, ...fromSearch("?q=9-2&tri=-title&statut=EN_COURS,NON") };
+  console.assert(searched.sortDown && searched.sortBy === "title" && searched.statuses.join() === "EN_COURS");
+  console.assert(selectEpics(all, searched, day).rows.map((r) => r.key).join() === "DG-9" && linesOf(all[1]!, searched, day).map((l) => l.key).join() === "DG-9-1,DG-9-2");
+  console.assert(factsOf(all[1]!, day).signals.join() === "TICKET_EN_RETARD" && linesOf(all[1]!, DEFAULTS, day).length === 0);
 }

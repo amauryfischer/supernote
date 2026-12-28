@@ -2,16 +2,17 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowLeft, CaretDown, CaretRight, CaretUp, CircleNotch, PencilSimple } from "@phosphor-icons/react";
+import { ArrowLeft, CaretDown, CaretRight, CircleNotch, PencilSimple } from "@phosphor-icons/react";
 import { Button } from "@supernote/ui";
 import { MobileSheet } from "@/components/shell/mobile/MobileSheet";
-import type { EpicField, EpicItem } from "@/lib/numerisk/api";
+import type { EpicField, EpicItem, Person } from "@/lib/numerisk/api";
 import { FIELD_LABEL, cellId, dismissError, draftOf, useEpicEdits } from "@/lib/numerisk/epicEdits";
 import { formatDateFull } from "@/lib/dateFormat";
 import { isLate, type ColId, type Column, type Row } from "@/lib/numerisk/tableau";
 import { EditNote } from "./EditNote";
-import { EpicTickets, MailCount, TicketHits } from "./EpicTickets";
-import { BLUE, EpicCell, FIELD_OF, Owners, PriorityTag, StatusTag, TargetEnd, UrgencyTag } from "./epicCells";
+import { ChildLineText } from "./ChildLineText";
+import { MailCount } from "./MailCount";
+import { BLUE, EpicCell, FIELD_OF, Owners, PoleTags, PriorityTag, StatusTag, TargetEnd, UrgencyTag } from "./epicCells";
 import { FieldEditor } from "./epicEditors";
 
 /** Place dans la liste, retrouvée en revenant sur la page. */
@@ -19,7 +20,7 @@ let top = 0;
 
 const Caret = ({ closed }: { closed: boolean }) => (closed ? <CaretRight size={14} aria-hidden /> : <CaretDown size={14} aria-hidden />);
 
-function Card({ epic, shows, today, mails, unfolded, canEdit, onOpen, onToggle, onEdit }: { epic: EpicItem; shows: (id: ColId) => boolean; today: string; mails: number | undefined; unfolded: boolean; canEdit: boolean; onOpen: () => void; onToggle: () => void; onEdit: () => void }) {
+function Card({ epic, shows, today, mails, canEdit, onOpen, onEdit }: { epic: EpicItem; shows: (id: ColId) => boolean; today: string; mails: number | undefined; canEdit: boolean; onOpen: () => void; onEdit: () => void }) {
   const { cells } = useEpicEdits();
   const states = Object.values(FIELD_OF).map((f) => cells.get(cellId(epic.key, f)));
   const failed = states.find((c) => c?.state === "error");
@@ -34,6 +35,7 @@ function Card({ epic, shows, today, mails, unfolded, canEdit, onOpen, onToggle, 
         <Button variant="ghost" className="h-auto min-h-11 min-w-0 flex-1 flex-col items-start justify-start gap-1.5 whitespace-normal rounded-none py-3 pl-3 pr-1 text-left font-normal" onPress={onOpen}>
           <span className="flex w-full items-center gap-2">
             <span className="font-mono text-[12px] font-medium tabular-nums" style={{ color: BLUE }}>{epic.key}</span>
+            <span className="flex flex-wrap gap-1"><PoleTags codes={(epic.associated ?? []).map((p) => p.code)} prefix="+" /></span>
             <MailCount n={mails} />
             {states.some((c) => c?.state === "saving") && <CircleNotch size={13} aria-label="Enregistrement" className="animate-spin" style={{ width: 13, height: 13 }} />}
           </span>
@@ -50,9 +52,6 @@ function Card({ epic, shows, today, mails, unfolded, canEdit, onOpen, onToggle, 
           </span>
         </Button>
         <span className="flex shrink-0 flex-col pr-1 pt-1.5">
-          <Button variant="ghost" size="icon" aria-expanded={unfolded} aria-label={unfolded ? `Replier ${epic.key}` : `Déplier ${epic.key} : stories et tickets`} className="h-11 w-11" onPress={onToggle}>
-            {unfolded ? <CaretUp size={16} aria-hidden /> : <CaretDown size={16} aria-hidden />}
-          </Button>
           {canEdit && (
             <Button variant="ghost" size="icon" aria-label={`Modifier ${epic.key}`} className="h-11 w-11" onPress={onEdit}>
               <PencilSimple size={16} aria-hidden />
@@ -123,14 +122,11 @@ export function EpicCards({
   columns,
   today,
   canEdit,
-  ticketKey,
-  open,
-  hits,
+  people,
   mails,
   empty,
   onOpen,
   onOpenTicket,
-  onToggle,
   onToggleGroup,
   onEditing,
 }: {
@@ -140,14 +136,11 @@ export function EpicCards({
   columns: readonly Column[];
   today: string;
   canEdit: boolean;
-  ticketKey: string | null;
-  open: ReadonlySet<string>;
-  hits: ReadonlyMap<string, readonly { key: string; title: string }[]>;
+  people: readonly Person[];
   mails: ReadonlyMap<string, number>;
   empty: ReactNode;
   onOpen: (epicKey: string) => void;
   onOpenTicket: (epicKey: string, ticketKey: string) => void;
-  onToggle: (epicKey: string) => void;
   onToggleGroup: (id: string) => void;
   onEditing: (epicKey: string | null) => void;
 }) {
@@ -159,7 +152,7 @@ export function EpicCards({
     count: rows.length,
     getScrollElement: () => scroller.current,
     getItemKey: (i) => rows[i]!.id,
-    estimateSize: (i) => (rows[i]!.kind === "epic" ? 128 : rows[i]!.kind === "tickets" ? 180 : 44),
+    estimateSize: (i) => (rows[i]!.kind === "epic" ? 128 : 44),
     initialOffset: top,
     overscan: 6,
     paddingEnd: 140,
@@ -180,20 +173,14 @@ export function EpicCards({
                     shows={shows}
                     today={today}
                     mails={mails.get(row.epic.key)}
-                    unfolded={open.has(row.epic.key)}
                     canEdit={canEdit}
                     onOpen={() => onOpen(row.epic.key)}
-                    onToggle={() => onToggle(row.epic.key)}
                     onEdit={() => setEditing(row.epic.key)}
                   />
-                ) : row.kind === "tickets" ? (
-                  <div className="border-b px-1" style={{ borderColor: "var(--border-subtle)", background: "var(--surface-1)" }}>
-                    {open.has(row.epic.key) ? (
-                      <EpicTickets epicKey={row.epic.key} selected={ticketKey} mails={mails} onOpen={(t) => onOpenTicket(row.epic.key, t)} onOpenEpic={() => onOpen(row.epic.key)} />
-                    ) : (
-                      <TicketHits hits={hits.get(row.epic.key) ?? []} selected={ticketKey} onOpen={(t) => onOpenTicket(row.epic.key, t)} />
-                    )}
-                  </div>
+                ) : row.kind === "line" ? (
+                  <Button variant="ghost" className="h-auto min-h-11 w-full flex-wrap justify-start gap-x-2 gap-y-0.5 rounded-none border-b py-1.5 pr-3 text-left text-[14px] font-normal" style={{ borderColor: "var(--border-subtle)", color: "var(--text-primary)", paddingLeft: row.line.storyKey ? 36 : 16 }} onPress={() => onOpenTicket(row.epic.key, row.line.key)}>
+                    <ChildLineText line={row.line} people={people} />
+                  </Button>
                 ) : (
                   <Button variant="ghost" aria-expanded={!row.closed} className="h-11 min-h-11 w-full justify-start gap-2 rounded-none px-3 text-left text-[14px]" style={{ paddingLeft: row.kind === "theme" ? 20 : 12 }} onPress={() => onToggleGroup(row.id)}>
                     <Caret closed={row.closed} />

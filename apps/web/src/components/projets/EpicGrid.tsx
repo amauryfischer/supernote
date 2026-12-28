@@ -4,33 +4,38 @@ import { memo, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent,
 import { useQueryClient } from "@tanstack/react-query";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { Popover } from "@heroui/react";
-import { ArrowDown, ArrowUp, CaretDown, CaretRight, CircleNotch, Check, WarningCircle } from "@phosphor-icons/react";
+import { CaretDown, CaretRight, CircleNotch, Check, WarningCircle } from "@phosphor-icons/react";
 import { Button, Kbd } from "@supernote/ui";
-import type { EpicItem } from "@/lib/numerisk/api";
-import { cellId, dismissError, draftOf, undoEdit, useEpicEdits, type CellState } from "@/lib/numerisk/epicEdits";
-import { COLUMNS, toggleSort, type ColId, type Column, type Row, type TablePrefs } from "@/lib/numerisk/tableau";
+import type { EpicItem, Person } from "@/lib/numerisk/api";
+import { cellId, dismissError, draftOf, isDate, undoEdit, useEpicEdits, type CellState } from "@/lib/numerisk/epicEdits";
+import { toggleSort, type ColId, type Column, type Row, type TablePrefs } from "@/lib/numerisk/tableau";
 import { EditNote } from "./EditNote";
-import { EpicTickets, MailCount, TicketHits, ticketKeys } from "./EpicTickets";
+import { MailCount } from "./MailCount";
 import { EpicCell, FIELD_OF } from "./epicCells";
+import { ChildLineText } from "./ChildLineText";
 import { FieldEditor, TitleEditor, useSaveField, type Move } from "./epicEditors";
 
 const HEAD = 34;
 const ROW = 36;
-const GROUP = 40;
-const KEY_WIDTH = COLUMNS[0]!.width;
+const HEIGHT = { epic: ROW, line: 30, pole: 44, theme: ROW };
 const PAGE = 12;
+/** Retrait des epics sous leur thème, puis sous leur pôle. */
+const INDENT = 22;
 
 /** Place dans le tableau, retrouvée en revenant sur la page. */
-const place = { top: 0, left: 0, row: "", col: "key" as ColId };
+const place = { top: 0, left: 0, row: "", col: "key" as ColId, away: false };
 
 const frozen = (col: ColId) => col === "key" || col === "title";
-const widthOf = (c: Column, narrow: boolean) => (c.id === "title" && narrow ? 260 : c.width);
+const widthOf = (c: Column, depth: number) => c.width + (c.id === "key" ? depth * INDENT : 0);
 
-function box(c: Column, narrow: boolean) {
+/** Écran plus large que la grille : le surplus se répartit au prorata, sauf sur l'ID, dont la largeur cale le titre figé. */
+function box(c: Column, depth: number, columns: readonly Column[]) {
+  const w = widthOf(c, depth);
   return {
-    flex: `${c.id === "title" ? 1 : 0} 0 ${widthOf(c, narrow)}px`,
-    ...(frozen(c.id) ? { position: "sticky" as const, left: c.id === "key" ? 0 : KEY_WIDTH, zIndex: 2 } : {}),
-    ...(c.id === "title" ? { boxShadow: "inset -1px 0 0 var(--border-subtle)" } : {}),
+    flex: `${c.id === "key" ? 0 : w} 0 ${w}px`,
+    ...(frozen(c.id) ? { position: "sticky" as const, left: c.id === "key" ? 0 : widthOf(columns[0]!, depth), zIndex: 2 } : {}),
+    borderColor: "var(--border)",
+    borderRightWidth: c === columns.at(-1) ? 0 : 1,
   };
 }
 
@@ -59,7 +64,6 @@ function InlineTitle({ epic, seed, onDone }: { epic: EpicItem; seed: string | un
 interface RowActs {
   focus: (row: string, col: ColId) => void;
   click: (epic: EpicItem, col: ColId) => void;
-  toggle: (epicKey: string) => void;
   done: (move: Move, refocus?: boolean) => void;
 }
 
@@ -69,11 +73,9 @@ const EpicRow = memo(function EpicRow({
   columns,
   today,
   canEdit,
-  narrow,
-  chosen,
+  depth,
   here,
   editing,
-  unfolded,
   mails,
   cells,
   act,
@@ -82,17 +84,14 @@ const EpicRow = memo(function EpicRow({
   columns: readonly Column[];
   today: string;
   canEdit: boolean;
-  narrow: boolean;
-  chosen: boolean;
+  depth: number;
   /** Colonne de la case active, si elle est sur cette ligne. */
   here: ColId | null;
   editing: { col: ColId; seed?: string } | null;
-  unfolded: boolean;
   mails: number | undefined;
   cells: ReadonlyMap<string, CellState>;
   act: RefObject<RowActs>;
 }) {
-  const ground = chosen ? "color-mix(in oklab, var(--accent) 9%, var(--surface-0))" : "var(--row-bg)";
   return columns.map((c) => {
     const field = FIELD_OF[c.id];
     const cell = field && cells.get(cellId(epic.key, field));
@@ -108,23 +107,9 @@ const EpicRow = memo(function EpicRow({
         onFocus={(e) => e.target === e.currentTarget && here !== c.id && act.current.focus(epic.key, c.id)}
         // Un texte sélectionné à la souris est là pour être copié.
         onClick={() => !inEdit && window.getSelection()?.type !== "Range" && act.current.click(epic, c.id)}
-        className={`relative flex min-w-0 items-center overflow-hidden border-b px-2 text-[13px] outline-none! focus-visible:z-[3] focus-visible:shadow-[inset_0_0_0_2px_var(--border-focus)]! ${field && canEdit ? "cursor-text" : c.id === "key" ? "cursor-pointer" : ""}`}
-        style={{ ...box(c, narrow), background: ground, borderColor: "var(--border-subtle)", ...(cell?.state === "error" ? { boxShadow: "inset 0 0 0 1.5px var(--color-danger)" } : {}) }}
+        className={`relative flex min-w-0 items-center overflow-hidden border-b bg-[var(--row-bg)] px-2 text-[13px] outline-none! focus-visible:z-[3] focus-visible:shadow-[inset_0_0_0_2px_var(--border-focus)]! ${field && canEdit ? "cursor-text hover:bg-[var(--projets-survol)]" : c.id === "key" ? "cursor-pointer" : ""} ${c.id === "key" ? "before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-[var(--row-mark,transparent)]" : ""}`}
+        style={{ ...box(c, depth, columns), ...(c.id === "key" ? { paddingLeft: 24 + depth * INDENT } : {}), ...(cell?.state === "error" ? { boxShadow: "inset 0 0 0 1.5px var(--color-danger)" } : {}) }}
       >
-        {c.id === "key" && (
-          <Button
-            variant="ghost"
-            size="icon"
-            excludeFromTabOrder
-            aria-label={unfolded ? `Replier ${epic.key}` : `Déplier ${epic.key} : stories et tickets`}
-            aria-expanded={unfolded}
-            className="-ml-1.5 h-7 min-h-7 w-6 min-w-6 shrink-0"
-            onClick={(e) => e.stopPropagation()}
-            onPress={() => act.current.toggle(epic.key)}
-          >
-            {unfolded ? <CaretDown size={12} aria-hidden style={{ width: 12, height: 12 }} /> : <CaretRight size={12} aria-hidden style={{ width: 12, height: 12 }} />}
-          </Button>
-        )}
         <EpicCell epic={epic} col={c.id} today={today} />
         {c.id === "title" && <span className="ml-auto pl-2"><MailCount n={mails} /></span>}
         {cell && !inEdit && <CellMark cell={cell} />}
@@ -140,47 +125,43 @@ export interface GridProps {
   prefs: TablePrefs;
   today: string;
   canEdit: boolean;
-  /** Fiche ouverte à côté : epic ou ticket. */
-  epicKey: string | null;
-  ticketKey: string | null;
-  open: ReadonlySet<string>;
-  hits: ReadonlyMap<string, readonly { key: string; title: string }[]>;
+  people: readonly Person[];
   mails: ReadonlyMap<string, number>;
   empty: ReactNode;
   onOpen: (epicKey: string) => void;
   onOpenTicket: (epicKey: string, ticketKey: string) => void;
-  onToggle: (epicKey: string) => void;
   onToggleGroup: (id: string) => void;
   onSearch: () => void;
   /** Epic en cours de modification : sa ligne doit rester, même sortie des filtres. */
   onEditing: (epicKey: string | null) => void;
+  /** Au bout de la barre d'état. */
+  foot: ReactNode;
 }
 
 /** Le tableau des epics, une seule case dans l'ordre de tabulation, flèches pour circuler. */
-export function EpicGrid({ rows, columns, prefs, today, canEdit, epicKey, ticketKey, open, hits, mails, empty, onOpen, onOpenTicket, onToggle, onToggleGroup, onSearch, onEditing }: GridProps) {
+export function EpicGrid({ rows, columns, prefs, today, canEdit, people, mails, empty, foot, onOpen, onOpenTicket, onToggleGroup, onSearch, onEditing }: GridProps) {
   const client = useQueryClient();
   const { cells, last } = useEpicEdits();
   const scroller = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState({ row: place.row, col: place.col });
   const [editing, setEditing] = useState<{ row: string; col: ColId; seed?: string } | null>(null);
   const editedCell = useRef<HTMLElement | null>(null);
-  const wantFocus = useRef(false);
-  const narrow = Boolean(epicKey);
+  const wantFocus = useRef(place.away);
+  const depth = !prefs.grouped ? 0 : rows.some((r) => r.kind === "pole") ? 2 : 1;
 
   const found = rows.findIndex((r) => r.id === active.row);
   /** Rang de la case active : si sa ligne sort, la main passe à celle qui prend sa place. */
   const lastAt = useRef(0);
-  const near = Math.max(0, Math.min(rows.length - 1, lastAt.current));
-  const at = found >= 0 ? found : rows[near]?.kind === "tickets" ? near - 1 : near;
+  const at = found >= 0 ? found : Math.max(0, Math.min(rows.length - 1, lastAt.current));
   const current = rows[at];
   const col = columns.find((c) => c.id === active.col) ?? columns[0]!;
-  const total = columns.reduce((sum, c) => sum + widthOf(c, narrow), 0);
+  const total = columns.reduce((sum, c) => sum + widthOf(c, depth), 0);
 
   const virtual = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scroller.current,
     getItemKey: (i) => rows[i]!.id,
-    estimateSize: (i) => (rows[i]!.kind === "epic" ? ROW : rows[i]!.kind === "tickets" ? 4 * ROW : GROUP),
+    estimateSize: (i) => HEIGHT[rows[i]!.kind],
     scrollMargin: HEAD,
     scrollPaddingStart: HEAD,
     initialOffset: place.top,
@@ -191,7 +172,10 @@ export function EpicGrid({ rows, columns, prefs, today, canEdit, epicKey, ticket
 
   useLayoutEffect(() => {
     if (scroller.current) scroller.current.scrollLeft = place.left;
+    place.away = false;
   }, []);
+  // Le mode groupé change les hauteurs sous les mêmes rangs.
+  useLayoutEffect(() => virtual.measure(), [rows, virtual]);
   const cellOf = (row: string, c: ColId) => scroller.current?.querySelector<HTMLElement>(`[data-cell="${row}|${c}"]`);
   useEffect(() => {
     if (!wantFocus.current || editing) return;
@@ -214,34 +198,15 @@ export function EpicGrid({ rows, columns, prefs, today, canEdit, epicKey, ticket
   }, [last, shownTitle]);
   const editedRow = editing?.row ?? null;
   useEffect(() => onEditing(editedRow), [editedRow, onEditing]);
-  const wasOpen = useRef(narrow);
-  useEffect(() => {
-    // Fiche fermée au clavier : la main revient à la case quittée.
-    if (current && wasOpen.current && !narrow && document.activeElement === document.body) cellOf(current.id, col.id)?.focus({ preventScroll: true });
-    wasOpen.current = narrow;
-  });
-
   const goTo = (row: Row | undefined, c: ColId) => {
     if (!row) return;
     Object.assign(place, { row: row.id, col: c });
     wantFocus.current = true;
     setActive({ row: row.id, col: c });
   };
-  /** Vers le haut ou le bas ; un dépliage se traverse ticket par ticket. */
-  const step = (from: number, by: number) => {
-    let i = Math.max(0, Math.min(rows.length - 1, from + by));
-    if (rows[i]?.kind === "tickets") {
-      const lines = scroller.current?.querySelectorAll<HTMLElement>(`[data-tickets="${rows[i]!.id}"] button`);
-      const line = by > 0 ? lines?.[0] : lines?.[lines.length - 1];
-      if (line) {
-        line.focus({ preventScroll: true });
-        line.scrollIntoView({ block: "nearest" });
-        return;
-      }
-      i += Math.sign(by);
-    }
-    if (by < 0 && from === 0) scroller.current?.querySelector<HTMLElement>(`[data-head="${col.id}"] button`)?.focus();
-    else goTo(rows[i], col.id);
+  const step = (by: number) => {
+    if (by < 0 && at === 0) scroller.current?.querySelector<HTMLElement>(`[data-head="${col.id}"] button`)?.focus();
+    else goTo(rows[Math.max(0, Math.min(rows.length - 1, at + by))], col.id);
   };
   const across = (c: ColId, by: number) => columns[Math.max(0, Math.min(columns.length - 1, columns.findIndex((x) => x.id === c) + by))]!.id;
 
@@ -271,21 +236,22 @@ export function EpicGrid({ rows, columns, prefs, today, canEdit, epicKey, ticket
     }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const epic = current.kind === "epic" ? current.epic : null;
-    const toggle = () => (epic ? onToggle(epic.key) : onToggleGroup(current.id));
+    const group = current.kind === "pole" || current.kind === "theme";
     const moves: Record<string, () => void> = {
-      ArrowDown: () => step(at, 1),
-      ArrowUp: () => step(at, -1),
+      ArrowDown: () => step(1),
+      ArrowUp: () => step(-1),
       ArrowLeft: () => goTo(current, across(col.id, -1)),
       ArrowRight: () => goTo(current, across(col.id, 1)),
       Home: () => goTo(current, columns[0]!.id),
       End: () => goTo(current, columns.at(-1)!.id),
-      PageDown: () => step(at, PAGE),
-      PageUp: () => step(at, -Math.min(PAGE, at)),
+      PageDown: () => step(PAGE),
+      PageUp: () => step(-Math.min(PAGE, at)),
       "/": onSearch,
     };
     const act = () => {
-      if (!epic) toggle();
-      else if (col.id === "key") onOpen(epic.key);
+      if (current.kind === "line") leave(() => onOpenTicket(current.epic.key, current.line.key));
+      else if (!epic) onToggleGroup(current.id);
+      else if (col.id === "key") leave(() => onOpen(epic.key));
       else if (col.id === "driveUrl" && epic.driveUrl) window.open(epic.driveUrl, "_blank", "noopener");
       else edit(epic, col.id);
     };
@@ -293,8 +259,8 @@ export function EpicGrid({ rows, columns, prefs, today, canEdit, epicKey, ticket
     else if (e.repeat && (e.key === "Enter" || e.key === "F2" || e.key.length === 1)) {
       // Une touche tenue déplace, elle n'ouvre ni ne valide rien.
     } else if (e.key === "Enter" || e.key === "F2") act();
-    else if (e.key === " " && (!epic || col.id === "key")) toggle();
-    else if (e.key.length === 1 && e.key !== "?" && e.key !== " " && epic && FIELD_OF[col.id] && col.id !== "targetEnd") edit(epic, col.id, e.key);
+    else if (e.key === " " && group) onToggleGroup(current.id);
+    else if (e.key.length === 1 && e.key !== "?" && e.key !== " " && epic && FIELD_OF[col.id] && !isDate(FIELD_OF[col.id]!)) edit(epic, col.id, e.key);
     else return;
     e.preventDefault();
     e.stopPropagation();
@@ -309,36 +275,34 @@ export function EpicGrid({ rows, columns, prefs, today, canEdit, epicKey, ticket
     e.stopPropagation();
   };
 
-  const tickets = (row: Extract<Row, { kind: "tickets" }>, index: number) => {
-    const leave = ticketKeys((by) => goTo(rows[index + by] ?? rows[index - 1], "key"));
-    const { key } = row.epic;
-    return (
-      <div role="gridcell" aria-readonly aria-colspan={columns.length} data-tickets={row.id} onKeyDown={leave} className="sticky left-0 border-b pr-3" style={{ width: "min(100%, var(--grid-view))", paddingLeft: KEY_WIDTH - 8, borderColor: "var(--border-subtle)", background: "var(--surface-1)" }}>
-        {open.has(key) ? (
-          <EpicTickets epicKey={key} selected={ticketKey} mails={mails} onOpen={(t) => onOpenTicket(key, t)} onOpenEpic={() => onOpen(key)} />
-        ) : (
-          <TicketHits hits={hits.get(key) ?? []} selected={ticketKey} onOpen={(t) => onOpenTicket(key, t)} />
-        )}
-      </div>
-    );
+  /** La fiche prend toute la page : au retour, la main revient à la case quittée. */
+  const leave = (open: () => void) => {
+    place.away = true;
+    open();
   };
-
+  const whole = (row: Exclude<Row, { kind: "epic" }>) => ({
+    role: "gridcell" as const,
+    "aria-readonly": true,
+    "aria-colspan": columns.length,
+    "data-cell": `${row.id}|${col.id}`,
+    tabIndex: current?.id === row.id ? 0 : -1,
+    onFocus: () => {
+      Object.assign(place, { row: row.id, col: col.id });
+      setActive({ row: row.id, col: col.id });
+    },
+  });
+  const WHOLE = "sticky left-0 flex h-full cursor-pointer items-center gap-2 pr-6 outline-none! focus-visible:shadow-[inset_0_0_0_2px_var(--border-focus)]";
   const group = (row: Extract<Row, { kind: "pole" | "theme" }>) => (
-    <div
-      role="gridcell"
-      aria-readonly
-      aria-colspan={columns.length}
-      aria-expanded={!row.closed}
-      data-cell={`${row.id}|${col.id}`}
-      tabIndex={current?.id === row.id ? 0 : -1}
-      onFocus={() => setActive({ row: row.id, col: col.id })}
-      onClick={() => onToggleGroup(row.id)}
-      className="sticky left-0 flex h-full cursor-pointer items-center gap-2 border-b px-2 outline-none! focus-visible:shadow-[inset_0_0_0_2px_var(--border-focus)]"
-      style={{ width: "min(100%, var(--grid-view))", paddingLeft: row.kind === "theme" ? 20 : 8, borderColor: "var(--border-subtle)", background: row.kind === "pole" ? "var(--surface-2)" : "var(--surface-1)" }}
-    >
+    <div {...whole(row)} aria-expanded={!row.closed} onClick={() => onToggleGroup(row.id)} className={WHOLE} style={{ width: "min(100%, var(--grid-view))", paddingLeft: row.kind === "theme" && depth === 2 ? 32 : 16 }}>
       {row.closed ? <CaretRight size={12} aria-hidden /> : <CaretDown size={12} aria-hidden />}
-      <span className={row.kind === "pole" ? "text-[14px] font-semibold" : "text-[13px] font-medium"}>{row.label}</span>
-      <span className="text-[12px] tabular-nums" style={{ color: "var(--text-muted)" }}>{row.count} epic{row.count > 1 ? "s" : ""}</span>
+      {row.kind === "pole" && row.code !== row.label && <span className="text-[13px] font-semibold" style={{ color: "var(--text-secondary)" }}>{row.code}</span>}
+      <span className={row.kind === "pole" ? "text-[14px] font-semibold" : "text-[13px] font-medium"} style={{ color: row.kind === "theme" ? "var(--text-secondary)" : undefined }}>{row.label}</span>
+      <span className="rounded-full px-1.5 text-[12px] tabular-nums" style={{ background: "var(--surface-2)", color: "var(--text-secondary)" }}>{row.count} epic{row.count > 1 ? "s" : ""}</span>
+    </div>
+  );
+  const child = (row: Extract<Row, { kind: "line" }>) => (
+    <div {...whole(row)} onClick={() => window.getSelection()?.type !== "Range" && leave(() => onOpenTicket(row.epic.key, row.line.key))} className={`${WHOLE} group text-[13px]`} style={{ width: "min(100%, var(--grid-view))", paddingLeft: row.line.storyKey ? 72 : 48 }}>
+      <ChildLineText line={row.line} people={people} />
     </div>
   );
 
@@ -348,8 +312,7 @@ export function EpicGrid({ rows, columns, prefs, today, canEdit, epicKey, ticket
       Object.assign(place, { row, col: c });
       setActive({ row, col: c });
     },
-    click: (epic, c) => (c === "key" ? onOpen(epic.key) : edit(epic, c)),
-    toggle: onToggle,
+    click: (epic, c) => (c === "key" ? leave(() => onOpen(epic.key)) : edit(epic, c)),
     done,
   };
 
@@ -367,17 +330,17 @@ export function EpicGrid({ rows, columns, prefs, today, canEdit, epicKey, ticket
         onBlur={(e) => (inside.current = e.currentTarget.contains(e.relatedTarget))}
         onScroll={(e) => Object.assign(place, { top: e.currentTarget.scrollTop, left: e.currentTarget.scrollLeft })}
         className="min-h-0 flex-1 overflow-auto @container"
-        style={{ scrollPaddingTop: HEAD, scrollPaddingLeft: KEY_WIDTH + widthOf(COLUMNS[1]!, narrow), "--grid-view": "100cqw" } as React.CSSProperties}
+        style={{ scrollPaddingTop: HEAD, scrollPaddingLeft: columns.filter((c) => frozen(c.id)).reduce((sum, c) => sum + widthOf(c, depth), 0), "--grid-view": "100cqw" } as React.CSSProperties}
       >
         <div style={{ minWidth: total }}>
-          <div role="row" className="sticky top-0 z-[5] flex border-b" style={{ height: HEAD, background: "var(--surface-1)", borderColor: "var(--border)" }}>
+          <div role="row" className="sticky top-0 z-[5] flex border-b" style={{ height: HEAD, background: "var(--surface-2)", borderColor: "var(--border)" }}>
             {columns.map((c) => {
               const sorted = prefs.sortBy === c.id;
               return (
-                <div key={c.id} role="columnheader" data-head={c.id} aria-sort={sorted ? (prefs.sortDown ? "descending" : "ascending") : "none"} className="flex items-center" style={{ ...box(c, narrow), background: "var(--surface-1)" }} onKeyDown={(e) => onHeadKey(e, c.id)}>
-                  <Button variant="ghost" excludeFromTabOrder className="h-full min-h-0 w-full justify-start gap-1 rounded-none px-2 text-[12px] font-medium" style={{ color: sorted ? "var(--text-primary)" : "var(--text-muted)" }} onPress={() => toggleSort(c.id)}>
+                <div key={c.id} role="columnheader" data-head={c.id} aria-sort={sorted ? (prefs.sortDown ? "descending" : "ascending") : "none"} className="flex items-center" style={{ ...box(c, depth, columns), background: "var(--surface-2)" }} onKeyDown={(e) => onHeadKey(e, c.id)}>
+                  <Button variant="ghost" excludeFromTabOrder className="h-full min-h-0 w-full justify-start gap-1.5 rounded-none px-2 text-[12.5px] font-semibold hover:bg-[var(--accent-subtle)] hover:text-[var(--projets-lien)]" style={{ color: sorted ? "var(--text-primary)" : undefined, paddingLeft: c.id === "key" ? 24 + depth * INDENT : undefined }} onPress={() => toggleSort(c.id)}>
                     {c.label}
-                    {sorted && (prefs.sortDown ? <ArrowDown size={11} aria-hidden style={{ width: 11, height: 11 }} /> : <ArrowUp size={11} aria-hidden style={{ width: 11, height: 11 }} />)}
+                    {sorted && <span aria-hidden className="border-x-4 border-b-[5px] border-x-transparent" style={{ borderBottomColor: "var(--accent)", rotate: prefs.sortDown ? "180deg" : undefined }} />}
                   </Button>
                 </div>
               );
@@ -392,11 +355,10 @@ export function EpicGrid({ rows, columns, prefs, today, canEdit, epicKey, ticket
                   key={item.key}
                   role="row"
                   aria-rowindex={item.index + 2}
-                  aria-selected={row.kind === "epic" ? row.epic.key === epicKey : undefined}
                   data-index={item.index}
-                  ref={row.kind === "tickets" ? virtual.measureElement : undefined}
-                  className={`absolute left-0 top-0 w-full ${row.kind === "epic" ? "flex [--row-bg:var(--surface-0)] hover:[--row-bg:var(--surface-1)]" : ""}`}
-                  style={{ transform: `translateY(${item.start - HEAD}px)`, height: row.kind === "tickets" ? undefined : row.kind === "epic" ? ROW : GROUP }}
+                  data-row={row.kind}
+                  className={`absolute left-0 top-0 w-full ${row.kind === "epic" ? "flex" : "border-b bg-[var(--row-bg)]"} ${row.kind === "theme" ? "[--row-bg:var(--surface-1)]" : "[--row-bg:var(--surface-0)]"} ${row.kind === "epic" || row.kind === "line" ? "hover:[--row-bg:var(--surface-1)]" : ""} ${row.kind === "epic" ? `focus-within:[--row-bg:var(--accent-subtle)] focus-within:[--row-mark:var(--accent)] ${editing?.row === row.id ? "[--row-bg:var(--accent-subtle)] [--row-mark:var(--accent)]" : ""}` : ""}`}
+                  style={{ transform: `translateY(${item.start - HEAD}px)`, height: HEIGHT[row.kind], borderColor: "var(--border)" }}
                 >
                   {row.kind === "epic" ? (
                     <EpicRow
@@ -404,16 +366,14 @@ export function EpicGrid({ rows, columns, prefs, today, canEdit, epicKey, ticket
                       columns={columns}
                       today={today}
                       canEdit={canEdit}
-                      narrow={narrow}
-                      chosen={row.epic.key === epicKey}
+                      depth={depth}
                       here={current?.id === row.id ? col.id : null}
                       editing={editing?.row === row.id ? editing : null}
-                      unfolded={open.has(row.id)}
                       mails={mails.get(row.id)}
                       cells={cells}
                       act={act}
                     />
-                  ) : row.kind === "tickets" ? tickets(row, item.index) : group(row)}
+                  ) : row.kind === "line" ? child(row) : group(row)}
                 </div>
               );
             })}
@@ -426,7 +386,7 @@ export function EpicGrid({ rows, columns, prefs, today, canEdit, epicKey, ticket
           triggerRef={editedCell}
           placement="bottom start"
           onOpenChange={(o) => !o && done(0)}
-          className="w-64 rounded-[var(--radius-lg)] border p-1.5 [border-color:var(--border)] [box-shadow:var(--shadow-lg)]"
+          className="projets-root w-64 rounded-[var(--radius-lg)] border p-1.5 [border-color:var(--border)] [box-shadow:var(--shadow-lg)]"
           style={{ background: "var(--surface-0)" }}
         >
           <Popover.Dialog aria-label={`${edited.epic.key} · ${columns.find((c) => c.id === editing.col)?.label}`} className="outline-none">
@@ -434,14 +394,14 @@ export function EpicGrid({ rows, columns, prefs, today, canEdit, epicKey, ticket
           </Popover.Dialog>
         </Popover.Content>
       )}
-      <div className="flex min-h-8 shrink-0 items-center gap-4 border-t px-3 text-[12px]" style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}>
-        <span className="shrink-0 font-medium" style={{ color: "var(--text-secondary)" }}>{current?.kind === "epic" ? `${current.epic.key} · ${col.label}` : (current?.kind === "pole" || current?.kind === "theme") && current.label}</span>
+      <div className="flex min-h-8 shrink-0 items-center gap-4 border-t px-6 text-[12px]" style={{ borderColor: "var(--border)", background: "var(--surface-1)", color: "var(--text-muted)" }}>
+        <span className="shrink-0 font-medium" style={{ color: "var(--text-secondary)" }}>{current?.kind === "epic" ? `${current.epic.key} · ${col.label}` : current?.kind === "line" ? current.line.key : current?.label}</span>
         <EditNote canEdit={canEdit} keys />
         <span className="ml-auto flex shrink-0 items-center gap-1.5 max-lg:hidden">
-          <Kbd>↵</Kbd> {col.id === "key" ? "ouvrir" : canEdit && FIELD_OF[col.id] ? "modifier" : "lecture seule"}
-          {col.id === "key" && <><Kbd>Espace</Kbd> déplier</>}
+          {current && <><Kbd>↵</Kbd> {current.kind === "pole" || current.kind === "theme" ? (current.closed ? "déplier" : "replier") : current.kind === "line" || col.id === "key" ? "ouvrir" : canEdit && FIELD_OF[col.id] ? "modifier" : "lecture seule"}</>}
           <Kbd>/</Kbd> chercher
         </span>
+        {foot}
       </div>
     </div>
   );

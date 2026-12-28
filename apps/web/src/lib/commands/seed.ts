@@ -95,15 +95,6 @@ export function buildSeedCommands(deps: SeedCommandDeps): Command[] {
       run: () => navigate("/projets?vue=moi"),
     },
     {
-      id: "nav.projets.epics",
-      label: "Projets : epics et user stories",
-      icon: "kanban",
-      group: "navigation",
-      keywords: ["projets", "numerisk", "epic", "user story"],
-      when: numeriskEnabled,
-      run: () => navigate("/projets?vue=epics"),
-    },
-    {
       id: "nav.notes",
       label: "Aller aux Notes",
       icon: "file-text",

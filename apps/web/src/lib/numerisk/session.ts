@@ -30,6 +30,7 @@ export type ErrorKind =
   | "refused"
   | "invalid"
   | "full"
+  | "unknown"
   | "disabled";
 
 const DEFAULT_MESSAGE: Record<ErrorKind, string> = {
@@ -44,6 +45,7 @@ const DEFAULT_MESSAGE: Record<ErrorKind, string> = {
   refused: "Numérisk a refusé.",
   invalid: "Demande refusée.",
   full: "Le stockage de ce navigateur est plein : rien n'a été envoyé à Numérisk. Fais de la place, puis réessaie.",
+  unknown: "Numérisk ne connaît pas encore cette action.",
   disabled: "Le lien avec Numérisk n'est pas activé sur ce serveur.",
 };
 

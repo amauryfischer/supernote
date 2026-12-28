@@ -23,6 +23,9 @@ const day = (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
 const secretLike = (v) => typeof v === "string" && /^[\w-]{20,512}$/.test(v);
 const oneOf = (...values) => (v) => values.includes(v);
 const priority = oneOf("CRITIQUE", "HAUTE", "NORMALE", "BASSE");
+const kind = oneOf("TICKET", "STORY");
+const orNull = (check) => (v) => v === null || check(v);
+const ids = (v) => Array.isArray(v) && v.length <= 20 && v.every(id);
 
 /** Champs d'un epic qu'on modifie d'ici, chacun avec ses valeurs permises. */
 const EPIC_FIELDS = {
@@ -30,8 +33,10 @@ const EPIC_FIELDS = {
   status: oneOf("A_LANCER", "EN_COURS", "EN_PAUSE", "TERMINE", "ABANDONNE"),
   urgency: oneOf("URGENT", "NON_URGENT"),
   priority,
-  targetEnd: (v) => v === null || day(v),
-  ownerIds: (v) => Array.isArray(v) && v.length <= 20 && v.every(id),
+  startDate: orNull(day),
+  targetEnd: orNull(day),
+  ownerIds: ids,
+  visibility: oneOf("PUBLIC", "POLE", "PRIVE"),
 };
 const epicField = (v) => typeof v === "string" && Object.hasOwn(EPIC_FIELDS, v);
 
@@ -39,6 +44,7 @@ const epicField = (v) => typeof v === "string" && Object.hasOwn(EPIC_FIELDS, v);
 const TOOLS = {
   mes_tickets: {},
   projets: {},
+  tableau_projets: {},
   personnes: {},
   projet: { key },
   ticket: { key },
@@ -46,14 +52,34 @@ const TOOLS = {
   creer_ticket: {
     title: text(300),
     priority,
+    kind,
     epicId: id,
+    poleId: id,
     parentId: id,
     assigneeId: id,
     dueDate: day,
   },
-  modifier_ticket: { id, description: text(20_000) },
+  modifier_ticket: {
+    id,
+    title: text(300),
+    description: text(20_000),
+    priority,
+    kind,
+    assigneeId: orNull(id),
+    parentId: orNull(id),
+    startDate: orNull(day),
+    dueDate: orNull(day),
+    poleIds: ids,
+    visibility: oneOf("PUBLIC", "EQUIPE", "PRIVE"),
+  },
   deplacer_ticket: { id, columnId: id, rank: Number.isSafeInteger },
   commenter_ticket: { id, text: text(10_000) },
+  suivre_ticket: { id, userId: id },
+  retirer_suivi_ticket: { id, userId: id },
+  suivre_projet: { id, userId: id },
+  retirer_suivi_projet: { id, userId: id },
+  bloquer_ticket: { id, blockerKey: key },
+  debloquer_ticket: { id, blockerId: id },
   modifier_projet: { id, field: epicField, value: (v, { field }) => epicField(field) && EPIC_FIELDS[field](v) },
 };
 
@@ -275,6 +301,8 @@ export function createNumeriskBackend(env = process.env) {
     if (up.status === 403) throw new RelayError(403, "forbidden", "Ton compte Numérisk n'a pas accès au module Projets.");
     if (up.status === 429) throw new RelayError(429, "rate");
     const message = up.status === 200 ? parseRpc(up.type, up.text) : null;
+    // Numérisk pas encore à jour : le tableau se rabat sur les outils qu'il connaît.
+    if (/^Tool not found/.test(String(message?.error?.data))) throw new RelayError(404, "unknown", "Numérisk ne connaît pas encore cette action.");
     const content = message?.result?.content?.find((c) => c.type === "text")?.text;
     if (typeof content !== "string") throw new RelayError(502, "server", "Réponse inattendue de Numérisk.");
     if (message.result.isError) {

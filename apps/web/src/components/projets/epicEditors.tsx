@@ -6,7 +6,7 @@ import { Check, X } from "@phosphor-icons/react";
 import { Button, Input } from "@supernote/ui";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { fetchEpic, type EpicField, type EpicItem, type Person } from "@/lib/numerisk/api";
-import { FIELD_LABEL, MAIL_TO, dismissError, draftOf, editEpic, keepTitle, sendsMail, type EditValue } from "@/lib/numerisk/epicEdits";
+import { FIELD_LABEL, MAIL_TO, dismissError, draftOf, editEpic, isDate, keepTitle, sendsMail, type EditValue } from "@/lib/numerisk/epicEdits";
 import { usePeople } from "@/lib/numerisk/queries";
 import { fold, matches } from "@/lib/numerisk/text";
 import { MailConfirm } from "./MailConfirm";
@@ -320,7 +320,7 @@ export function FieldEditor({ epic, field, seed, onDone, onCancel }: { epic: Epi
   if (field === "title") return <TitleEditor epic={start} onSubmit={(v, move) => save(start.title, v, move)} onCancel={() => onCancel()} />;
   if (field === "ownerIds") return <OwnersEditor epic={start} seed={seed} onSubmit={save} onCancel={onCancel} />;
   const value = start[field] ?? "";
-  if (field === "targetEnd") return <DateEditor label={FIELD_LABEL[field]} value={value} onSubmit={(v, move) => save(value, v, move)} onCancel={onCancel} />;
+  if (isDate(field)) return <DateEditor label={FIELD_LABEL[field]} value={value} onSubmit={(v, move) => save(value, v, move)} onCancel={onCancel} />;
   if (finishing)
     return (
       <MailConfirm

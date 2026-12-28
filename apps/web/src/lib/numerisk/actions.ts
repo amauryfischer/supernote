@@ -3,10 +3,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useActionFeedback } from "@/lib/action-feedback";
 import {
   commentTicket,
-  describeTicket,
   fetchEpic,
   fetchTicket,
   moveTicket,
+  patchTicket,
   type Column,
   type TicketDetail,
 } from "./api";
@@ -25,7 +25,7 @@ export const ticketsTitled = async (epicKey: string, title: string): Promise<str
 export async function sendDescription(key: string, description: string): Promise<void> {
   const ticket = await fetchTicket(key);
   if (ticket.description.trim()) return;
-  await describeTicket(ticket.id, description);
+  await patchTicket(ticket.id, { description });
 }
 
 // ── Colonnes ───────────────────────────────────────────────────────────────
