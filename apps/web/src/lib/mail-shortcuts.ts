@@ -48,6 +48,8 @@ export type MailActionId =
   | "toTask"
   | "ticket"
   | "ticketDone"
+  | "client"
+  | "pour"
   | "select"
   | "selectAll"
   | "rowMenu"
@@ -331,6 +333,22 @@ export const MAIL_SHORTCUTS: MailBinding[] = [
     label: "Ticket Numérisk : terminer (puis ↵)",
     group: "Triage",
     contexts: ALL,
+  },
+  {
+    id: "client",
+    keys: [["q"]],
+    display: "q",
+    label: "Client Numérisk : rattacher ou changer",
+    group: "Triage",
+    contexts: ["thread"],
+  },
+  {
+    id: "pour",
+    keys: [["v"]],
+    display: "v",
+    label: "Verser le mail dans les Échanges du client",
+    group: "Triage",
+    contexts: ["thread"],
   },
 
   // ── Rédaction ─────────────────────────────────────────────────────────────

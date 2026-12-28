@@ -82,7 +82,7 @@ import type { ForwardPrefill } from "@/lib/mail-forward";
 import { heldText, holdKeys } from "@/components/command/HeldKeys";
 import { ownsKeyboard, useMailKeyboard } from "@/components/mail/useMailKeyboard";
 import { useMailList, DEFAULT_MAIL_QUERY } from "@/components/mail/useMailList";
-import { openTicketPanel } from "@/lib/numerisk/panel";
+import { openClientPanel, openTicketPanel, type ClientPanelTarget } from "@/lib/numerisk/panel";
 import { useMailAnnotations } from "@/components/mail/useMailAnnotations";
 import { useMailMirror } from "@/components/mail/useMailMirror";
 import { useMailDrafts } from "@/components/mail/useMailDrafts";
@@ -129,6 +129,7 @@ import { isLegacyMail, setLegacyMail } from "@/lib/mail-layout";
 import { useNumerisk } from "@/lib/numerisk/session";
 import { ConversationList } from "@/components/mail/dossier/ConversationList";
 import { DossierColumn, DossierGist, DossierRail, type DossierProps } from "@/components/mail/dossier/DossierColumn";
+import { ClientPanelHost } from "@/components/mail/dossier/ClientPanel";
 import { DossierLayout, FilterEmpty } from "@/components/mail/dossier/DossierLayout";
 import { FilterBar } from "@/components/mail/dossier/FilterBar";
 import { isSelfNote, itemOfThread } from "@/components/mail/dossier/MailWait";
@@ -2337,6 +2338,8 @@ export default function MailPage() {
   );
 
   const keyboardHandlers = useMemo<Partial<Record<MailActionId, () => void>>>(() => {
+    const openClient = (mode: ClientPanelTarget["mode"]) =>
+      numerisk && thread ? () => openClientPanel({ accountId, thread, note: openNote, mode }) : undefined;
     const fileTodo = (quadrant: EisenhowerQuadrant) => () => {
       if (threadRef.current) return threadRef.current.fileTodo(quadrant);
       const it = targetItem();
@@ -2437,6 +2440,8 @@ export default function MailPage() {
       },
       ticket: () => openTicket("link"),
       ticketDone: () => openTicket("done"),
+      client: openClient("pick"),
+      pour: openClient("pour"),
       mute: () => {
         const id = targetThreadId();
         if (!id || !triageAllowed("archive", labelsOf(id) ?? [INBOX_LABEL])) return;
@@ -2532,6 +2537,9 @@ export default function MailPage() {
     dossier,
     columns,
     filters.setFilter,
+    numerisk,
+    thread,
+    openNote,
   ]);
 
   // Clavier actif sur desktop uniquement, et jamais par-dessus une modale.
@@ -3415,7 +3423,7 @@ export default function MailPage() {
         moreSlot={moreSlot}
         gist={
           isMobile || columns.floating ? (
-            <DossierGist thread={thread} accountId={accountId} note={openNote} onOpen={() => (isMobile ? setDossierSheet(true) : columns.toggleDossier())} />
+            <DossierGist thread={thread} accountId={accountId} note={openNote} events={agendaEvents} now={agendaNow} onOpen={() => (isMobile ? setDossierSheet(true) : columns.toggleDossier())} />
           ) : null
         }
         onTicket={dossierProps.onTicket}
@@ -3585,6 +3593,7 @@ export default function MailPage() {
   // Surfaces globales (modales, annonces) montées quel que soit le layout.
   const overlays = (
     <>
+      <ClientPanelHost />
       {gallery && clientId && (
         <AttachmentGallery
           clientId={clientId}

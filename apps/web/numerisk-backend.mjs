@@ -21,9 +21,13 @@ const id = (v) => typeof v === "string" && /^[0-9a-f-]{36}$/i.test(v);
 const key = (v) => typeof v === "string" && /^[A-Z][A-Z0-9]{0,9}-\d{1,6}(-\d{1,6})?$/.test(v);
 const day = (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
 const secretLike = (v) => typeof v === "string" && /^[\w-]{20,512}$/.test(v);
+const mails = (v) => Array.isArray(v) && v.length > 0 && v.length <= 5 && v.every(text(254));
 const oneOf = (...values) => (v) => values.includes(v);
 
-/** Outils permis et arguments permis. Ni suppression, ni temps, ni charge, ni crise. */
+/**
+ * Outils permis et arguments permis. Ni suppression, ni temps, ni charge, ni crise.
+ * ⚠️ `chercher_client` accepte aussi l'objet du mail : refusé ici, rien d'un mail ne part sans le geste de verser.
+ */
 const TOOLS = {
   mes_tickets: {},
   projets: {},
@@ -42,6 +46,20 @@ const TOOLS = {
   modifier_ticket: { id, description: text(20_000) },
   deplacer_ticket: { id, columnId: id, rank: Number.isSafeInteger },
   commenter_ticket: { id, text: text(10_000) },
+  chercher_client: { q: text(80), emails: mails },
+  client: { id },
+  echanges_client: { id, kind: oneOf("note", "email"), per: (v) => Number.isInteger(v) && v >= 1 && v <= 50 },
+  ajouter_note_client: { id, body: text(2000) },
+  verser_mail: {
+    id,
+    message_id: text(998),
+    sens: oneOf("envoye", "recu"),
+    date: text(40),
+    objet: text(500),
+    expediteur_email: text(254),
+    expediteur_nom: text(200),
+    extrait: text(2000),
+  },
 };
 
 class RelayError extends Error {

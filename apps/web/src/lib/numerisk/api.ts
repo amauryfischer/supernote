@@ -95,11 +95,11 @@ export interface TicketDetail extends TicketItem {
   siblings: Sibling[];
 }
 
-type Raw = Record<string, unknown>;
-const obj = (v: unknown): Raw => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Raw) : {});
-const arr = (v: unknown): Raw[] => (Array.isArray(v) ? v.map(obj) : []);
-const str = (v: unknown): string => (typeof v === "string" ? v : "");
-const num = (v: unknown): number => (typeof v === "number" ? v : 0);
+export type Raw = Record<string, unknown>;
+export const obj = (v: unknown): Raw => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Raw) : {});
+export const arr = (v: unknown): Raw[] => (Array.isArray(v) ? v.map(obj) : []);
+export const str = (v: unknown): string => (typeof v === "string" ? v : "");
+export const num = (v: unknown): number => (typeof v === "number" ? v : 0);
 
 function parseTicket(raw: Raw, epic: Raw = obj(raw["epic"])): TicketItem {
   return {
@@ -164,7 +164,7 @@ function parseTicketDetail(raw: Raw): TicketDetail {
   };
 }
 
-async function call(tool: string, args: Raw = {}): Promise<unknown> {
+export async function call(tool: string, args: Raw = {}): Promise<unknown> {
   if (!navigator.onLine) throw new NumeriskError("offline");
   const token = await accessToken();
   try {
@@ -177,7 +177,7 @@ async function call(tool: string, args: Raw = {}): Promise<unknown> {
 }
 
 /** Lecture : déconnecté entre-temps, sa réponse ne doit plus rien écrire sur l'appareil. */
-async function read(tool: string, args: Raw = {}): Promise<unknown> {
+export async function read(tool: string, args: Raw = {}): Promise<unknown> {
   const from = sessionStamp();
   const data = await call(tool, args);
   if (sessionStamp() !== from) throw new NumeriskError("auth");

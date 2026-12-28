@@ -1,0 +1,229 @@
+"use client";
+
+import { useMemo } from "react";
+import { useNavigate } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
+import { Buildings, CheckCircle, Checks, DownloadSimple, Kanban, LinkSimple, WarningCircle } from "@phosphor-icons/react";
+import { Button, Checkbox, Kbd } from "@supernote/ui";
+import { ConnectNotice, TicketKey, dayIn, errorText } from "@/components/projets/bits";
+import { useMailTickets } from "@/components/projets/useMailTickets";
+import { FeedbackIcon, useActionFeedback } from "@/lib/action-feedback";
+import { formatAgo } from "@/lib/dateFormat";
+import { parseEmailBody } from "@/lib/email-quote";
+import type { EmailThread } from "@/lib/gmail";
+import { shortcutKey } from "@/lib/mail-shortcuts";
+import type { TicketItem } from "@/lib/numerisk/api";
+import { pourSlot, whyNotPour, type ClientSheet, type Exchange } from "@/lib/numerisk/clients";
+import { linkTicket } from "@/lib/numerisk/links";
+import { usePendingSend } from "@/lib/numerisk/once";
+import { openClientPanel, openTicketPanel } from "@/lib/numerisk/panel";
+import { ROOT, useEpic } from "@/lib/numerisk/queries";
+import { NumeriskError, useNumerisk } from "@/lib/numerisk/session";
+import { likelyTicket } from "@/lib/numerisk/text";
+import { EmailToEventButton } from "../EmailToEventButton";
+import type { DossierProps } from "./DossierColumn";
+import { TicketCard } from "./TicketCard";
+import { ActionRow, DASHED, ICON, IconTool, Offer, Section } from "./parts";
+import { useSettled, type DossierClient } from "./useDossierClient";
+import { pourTarget } from "./pour-target";
+import type { useThreadTasks } from "./useThreadTasks";
+
+/** Un ticket ouvert d'un projet du client, quand ses mots recoupent ceux du mail. */
+function useProjectTicket(thread: EmailThread, sheet: ClientSheet | undefined, skip: ReadonlySet<string>): TicketItem | null {
+  // Deux lectures par projet : on attend que le mail soit vraiment lu.
+  const opts = { load: useSettled(thread.id, 1500), staleTime: 30 * 60_000 };
+  const first = useEpic(sheet?.projets[0], opts).data;
+  const second = useEpic(sheet?.projets[1], opts).data;
+  return useMemo(() => {
+    const tickets = [...((sheet?.projets[0] && first?.tickets) || []), ...((sheet?.projets[1] && second?.tickets) || [])].filter((t) => !skip.has(t.key));
+    if (!sheet || !tickets.length) return null;
+    return likelyTicket(tickets, [thread.messages[0]?.subject, ...thread.messages.map((m) => parseEmailBody(m.bodyText || m.snippet).body)].join("\n"), sheet.nom);
+  }, [sheet, first, second, thread.messages, skip]);
+}
+
+/** Lecture ratée : ce qui reste à l'écran date, et comment relire. */
+function Trouble({ error, at }: { error: unknown; at: number }) {
+  const client = useQueryClient();
+  const retry = useActionFeedback();
+  if (!(error instanceof NumeriskError) || ["auth", "missing", "disabled"].includes(error.kind)) return null;
+  const denied = error.kind === "forbidden";
+  return (
+    <div role="status" className="mb-1.5 mt-1 flex items-center gap-2 rounded-lg border py-1.5 pl-2.5 pr-1.5 text-[12.5px] leading-[17px]" style={{ borderColor: "var(--border-strong)", background: "var(--surface-0)" }}>
+      <WarningCircle aria-hidden style={{ ...ICON, width: 15, height: 15 }} />
+      <p className="min-w-0 flex-1">
+        {error.kind === "offline" ? "Tu es hors ligne." : errorText(error)}
+        {!denied && at > 0 && ` Ce qui s'affiche date d'${formatAgo(at).replace(/^à l'instant$/, "il y a un instant")}.`}
+      </p>
+      {!denied && (
+        <Button
+          size="sm"
+          variant="ghost"
+          className="shrink-0 px-2 text-[13px] max-md:h-10"
+          isDisabled={retry.isPending}
+          onPress={() => void retry.run(() => client.refetchQueries({ queryKey: [ROOT], type: "active", predicate: (q) => q.state.status === "error" }))}
+        >
+          <FeedbackIcon state={retry.isPending ? "pending" : "idle"} size={13} idle={null} />
+          Réessayer
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** « Ce mail » : ses tickets, ses tâches, et le verser chez le client. */
+export function MailBlock({ thread, accountId, note, onTicket, onTask, onArchive, dossier, sheet, exchanges, error, at, tasks }: Pick<DossierProps, "accountId" | "note" | "onTicket" | "onTask" | "onArchive"> & {
+  thread: EmailThread;
+  dossier: DossierClient;
+  sheet: ClientSheet | undefined;
+  exchanges: readonly Exchange[];
+  error: unknown;
+  /** Dernière lecture réussie de la fiche. */
+  at: number;
+  tasks: ReturnType<typeof useThreadTasks>;
+}) {
+  const navigate = useNavigate();
+  const { enabled, status } = useNumerisk();
+  const { links, cited, stuck, justDone } = useMailTickets(accountId, thread, dossier.settled);
+  const linking = useActionFeedback();
+  const taken = links.map((l) => l.key).join();
+  const skip = useMemo(() => new Set(taken.split(",")), [taken]);
+  const likely = useProjectTicket(thread, sheet, skip);
+  const offers = cited.length ? cited : likely ? [likely] : [];
+  const subject = thread.messages[0]?.subject ?? "";
+  const last = thread.messages.at(-1);
+  const client = dossier.link?.client ?? null;
+  const canPour = enabled && !note && client !== null;
+  const poured = useMemo(() => new Set(exchanges.map((e) => e.messageId).filter(Boolean)), [exchanges]);
+  const { message, done } = pourTarget(thread, dossier.self, poured);
+  const waiting = usePendingSend(client && message ? pourSlot(client.id, message) : "");
+  const canAttach = enabled && !dossier.client && !dossier.several.length;
+  const attach = () => openClientPanel({ accountId, thread, note, mode: "pick" });
+  const bare = !links.length && !stuck && !offers.length && !tasks.tasks.length && !canPour;
+  const today = dayIn(0);
+  return (
+    <Section
+      title={note ? "Cette note" : "Ce mail"}
+      aside={
+        !bare && (
+          <span className="-mr-2 flex">
+            {onTicket && <IconTool label="Lier ou créer un ticket" shortcut={shortcutKey("ticket")} icon={<Kanban size={16} aria-hidden />} onPress={onTicket} />}
+            {last && (
+              <span className="flex [&_button]:!size-8 [&_button]:!min-h-8 max-md:[&_button]:!size-11">
+                <EmailToEventButton message={last} size="icon">
+                  <span className="sr-only">Rendez-vous</span>
+                </EmailToEventButton>
+              </span>
+            )}
+            {onTask && <IconTool label="En tâche, puis ranger" shortcut={shortcutKey("toTask")} icon={<Checks size={16} aria-hidden />} onPress={onTask} />}
+            {canAttach && <IconTool label="Rattacher à un client" shortcut={shortcutKey("client")} icon={<Buildings size={16} aria-hidden />} onPress={attach} />}
+          </span>
+        )
+      }
+    >
+      {enabled && status !== "connected" && (!note || links.length > 0) && (
+        <div className="mb-1.5 mt-1">
+          <ConnectNotice compact />
+        </div>
+      )}
+      {status === "connected" && <Trouble error={error} at={at} />}
+      {links.map((l) => (
+        <TicketCard key={l.key} link={l} load={dossier.settled} />
+      ))}
+      {stuck && (
+        <Offer
+          icon={<WarningCircle size={16} aria-hidden style={{ color: "var(--color-danger)" }} />}
+          small={stuck.key ? `${stuck.key} créé, il reste une étape` : "ticket parti sans réponse"}
+          action={
+            <Button size="sm" variant="ghost" className={DASHED} style={{ borderColor: "var(--border-strong)" }} onPress={() => openTicketPanel({ thread: { accountId, threadId: thread.id, subject } })}>
+              Reprendre
+            </Button>
+          }
+        >
+          {stuck.text}
+        </Offer>
+      )}
+      {offers.map((t) => (
+        <Offer
+          key={t.key}
+          icon={<LinkSimple size={16} aria-hidden style={{ color: "var(--text-muted)" }} />}
+          small={cited.length ? "cité dans ce mail, pas lié" : "dans le projet du client, pas lié"}
+          action={
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-label={`Lier ce mail au ticket ${t.key}`}
+              className={DASHED}
+              style={{ borderColor: "var(--border-strong)" }}
+              isDisabled={linking.isPending}
+              onPress={() => void linking.run(() => linkTicket({ accountId, threadId: thread.id, subject }, t))}
+            >
+              <FeedbackIcon state={linking.state} error={linking.error} size={14} idle={null} />
+              Lier
+            </Button>
+          }
+        >
+          <TicketKey>{t.key}</TicketKey> {t.title}
+        </Offer>
+      ))}
+      {tasks.tasks.map((t) => {
+        const isDone = t.fields["done"] === true;
+        const text = typeof t.fields["text"] === "string" ? t.fields["text"] : "Tâche";
+        const due = typeof t.fields["dueDate"] === "string" ? t.fields["dueDate"].slice(0, 10) : "";
+        return (
+          <div key={t.id} className="flex min-h-9 items-start gap-1 py-1 pl-[11px] max-md:min-h-11">
+            <Checkbox className="sn-checkbox-outline mt-0.5" isSelected={isDone} onChange={() => void tasks.toggle(t.id, !isDone)} aria-label={isDone ? `Rouvrir la tâche ${text}` : `Tâche faite : ${text}`} />
+            <Button
+              variant="ghost"
+              size="sm"
+              onPress={() => navigate("/todos")}
+              className="sn-hit h-auto min-h-0 min-w-0 flex-1 justify-start whitespace-normal rounded-md px-1 py-0 text-left text-[13px] font-medium leading-[19px]"
+              style={{ color: isDone ? "var(--text-muted)" : "var(--text-primary)" }}
+            >
+              <span>
+                {text}
+                {due && !isDone && (
+                  <small className="block text-[12px] font-normal" style={{ color: due < today ? "var(--color-danger)" : "var(--text-muted)" }}>
+                    {due < today ? "en retard, " : "pour "}
+                    {due === today ? "aujourd'hui" : due === dayIn(1) ? "demain" : new Date(`${due}T12:00`).toLocaleDateString("fr-FR", { weekday: "short", day: "numeric", month: "short" })}
+                  </small>
+                )}
+              </span>
+            </Button>
+          </div>
+        );
+      })}
+      {canPour && (
+        <ActionRow
+          icon={done ? <CheckCircle weight="fill" aria-hidden style={{ ...ICON, color: "var(--color-success)" }} /> : <DownloadSimple aria-hidden style={ICON} />}
+          label={done ? "Versé dans les Échanges" : "Verser dans les Échanges"}
+          small={waiting && !done ? "Parti sans réponse : ouvre pour vérifier" : message && whyNotPour(thread, message, dossier.self) ? "Impossible pour ce message" : done && thread.messages.length > 1 ? "Verser un autre message du fil" : "Visible de toute l'équipe"}
+          onPress={() => openClientPanel({ accountId, thread, note, mode: "pour" })}
+        />
+      )}
+      {bare && (
+        <div className="flex flex-col">
+          {onTicket && <ActionRow icon={<Kanban style={ICON} aria-hidden />} label="Lier ou créer un ticket" shortcut={shortcutKey("ticket")} onPress={onTicket} />}
+          {onTask && <ActionRow icon={<Checks style={ICON} aria-hidden />} label="En tâche, puis ranger" shortcut={shortcutKey("toTask")} onPress={onTask} />}
+          {last && (
+            <span className="-mx-2 flex [&_button]:w-full [&_button]:justify-start [&_button]:!gap-2 [&_button]:!pl-[19px] [&_button]:!pr-2 [&_svg]:!m-0 [&_svg]:!size-4 max-md:[&_button]:h-11">
+              <EmailToEventButton message={last}>
+                <span className="text-[13px] font-medium" style={{ color: "var(--text-primary)" }}>Rendez-vous</span>
+              </EmailToEventButton>
+            </span>
+          )}
+          {canAttach && <ActionRow icon={<Buildings style={ICON} aria-hidden />} label="Rattacher à un client" shortcut={shortcutKey("client")} onPress={attach} />}
+        </div>
+      )}
+      {justDone && onArchive && (
+        <div className="flex items-center justify-between gap-2 pl-[11px] text-xs" style={{ color: "var(--text-muted)" }}>
+          <span>Le mail reste dans ta boîte.</span>
+          <Button size="sm" variant="ghost" className="px-2 text-[13px] max-md:h-10" onPress={onArchive}>
+            <CheckCircle size={14} aria-hidden />
+            Ranger
+            <Kbd className="max-md:hidden">{shortcutKey("archive")}</Kbd>
+          </Button>
+        </div>
+      )}
+    </Section>
+  );
+}

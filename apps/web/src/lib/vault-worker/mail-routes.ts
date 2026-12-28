@@ -672,14 +672,15 @@ export function buildMailRoutes(
   };
 
   const mailSetAnnotation = async (input: unknown): Promise<unknown> => {
-    const { accountId, threadId, title, note, highlights } = input as {
-      accountId: string; threadId: string; title?: string; note?: string; highlights?: string;
+    const { accountId, threadId, title, note, highlights, client } = input as {
+      accountId: string; threadId: string; title?: string; note?: string; highlights?: string; client?: string;
     };
     if (!accountId || !threadId) return { ok: false };
     const patch: Record<string, unknown> = {};
     if (title !== undefined) patch["ma_title"] = title;
     if (note !== undefined) patch["ma_note"] = note;
     if (highlights !== undefined) patch["ma_highlights"] = highlights;
+    if (client !== undefined) patch["ma_client"] = client;
     if (Object.keys(patch).length === 0) return { ok: true };
     upsertSystemEntity(
       {

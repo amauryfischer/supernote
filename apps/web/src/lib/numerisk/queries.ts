@@ -16,7 +16,7 @@ import {
 import { refreshLinks } from "./links";
 import { CACHE_PREFIX, NumeriskError, sessionStamp, useNumerisk } from "./session";
 
-const ROOT = "numerisk";
+export const ROOT = "numerisk";
 /** Fiches gardées sur l'appareil, les plus anciennes sortent ; les listes restent. */
 const DETAIL_MAX = 40;
 
@@ -31,11 +31,14 @@ function readCache<T>(name: string): { at: number; data: T } | null {
 }
 
 function dropOldDetails(keep: number) {
-  const details = Object.keys(localStorage)
-    .filter((k) => k.startsWith(`${CACHE_PREFIX}ticket.`) || k.startsWith(`${CACHE_PREFIX}projet.`))
-    .map((k) => ({ k, at: readCache(k.slice(CACHE_PREFIX.length))?.at ?? 0 }))
-    .sort((a, b) => b.at - a.at);
-  for (const { k } of details.slice(keep)) localStorage.removeItem(k);
+  // Une fiche client ou une adresse pèse peu et se relit à chaque mail : on en garde davantage.
+  for (const [kinds, max] of [[["ticket.", "projet."], keep], [["client.", "adresse."], keep * 4]] as const) {
+    const details = Object.keys(localStorage)
+      .filter((k) => kinds.some((kind) => k.startsWith(CACHE_PREFIX + kind)))
+      .map((k) => ({ k, at: readCache(k.slice(CACHE_PREFIX.length))?.at ?? 0 }))
+      .sort((a, b) => b.at - a.at);
+    for (const { k } of details.slice(max)) localStorage.removeItem(k);
+  }
 }
 
 function writeCache(name: string, data: unknown) {
@@ -54,7 +57,7 @@ function writeCache(name: string, data: unknown) {
 }
 
 /** Dernier état gardé sur l'appareil affiché tout de suite, rafraîchi derrière. */
-function useCached<T>(name: string, fetcher: () => Promise<T>, opts: { enabled?: boolean; load?: boolean; staleTime?: number } = {}): UseQueryResult<T> {
+export function useCached<T>(name: string, fetcher: () => Promise<T>, opts: { enabled?: boolean; load?: boolean; staleTime?: number } = {}): UseQueryResult<T> {
   const { enabled, status } = useNumerisk();
   const wanted = opts.enabled ?? true;
   return useQuery({
@@ -100,12 +103,12 @@ async function fetchEpicStates(key: string): Promise<EpicDetail> {
 export const useEpic = (key: string | null | undefined, opts: { staleTime?: number; load?: boolean } = {}) =>
   useCached<EpicDetail>(`projet.${key ?? ""}`, () => fetchEpicStates(key!), { enabled: Boolean(key), ...opts });
 
-export const useTicket = (key: string | null | undefined) =>
+export const useTicket = (key: string | null | undefined, opts: { load?: boolean } = {}) =>
   useCached<TicketDetail>(`ticket.${key ?? ""}`, async () => {
     const ticket = await fetchTicket(key!);
     void refreshLinks([ticket]);
     return ticket;
-  }, { enabled: Boolean(key) });
+  }, { enabled: Boolean(key), ...opts });
 
 export function useTicketSearch(q: string) {
   const { enabled, status } = useNumerisk();

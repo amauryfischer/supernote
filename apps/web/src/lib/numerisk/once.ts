@@ -5,7 +5,7 @@ import { CHANGED, NumeriskError, sessionStatus, store, subscribe } from "./sessi
  * Numérisk ne dédoublonne pas ses créations. Chaque envoi laisse donc une trace sur l'appareil, avec ce qui
  * portait déjà ce texte avant lui : au moindre doute on relit, et on ne renvoie que si rien n'est apparu.
  */
-interface Send {
+export interface Send {
   at: number;
   text: string;
   scope: string;
