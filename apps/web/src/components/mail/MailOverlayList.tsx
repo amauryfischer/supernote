@@ -37,7 +37,7 @@ import { avatarColor } from "@/lib/mail-avatar";
 import { PUBLIC_DOMAINS, awaitsMyReply, isSelfAddress } from "@/lib/mail-awaiting";
 import { ContactAvatar } from "@/components/contacts/ContactAvatar";
 import { SwipeableRow, type SwipeAction } from "./SwipeableRow";
-import { isSelfNote } from "./dossier/MailWait";
+import { isSelfNote } from "@/lib/mail-self-note";
 import { LabelMarker, RowLabelChips, labelChipSoftStyle } from "./LabelMarker";
 import { useSettings } from "@/components/settings/SettingsContext";
 import { RowTickets } from "@/components/projets/RowTickets";

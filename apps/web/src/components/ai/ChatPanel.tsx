@@ -25,7 +25,7 @@ import { createOllamaClient, runAgent, type AgentEvent, type ChatMessage } from 
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { DEFAULT_TOOLS } from "@/lib/ai/tools";
 import { VAULT_TOOLS } from "@/lib/ai/vault-tools";
-import { AI_MOBILE_NOTICE, isAiRuntimeAllowed } from "@/lib/ai/ai-runtime";
+import { aiPausedNotice, isAiRuntimeAllowed } from "@/lib/ai/ai-runtime";
 import { useConfirm } from "@/lib/confirm";
 import type { AgentTool } from "@supernote/ai/agent";
 import { getAiSettings } from "@/lib/ai/settings";
@@ -364,7 +364,7 @@ export function ChatPanel() {
         <div className="mx-auto flex max-w-3xl flex-col gap-4">
           {!aiAllowed && (
             <p className="rounded-lg border p-4 text-sm" style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}>
-              {AI_MOBILE_NOTICE}
+              {aiPausedNotice()}
             </p>
           )}
           {aiAllowed && items.length === 0 && probe.state !== "unavailable" && (

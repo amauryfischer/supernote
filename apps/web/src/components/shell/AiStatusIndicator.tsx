@@ -17,14 +17,14 @@ import Link from "next/link";
 import { Sparkle } from "@phosphor-icons/react";
 import { probeOllama, readOllamaHost } from "@/hooks/useAutoTitle";
 import { modelInstalled } from "@/lib/ai/blockComments";
-import { AI_MOBILE_NOTICE, isAiRuntimeAllowed } from "@/lib/ai/ai-runtime";
+import { aiPausedNotice, isAiRuntimeAllowed } from "@/lib/ai/ai-runtime";
 import { getAiSettings } from "@/lib/ai/settings";
 
 const FALLBACK_MODEL = "gemma4:e4b";
 
 export type AiStatus =
   | "checking"
-  | "paused-mobile"
+  | "paused"
   | "ready"
   | "model-missing"
   | "cors"
@@ -54,7 +54,7 @@ export async function probeAiStatus(): Promise<AiStatusSnapshot> {
   // sinon la pastille annoncerait « injoignable » pour un choix délibéré.
   if (!isAiRuntimeAllowed()) {
     return {
-      status: "paused-mobile",
+      status: "paused",
       host: readOllamaHost(),
       origin: "",
       model,
@@ -88,7 +88,7 @@ export async function probeAiStatus(): Promise<AiStatusSnapshot> {
 
 export const AI_STATUS_COLOR: Record<AiStatus, string> = {
   checking: "var(--text-muted)",
-  "paused-mobile": "var(--text-muted)",
+  "paused": "var(--text-muted)",
   ready: "oklch(0.65 0.16 150)",
   "model-missing": "var(--warning)",
   cors: "var(--warning)",
@@ -99,8 +99,8 @@ export function aiStatusLabel(snap: AiStatusSnapshot): string {
   switch (snap.status) {
     case "checking":
       return "Vérification de l'IA locale…";
-    case "paused-mobile":
-      return AI_MOBILE_NOTICE;
+    case "paused":
+      return aiPausedNotice();
     case "ready":
       return `IA connectée · ${snap.model}`;
     case "model-missing":
@@ -115,8 +115,8 @@ export function aiStatusLabel(snap: AiStatusSnapshot): string {
 /** Détail actionnable : ce que l'utilisateur doit faire pour réparer. */
 export function aiStatusHint(snap: AiStatusSnapshot): string | null {
   switch (snap.status) {
-    case "paused-mobile":
-      return "Écris librement : la synchronisation transmettra le texte.";
+    case "paused":
+      return null;
     case "model-missing":
       return `ollama pull ${snap.model}`;
     case "cors":

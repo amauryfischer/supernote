@@ -4,15 +4,13 @@ import type { ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import type { CalEventRow } from "@supernote/ipc";
 import { Button, Tooltip } from "@supernote/ui";
-import { Buildings, CalendarBlank, CaretRight, Checks, DownloadSimple, Kanban, SidebarSimple, X } from "@phosphor-icons/react";
-import { StateIcon } from "@/components/projets/bits";
+import { Buildings, CalendarBlank, Checks, DownloadSimple, Kanban, SidebarSimple, X } from "@phosphor-icons/react";
 import { TodayPanel } from "@/components/agenda/TodayPanel";
 import type { EntityRef } from "@/lib/dossier";
 import type { EmailThread } from "@/lib/gmail";
 import { meetingWhen, type MeetingAgenda } from "@/lib/mail-agenda";
 import { shortcutKey } from "@/lib/mail-shortcuts";
 import type { Exchange } from "@/lib/numerisk/clients";
-import { useLinksOf } from "@/lib/numerisk/links";
 import { openClientPanel } from "@/lib/numerisk/panel";
 import { useNumerisk } from "@/lib/numerisk/session";
 import { EmailToEventButton } from "../EmailToEventButton";
@@ -153,51 +151,6 @@ export function DossierRail({ onOpen, onTicket, onTask, thread, accountId, note 
         />
       )}
     </aside>
-  );
-}
-
-/** Sans colonne de droite, l'essentiel du dossier tient sous l'objet et l'ouvre. */
-export function DossierGist({ thread, accountId, note, events, now, onOpen }: Pick<DossierProps, "accountId" | "note" | "events" | "now"> & { thread: EmailThread; onOpen: () => void }) {
-  const { enabled } = useNumerisk();
-  const tickets = useLinksOf(accountId, thread.id);
-  const { tasks } = useThreadTasks(thread.id);
-  const dossier = useDossierClient(thread, accountId, note);
-  const { client, guess, several } = dossier;
-  const ticket = tickets.find((t) => t.category !== "TERMINE") ?? tickets[0];
-  const open = tasks.filter((t) => t.fields["done"] !== true).length;
-  const next = client ? eventsWith(events, now, thread, dossier, undefined)[0] : undefined;
-  if (note && !ticket && open === 0 && !client) return null;
-  const name = client ? `${client.nom}${guess ? " ?" : ""}` : several.length ? "Plusieurs clients possibles" : ticket ? "" : enabled ? "Ticket, tâche, client" : "Tâche, agenda";
-  return (
-    <Button
-      variant="outline"
-      onPress={onOpen}
-      aria-label={`Ouvrir le dossier${name ? `, ${name}` : ""}`}
-      className="-mt-1 mb-3 h-10 min-h-10 w-full justify-start gap-2.5 rounded-lg px-2.5 text-[13px] font-normal max-md:h-[52px] max-md:min-h-[52px] max-md:text-[14px]"
-      style={{ background: "var(--surface-1)", color: "var(--text-secondary)" }}
-    >
-      {name && <b className="min-w-0 truncate font-semibold" style={{ color: "var(--text-primary)" }}>{name}</b>}
-      {ticket && (
-        <span className="flex min-w-24 items-center gap-1.5 overflow-hidden">
-          <StateIcon category={ticket.category} size={13} />
-          <span className="shrink-0 font-mono text-[11.5px]">{ticket.key}</span>
-          <span className={`min-w-0 truncate text-[12px] ${client ? "max-[400px]:hidden" : ""}`}>{client ? ticket.column.toLowerCase() : ticket.title}</span>
-        </span>
-      )}
-      {next && (
-        <span className="inline-flex shrink-0 items-center gap-1 text-[12px] max-[400px]:hidden">
-          <CalendarBlank aria-hidden style={{ width: 13, height: 13 }} />
-          {meetingWhen(next.startAt, now)}
-        </span>
-      )}
-      {open > 0 && (
-        <span className="inline-flex shrink-0 items-center gap-1 text-[12px]">
-          <Checks aria-hidden style={{ width: 13, height: 13 }} />
-          {open}
-        </span>
-      )}
-      <CaretRight aria-hidden className="ml-auto shrink-0" style={{ width: 13, height: 13 }} />
-    </Button>
   );
 }
 

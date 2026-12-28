@@ -114,6 +114,7 @@ function readPreferredModel(): string {
  * should treat that as "skip the suggestion".
  */
 export async function resolveModel(host: string): Promise<string | null> {
+  if (!isAiRuntimeAllowed()) return null;
   const stored = readPreferredModel();
   try {
     const res = await fetchWithTimeout(
