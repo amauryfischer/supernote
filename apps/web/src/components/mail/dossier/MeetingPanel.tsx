@@ -103,7 +103,7 @@ function MeetingPanel({ target, selfAddresses, openThreadId, onArchive, onDraft,
     );
   }
 
-  const tabs: [Tab, string][] = [["existing", "Réunion prévue"], ["new", "En caler une"], ...(party && !note ? [["propose", "Proposer"] as [Tab, string]] : [])];
+  const tabs: [Tab, string][] = [["existing", "Déjà prévue"], ["new", "En caler une"], ...(party && !note ? [["propose", "Proposer"] as [Tab, string]] : [])];
   return (
     <PanelFrame title="En parler en réunion" icon={<CalendarBlank size={15} aria-hidden className="shrink-0" style={{ color: "var(--text-muted)" }} />} subtitle={subject} onClose={onClose}>
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 pb-4 pt-3 text-[13px]">
@@ -255,15 +255,15 @@ function TopicForm({ event, now, topic, onTopic, onBack, onEdit, onSave, onClose
   };
   return (
     <>
-      <div className="flex items-start gap-2">
-        <p className="min-w-0 flex-1 font-semibold">
+      <div className="flex items-start gap-2 max-md:flex-wrap">
+        <p className="min-w-0 flex-1 font-semibold max-md:basis-full">
           {event.summary || "(sans titre)"}
           <Small>
             {formatDayLong(event.startAt)}, {formatSpan(event)}
             {event.recurringEventId ? ". Réunion récurrente : seule cette date change." : ""}
           </Small>
         </p>
-        <Button size="sm" variant="ghost" className="shrink-0 px-2 text-[13px] max-md:h-11" onPress={onBack}>Une autre</Button>
+        <Button size="sm" variant="ghost" className="shrink-0 px-2 text-[13px] max-md:-ml-2 max-md:h-11" onPress={onBack}>Une autre</Button>
         <Button size="sm" variant="ghost" className="shrink-0 px-2 text-[13px] max-md:h-11" onPress={onEdit}>
           <PencilSimple size={14} aria-hidden />
           Tout modifier
