@@ -580,13 +580,16 @@ export function buildMailRoutes(
       // filePath voyage dans l'op sync : absent, le récepteur l'écraserait par "".
       const full = {
         id: entityId, typeId, typeName: typeId, fields: merged, updatedAt: ts, sourceVaultId,
-        filePath: sourceVaultId ? (existing["filePath"] as string) : filePath,
+        filePath: (existing["filePath"] as string) || filePath,
       };
       try { hooks.onEntityUpdated?.(full, { ...full, fields: oldFields }); } catch (e) { console.warn(`[hook] onEntityUpdated (${typeId})`, e); }
     } else {
       const fields: Record<string, unknown> = { ...base, ...patch };
+      // (vaultId, filePath) est unique : le chemin pris par une autre entité (un second compte) ferait perdre celle-ci sans bruit.
+      const taken = row(db.exec(`SELECT 1 AS taken FROM entity WHERE vaultId = ? AND filePath = ?`, [vaultId, target.filePath]));
+      const filePath = taken ? `${target.filePath}~${entityId}` : target.filePath;
       db.run(
-        `INSERT OR IGNORE INTO entity
+        `INSERT INTO entity
            (id, vaultId, typeId, filePath, fields, body, createdAt, updatedAt)
          VALUES (?, ?, ?, ?, ?, '', ?, ?)`,
         [entityId, vaultId, typeId, filePath, JSON.stringify(fields), ts, ts],
@@ -682,11 +685,13 @@ export function buildMailRoutes(
     if (highlights !== undefined) patch["ma_highlights"] = highlights;
     if (client !== undefined) patch["ma_client"] = client;
     if (Object.keys(patch).length === 0) return { ok: true };
+    const entityId = mailAnnotationEntityId(accountId, threadId);
     upsertSystemEntity(
       {
         typeId: MAIL_ANNOTATION_TYPE_ID,
-        entityId: mailAnnotationEntityId(accountId, threadId),
-        filePath: `@system/mail-annotations/${threadId}`,
+        entityId,
+        // Par compte : deux comptes écrivent au même interlocuteur, et un appareil refuse une entité dont le chemin est pris.
+        filePath: `@system/mail-annotations/${entityId}`,
         base: { ma_thread_id: threadId, ma_account_email: accountId },
       },
       { ...patch, ma_at: Date.now() },

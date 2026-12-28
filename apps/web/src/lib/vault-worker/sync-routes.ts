@@ -239,7 +239,7 @@ export function buildSyncRoutes(
         // Mounted ops store under `@mounts/<slug>/…`; native ops keep their path.
         // Un chemin vide (ops eac/mail_commitment d'avant le correctif, encore dans
         // l'op-log) garde le chemin local : "" revendiqué bloquait toutes les autres ops.
-        const storedPath = payload.filePath
+        let storedPath = payload.filePath
           ? resolveMountWrite(payload.filePath, provenance).filePath
           : ((existing?.["filePath"] as string | undefined) ?? "");
         if (!storedPath) {
@@ -251,7 +251,10 @@ export function buildSyncRoutes(
           `SELECT id FROM entity WHERE vaultId = ? AND filePath = ? LIMIT 1`,
           [vaultId, storedPath],
         ));
-        if (pathOwner && (pathOwner["id"] as string) !== op.entityId) {
+        if (pathOwner && (pathOwner["id"] as string) !== op.entityId && provenance === null && storedPath.startsWith("@system/")) {
+          // Sans fichier derrière, le chemin n'est qu'une étiquette : un ancien appareil y nomme pareil les repères de deux comptes.
+          storedPath = (existing?.["filePath"] as string | undefined) || `${storedPath}~${op.entityId}`;
+        } else if (pathOwner && (pathOwner["id"] as string) !== op.entityId) {
           console.warn(
             `[sync.applyOps] skip ${op.entityId}: filePath ${storedPath} owned by ${pathOwner["id"]}`,
           );
