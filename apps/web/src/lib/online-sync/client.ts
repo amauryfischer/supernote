@@ -75,6 +75,8 @@ export interface OnlineSyncClientOptions {
 const PUSH_DEBOUNCE_MS = 800;
 // Une rafale (dossier renommé) émet une op par note : une seule écriture du journal pour toutes.
 const PERSIST_DELAY_MS = 300;
+// Au-delà, IndexedDB est tenu pour muet : le flux n'attend plus la file des refus.
+const REFUSED_TIMEOUT_MS = 3_000;
 const MAX_REFUSALS = 3;
 // Lot refusé en entier : sans doute le disque, pas les ops. Le curseur attend ~3 min avant la mise en file.
 const MAX_GENERAL_REFUSALS = 10;
@@ -85,6 +87,14 @@ const RECONNECT_BASE_MS = 2_000;
 const RECONNECT_MAX_MS = 30_000;
 // Deux pings serveur (25 s chacun) sans rien recevoir.
 const STALE_STREAM_MS = 50_000;
+
+const withTimeout = <T>(work: Promise<T>, ms: number): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout>;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`sans réponse après ${ms} ms`)), ms);
+  });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+};
 
 const backoffMs = (attempt: number): number => Math.min(RECONNECT_BASE_MS * 2 ** attempt, RECONNECT_MAX_MS);
 
@@ -101,11 +111,16 @@ export class OnlineSyncClient {
   private pushBuffer: EntityOp[] = [];
   private pushTimer: ReturnType<typeof setTimeout> | null = null;
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
+  private persistDelay = 0;
   /** Le journal a débordé mais pushBuffer a encore tout : une fois envoyé, plus besoin de renvoi complet. */
   private journalPartial = false;
   private pushing: Promise<void> = Promise.resolve();
   private applying: Promise<void>;
   private refused: StoredOp[] = [];
+  /** File des refus pas encore lue : on ignore quelles entités locales sont périmées. */
+  private refusedUnread = true;
+  /** `opId` des refus tenus en mémoire seulement. */
+  private readonly unsaved = new Set<string>();
   private replayTimer: ReturnType<typeof setTimeout> | null = null;
   private replayAttempt = 0;
   /** Dernier événement du flux, pings compris : un flux muet au-delà de deux pings est mort. */
@@ -210,8 +225,9 @@ export class OnlineSyncClient {
   /**
    * `null` une fois appliqué tout ce que le serveur avait au moment de l'appel, sinon la raison. Un flux resté
    * « ouvert » pendant la veille du téléphone ne prouve rien : on demande la tête au serveur.
+   * `tolerateRefused` : l'appelant écarte lui-même les entités de `refusedEntities`.
    */
-  async caughtUp(timeoutMs: number): Promise<string | null> {
+  async caughtUp(timeoutMs: number, tolerateRefused = false): Promise<string | null> {
     const deadline = Date.now() + timeoutMs;
     let head: number;
     try {
@@ -237,10 +253,16 @@ export class OnlineSyncClient {
       }
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
-    if (this.refused.length === 0) return null;
-    this.applying = this.applying.then(() => this.replayRefused());
+    if (this.refusedUnread) this.applying = this.applying.then(() => this.loadRefused());
+    else if (this.refused.length > 0) this.applying = this.applying.then(() => this.replayRefused());
     await this.applying;
-    return this.refused.length > 0 ? `${this.refused.length} modification(s) reçue(s) refusée(s) par ce disque, nouvel essai à la prochaine passe` : null;
+    if (this.refusedUnread) return "Modifications refusées illisibles (stockage du navigateur), nouvel essai à la prochaine passe";
+    return !tolerateRefused && this.refused.length > 0 ? `${this.refused.length} modification(s) reçue(s) refusée(s) par ce disque, nouvel essai à la prochaine passe` : null;
+  }
+
+  /** Entités dont la version locale est périmée, avec le chemin attendu : une op reçue attend encore d'être appliquée. */
+  refusedEntities(): Map<string, string> {
+    return new Map(this.refused.map((op) => [op.entityId, op.payload?.filePath ?? ""]));
   }
 
   stop(): void {
@@ -269,9 +291,20 @@ export class OnlineSyncClient {
     for (const op of sendable) this.pushBuffer.push({ ...op, clientId: this.opts.clientId });
     // Journal BEFORE the push: a tab killed before the server's ack must not
     // lose the op (next session re-pushes it; server dedupes by opId).
-    this.persistTimer ??= setTimeout(() => this.persistBuffer(), PERSIST_DELAY_MS);
+    // Page masquée : un minuteur peut ne jamais y sonner. Suppression : rien d'autre ne la réémettrait.
+    if (document.visibilityState === "hidden") this.persistBuffer();
+    else this.persistWithin(sendable.some((op) => op.kind === "delete") ? 0 : PERSIST_DELAY_MS);
     if (this.pushTimer) clearTimeout(this.pushTimer);
     this.pushTimer = setTimeout(() => void this.flush(), PUSH_DEBOUNCE_MS);
+  }
+
+  private persistWithin(ms: number): void {
+    if (this.persistTimer) {
+      if (ms >= this.persistDelay) return;
+      clearTimeout(this.persistTimer);
+    }
+    this.persistDelay = ms;
+    this.persistTimer = setTimeout(() => this.persistBuffer(), ms);
   }
 
   /**
@@ -427,14 +460,20 @@ export class OnlineSyncClient {
       if (this.stopped) return;
       if (highest > this.seq) {
         this.seq = highest;
-        this.opts.onSeq(this.seq);
+        this.saveCursor();
       }
     }
   }
 
+  /** Le curseur persisté reste avant toute op refusée que la file durable n'a pas prise. */
+  private saveCursor(): void {
+    const safe = this.refused.reduce((min, op) => (this.unsaved.has(op.opId) ? Math.min(min, op.seq - 1) : min), this.seq);
+    this.opts.onSeq(safe);
+  }
+
   /**
-   * Rend la main quand chaque op est appliquée, ou mise en file durable après plusieurs refus d'un worker qui répond.
-   * Un worker muet ou une file impossible à écrire fait attendre : avancer le curseur perdrait les ops.
+   * Rend la main quand chaque op est appliquée, ou mise en file après plusieurs refus d'un worker qui répond.
+   * Un worker muet fait attendre : avancer le curseur perdrait les ops.
    */
   private async applyUntilSettled(ops: StoredOp[]): Promise<void> {
     const total = ops.length;
@@ -459,7 +498,7 @@ export class OnlineSyncClient {
       }
       const general = ops.length === total && new Set(ops.map((op) => op.entityId)).size > 1;
       const limit = general ? MAX_GENERAL_REFUSALS : MAX_REFUSALS;
-      if (workerAlive && ++refusals >= limit && (await this.park(ops))) return;
+      if (workerAlive && ++refusals >= limit) return this.park(ops);
       await new Promise((resolve) => setTimeout(resolve, backoffMs(attempt)));
     }
   }
@@ -491,46 +530,53 @@ export class OnlineSyncClient {
     this.refused = this.refused.filter((op) => !tried.has(op.opId));
     this.replayAttempt = 0;
     // Échec sans conséquence : rejouée au prochain démarrage, une op déjà appliquée ne change rien.
-    await this.opts.refused.remove(settled).catch((err: unknown) => console.warn("[online-sync] file des refus", err));
+    await withTimeout(this.opts.refused.remove(settled), REFUSED_TIMEOUT_MS).catch((err: unknown) => console.warn("[online-sync] file des refus", err));
     return left;
   }
 
-  /** Faux si la file durable n'a pas pu être écrite. */
-  private async park(ops: StoredOp[]): Promise<boolean> {
+  /** File durable en panne : l'op attend en mémoire, la réception continue, le curseur persisté reste avant elle. */
+  private async park(ops: StoredOp[]): Promise<void> {
     const known = new Set(this.refused.map((op) => op.opId));
     const added = ops.filter((op) => !known.has(op.opId));
     if (added.length > 0) {
       try {
-        await this.opts.refused.add(added);
+        await withTimeout(this.opts.refused.add(added), REFUSED_TIMEOUT_MS);
       } catch (err) {
         console.warn("[online-sync] file des refus impossible à écrire, curseur retenu", err);
-        return false;
+        for (const op of added) this.unsaved.add(op.opId);
       }
-      if (this.stopped) return true;
+      if (this.stopped) return;
       this.refused = [...this.refused, ...added];
       console.error("[online-sync] op(s) refusée(s), à rejouer", added.map((op) => `${op.opId} ${op.entityId}`));
     }
     this.scheduleReplay();
-    return true;
   }
 
   private async loadRefused(): Promise<void> {
+    // Réponse tardive comprise : la file est adoptée dès qu'elle arrive.
+    const adopted = this.opts.refused.load().then((ops) => {
+      const known = new Set(this.refused.map((op) => op.opId));
+      this.refused = [...ops.filter((op) => !known.has(op.opId)), ...this.refused].sort((a, b) => a.seq - b.seq);
+      this.refusedUnread = false;
+      this.scheduleReplay();
+    });
     try {
-      this.refused = await this.opts.refused.load();
+      await withTimeout(adopted, REFUSED_TIMEOUT_MS);
     } catch (err) {
-      console.warn("[online-sync] file des refus illisible", err);
+      console.warn("[online-sync] file des refus illisible, réception maintenue", err);
     }
     await this.replayRefused();
   }
 
   private scheduleReplay(): void {
     if (this.stopped || this.replayTimer || this.refused.length === 0) return;
+    const attempt = this.replayAttempt++;
     this.replayTimer = setTimeout(
       () => {
         this.replayTimer = null;
         this.applying = this.applying.then(() => this.replayRefused());
       },
-      Math.min(REPLAY_BASE_MS * 2 ** this.replayAttempt++, REPLAY_MAX_MS),
+      this.unsaved.size > 0 ? backoffMs(attempt) : Math.min(REPLAY_BASE_MS * 2 ** attempt, REPLAY_MAX_MS),
     );
   }
 
@@ -550,7 +596,21 @@ export class OnlineSyncClient {
       }
     }
     await this.release(ops, failed);
+    await this.storeUnsaved();
     this.scheduleReplay();
+  }
+
+  private async storeUnsaved(): Promise<void> {
+    if (this.stopped || this.unsaved.size === 0) return;
+    const waiting = this.refused.filter((op) => this.unsaved.has(op.opId));
+    try {
+      if (waiting.length > 0) await withTimeout(this.opts.refused.add(waiting), REFUSED_TIMEOUT_MS);
+    } catch {
+      return;
+    }
+    if (this.stopped) return;
+    this.unsaved.clear();
+    this.saveCursor();
   }
 
   private async seed(): Promise<void> {

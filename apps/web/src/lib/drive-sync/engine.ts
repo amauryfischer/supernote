@@ -24,6 +24,8 @@ export interface DriveSyncReport {
   conflicts: number;
   deleted: number;
   errors: number;
+  /** Laissées telles quelles des deux côtés : leur version locale est périmée. */
+  held: number;
 }
 
 const rpc = trpcVanillaClient.driveSync;
@@ -62,8 +64,12 @@ async function relocatedFolder(state: DriveSyncStateRow[], prefix: string): Prom
   return [...prefixes][0]!;
 }
 
-/** Une passe de synchro dans les deux sens pour une liaison (tableau de décision de la spec 2026-11-06). */
-export async function syncLink(clientId: string, vaultId: string, link: DriveSyncLink): Promise<DriveSyncReport> {
+/**
+ * Une passe de synchro dans les deux sens pour une liaison (tableau de décision de la spec 2026-11-06).
+ * `stale` : entités dont une version reçue en ligne attend encore, et son chemin. Les envoyer, les reprendre de Drive
+ * ou les mettre à la corbeille écraserait cette version.
+ */
+export async function syncLink(clientId: string, vaultId: string, link: DriveSyncLink, stale: ReadonlyMap<string, string>): Promise<DriveSyncReport> {
   // Dossier retiré, supprimé ou plus partagé : 404 ou corbeille → aucune passe.
   await assertFolderAlive(clientId, link.driveFolderId);
   const [tree, state] = await Promise.all([
@@ -98,13 +104,15 @@ export async function syncLink(clientId: string, vaultId: string, link: DriveSyn
   const elsewhere = new Set(missing.length ? (await rpc.locate.query({ ids: missing })).map((p) => p.entityId) : []);
   const { files: remote, natives, folders } = tree;
 
-  const report: DriveSyncReport = { vaultFolder: prefix, uploaded: 0, downloaded: 0, conflicts: 0, deleted: 0, errors: 0 };
+  const report: DriveSyncReport = { vaultFolder: prefix, uploaded: 0, downloaded: 0, conflicts: 0, deleted: 0, errors: 0, held: 0 };
   const relOf = (filePath: string) => filePath.slice(prefix.length + 1);
   const pathOf = (rel: string) => `${prefix}/${rel}`;
   const [mdState, nativeState] = [mdRows, state.filter((s) => s.driveMd5 === NATIVE)];
   const localById = new Map(local.map((l) => [l.entityId, l]));
   const remoteById = new Map(remote.map((r) => [r.id, r]));
   const claimedLocal = new Set<string>();
+  const held = new Set<string>();
+  const hold = (entityId: string) => stale.has(entityId) && !!held.add(entityId);
   const claimedRemote = new Set<string>();
 
   const agree = (entityId: string, driveFileId: string, relPath: string, driveMd5: string, localHash: string) =>
@@ -205,11 +213,19 @@ export async function syncLink(clientId: string, vaultId: string, link: DriveSyn
     }
   };
 
+  const stalePaths = new Map([...stale].map(([id, path]) => [path, id]));
+  for (const l of local) {
+    if (!hold(l.entityId)) continue;
+    claimedLocal.add(l.entityId);
+    stalePaths.set(l.filePath, l.entityId);
+  }
+
   for (const s of mdState) {
     const l = localById.get(s.entityId);
     const r = remoteById.get(s.driveFileId);
     if (l) claimedLocal.add(l.entityId);
     if (r) claimedRemote.add(r.id);
+    if (hold(s.entityId)) continue;
     await guarded(s.relPath, async () => {
       if (l && r) return reconcile(l, r, s);
       // L'état ne part qu'après l'action : un échec réseau ne doit pas ressusciter une note supprimée.
@@ -243,6 +259,9 @@ export async function syncLink(clientId: string, vaultId: string, link: DriveSyn
     await guarded(r.relPath, async () => {
       const content = await downloadText(clientId, r.id);
       const id = frontmatterId(content);
+      // Sans id dans le fichier, seul le chemin dit que c'est la même note : l'importer la doublerait.
+      const awaited = id ?? stalePaths.get(pathOf(r.relPath));
+      if (awaited && hold(awaited)) return;
       const byId = id && !claimedLocal.has(id) ? localById.get(id) : undefined;
       const byPath = byId ?? local.find((l) => !claimedLocal.has(l.entityId) && relOf(l.filePath) === r.relPath && l.content === content);
       if (byPath) {
@@ -258,7 +277,8 @@ export async function syncLink(clientId: string, vaultId: string, link: DriveSyn
   }
 
   assertCurrent();
-  await syncNatives(clientId, link.id, prefix, pointers, natives, nativeState, elsewhere, report);
+  await syncNatives(clientId, link.id, prefix, pointers, natives, nativeState, elsewhere, hold, report);
+  report.held = held.size;
   return report;
 }
 
@@ -273,6 +293,7 @@ async function syncNatives(
   natives: NativeFile[],
   state: DriveSyncStateRow[],
   elsewhere: Set<string>,
+  hold: (entityId: string) => boolean,
   report: DriveSyncReport,
 ) {
   const pointerById = new Map(pointers.map((p) => [p.entityId, p]));
@@ -288,6 +309,7 @@ async function syncNatives(
   };
   for (const s of state) {
     seen.add(s.driveFileId);
+    if (hold(s.entityId)) continue;
     const p = pointerById.get(s.entityId);
     const n = nativeById.get(s.driveFileId);
     try {

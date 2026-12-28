@@ -7,7 +7,7 @@ import { DRIVE_FULL_SCOPE, GOOGLE_TOKEN_EVENT, hasValidToken } from "@/lib/googl
 import { hasWorkerBackend } from "@/lib/trpc/client";
 import { getLastVaultReady, isWorkerReady, onWorkerMessage } from "@/lib/trpc/browser-link";
 import { DRIVE_SYNC_DONE_EVENT, DRIVE_SYNC_REQUEST_EVENT, patchLink, readLinks, resumeMoves, type DriveSyncDone, type DriveSyncLink } from "./links";
-import { onlineSyncCaughtUp } from "@/lib/online-sync/OnlineSyncProvider";
+import { onlineSyncCaughtUp, onlineSyncRefused } from "@/lib/online-sync/OnlineSyncProvider";
 import { PassInterrupted, syncLink } from "./engine";
 
 const TICK_MS = 5 * 60_000;
@@ -50,7 +50,7 @@ export function DriveSyncRunner() {
         };
         // Un appareil en retard (téléphone qui se réveille) prendrait Drive pour plus récent que des modifications pas
         // encore reçues : il les écraserait, ou supprimerait une note déplacée ailleurs.
-        const behind = links.length ? await onlineSyncCaughtUp(CATCH_UP_TIMEOUT_MS) : null;
+        const behind = links.length ? await onlineSyncCaughtUp(CATCH_UP_TIMEOUT_MS, true) : null;
         if (behind) {
           for (const link of links) {
             settle(link.id, { lastError: behind });
@@ -65,12 +65,16 @@ export function DriveSyncRunner() {
             continue;
           }
           try {
-            const report = await syncLink(clientId, vaultId, link);
+            const report = await syncLink(clientId, vaultId, link, onlineSyncRefused());
             if (report.uploaded + report.downloaded + report.deleted + report.conflicts > 0) {
               // Les écritures de la passe passent par le client vanilla : on réveille TanStack Query comme la synchro en ligne.
               window.dispatchEvent(new CustomEvent("supernote:index-progress", { detail: { indexed: 1, total: 1 } }));
             }
-            const lastError = report.errors ? `${report.errors} fichier(s) en erreur` : undefined;
+            const lastError =
+              [
+                report.errors && `${report.errors} fichier(s) en erreur`,
+                report.held && `${report.held} note(s) en attente d'une modification reçue`,
+              ].filter(Boolean).join(", ") || undefined;
             // Seulement si la passe a suivi le dossier : un renommage fait pendant la passe a déjà recâblé la liaison.
             const followed = report.vaultFolder !== link.vaultFolder ? { vaultFolder: report.vaultFolder } : {};
             settle(link.id, { lastSyncAt: Date.now(), lastError, ...followed });

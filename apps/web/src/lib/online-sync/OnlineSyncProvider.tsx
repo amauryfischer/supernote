@@ -70,15 +70,21 @@ const OnlineSyncContext = createContext<OnlineSyncState | null>(null);
 /** Client du coffre courant, pour ceux qui vivent hors du provider (synchro Drive). */
 let mainClient: OnlineSyncClient | null = null;
 
-/** `null` si le coffre est à jour de la synchro en ligne (ou n'en a pas), sinon la raison. */
-export async function onlineSyncCaughtUp(timeoutMs: number): Promise<string | null> {
+/** Entités dont une version reçue attend encore, avec son chemin : ce que le coffre en montre est périmé. */
+export const onlineSyncRefused = (): Map<string, string> => mainClient?.refusedEntities() ?? new Map();
+
+/**
+ * `null` si le coffre est à jour de la synchro en ligne (ou n'en a pas), sinon la raison.
+ * `tolerateRefused` : l'appelant écarte lui-même les entités de `onlineSyncRefused`.
+ */
+export async function onlineSyncCaughtUp(timeoutMs: number, tolerateRefused = false): Promise<string | null> {
   const deadline = Date.now() + timeoutMs;
   // Au démarrage, le client naît juste après VAULT_READY.
   while (!mainClient && loadOnlineSyncConfig().enabled) {
     if (Date.now() > deadline) return "Synchro en ligne pas démarrée";
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
-  return mainClient ? mainClient.caughtUp(Math.max(1, deadline - Date.now())) : null;
+  return mainClient ? mainClient.caughtUp(Math.max(1, deadline - Date.now()), tolerateRefused) : null;
 }
 
 export function OnlineSyncProvider({ children }: { children: React.ReactNode }) {
