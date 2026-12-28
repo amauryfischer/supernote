@@ -11,8 +11,7 @@
  *    local, puis reconciliation Gmail en tâche de fond et relecture ;
  *  - LIVE (recherche libre / mode limité) : `threads.list` Gmail paginé.
  *
- * La page garde la sélection (fil/groupe ouvert) : `onResetSelection` est appelé
- * au début d'un chargement pour que la page la purge elle-même.
+ * La page garde la sélection (fil/groupe ouvert) : un chargement n'y touche pas.
  */
 
 import { useCallback, useRef, useState } from "react";
@@ -49,8 +48,6 @@ export interface UseMailListOptions {
   accountId: string;
   /** Lignes affichées pour ces fils dans la vue active ; `all` : résultats de recherche, hors filtre d'onglet. */
   buildRows: (items: ThreadListItem[], labelNames: Map<string, string>, all?: boolean) => OverlayRow[];
-  /** Appelé au début d'un chargement : la page purge sa sélection. */
-  onResetSelection: () => void;
 }
 
 export interface MailListApi {
@@ -127,7 +124,6 @@ export function useMailList({
   clientId,
   accountId,
   buildRows,
-  onResetSelection,
 }: UseMailListOptions): MailListApi {
   const [rows, setRowsRaw] = useState<OverlayRow[]>([]);
   const setRows = useCallback<React.Dispatch<React.SetStateAction<OverlayRow[]>>>(
@@ -227,7 +223,6 @@ export function useMailList({
       const reqId = ++loadReqRef.current;
       ++localReqRef.current;
       setListError(null);
-      onResetSelection();
 
       const canMirror = q === DEFAULT_MAIL_QUERY && mirrorAvailable() && !!accountId;
       if (!canMirror) setTruncatedTotal(null);
@@ -287,7 +282,7 @@ export function useMailList({
         if (reqId === loadReqRef.current) setListLoading(false);
       }
     },
-    [clientId, accountId, applyListData, onResetSelection, syncAndReread, fetchPage],
+    [clientId, accountId, applyListData, syncAndReread, fetchPage],
   );
 
   const refresh = useCallback(async () => {

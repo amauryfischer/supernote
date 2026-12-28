@@ -245,6 +245,9 @@ const NO_IDS: string[] = [];
 /** Pause sans j/k avant de lire d'avance les voisins du fil ouvert. */
 const NEIGHBOR_PAUSE_MS = 400;
 
+/** Lien direct hors ligne ou sans jeton : attente du coffre, qui a peut-être le fil. */
+const WORKER_BOOT_WAIT_MS = 5_000;
+
 const TRIAGE_DONE_PLURAL: Record<TriageAction, string> = {
   archive: "emails archivés",
   snooze: "emails reportés",
@@ -670,7 +673,6 @@ export default function MailPage() {
     clientId,
     accountId,
     buildRows,
-    onResetSelection: resetSelection,
   });
   const {
     rows,
@@ -692,6 +694,25 @@ export default function MailPage() {
     addLabel,
     removeLabel,
   } = list;
+  /** Changer de vue ferme ce qui est ouvert ; relire la même (`loadList`) n'y touche pas. */
+  const loadView = useCallback(
+    (q: string) => {
+      resetSelection();
+      void loadList(q);
+    },
+    [resetSelection, loadList],
+  );
+  // Groupe ouvert : une synchro y ajoute les nouveaux fils et rafraîchit les autres sur place, sans le fermer.
+  useEffect(() => {
+    setSelectedGroup((g) => {
+      const row = g && rows.find((r): r is GroupRow => r.kind === "group" && r.key === g.key);
+      if (!row) return g;
+      const known = new Set(g.items.map((it) => it.id));
+      const current = new Map(row.items.map((it) => [it.id, it]));
+      const items = [...row.items.filter((it) => !known.has(it.id)), ...g.items.map((it) => current.get(it.id) ?? it)];
+      return items.length === g.items.length && items.every((it, i) => it === g.items[i]) ? g : { ...g, items, count: items.length };
+    });
+  }, [rows]);
   const correspondents = useMemo(() => cumItems.map((it) => it.from), [cumItems]);
   const selfNotes = useSelfNotes(clientId, selfAddresses[0] ?? "", cumItems.length > 0);
 
@@ -915,6 +936,14 @@ export default function MailPage() {
         if (reqId === reqRef.current) setThread(t);
       };
       let partial = false;
+      // Lien direct, app fermée : Gmail répond avant que le coffre soit prêt ; sans lui, seul le miroir a le fil.
+      if (hasWorkerBackend() && !isWorkerReady() && !(navigator.onLine && hasGmailToken(clientId))) {
+        await new Promise((r) => {
+          window.addEventListener("supernote:vault-ready", r, { once: true });
+          window.setTimeout(r, WORKER_BOOT_WAIT_MS);
+        });
+        if (reqId !== reqRef.current) return;
+      }
       try {
         show(
           await ensureThread(clientId, accountId, threadId, {
@@ -1994,6 +2023,7 @@ export default function MailPage() {
       try {
         await deleteLabel(clientId, id);
         removeLabel(id);
+        setSelectedGroup((g) => (g?.key.replace(/#star$/, "") === `label:${id}` ? null : g));
         void loadList(query);
       } catch (err) {
         labelError("Suppression du label échouée", err);
@@ -2082,7 +2112,6 @@ export default function MailPage() {
   }, [connected, clientId, loadTodoLabels, loadList, query]);
 
   // ── Réponse envoyée : re-fetch fil + liste ─────────────────────────────────
-  // Pas de loadList : il vide la sélection, le fil se fermait puis se rouvrait vide à chaque envoi.
   // shortcut: refreshList relit la boîte de réception, d'où le garde idle ; une liste de recherche garde sa ligne d'avant jusqu'à la prochaine recherche.
   const handleReplied = useCallback((sentIn: string | undefined) => {
     if (refreshStateRef.current.idle) void refreshList();
@@ -2176,7 +2205,7 @@ export default function MailPage() {
         setRemoteSearch(false);
         if (query !== DEFAULT_MAIL_QUERY) {
           setQuery(DEFAULT_MAIL_QUERY);
-          void loadList(DEFAULT_MAIL_QUERY);
+          loadView(DEFAULT_MAIL_QUERY);
         } else {
           // La boîte se re-dérive des items déjà chargés ; cet appel écarte une recherche encore en vol.
           void searchLocal("");
@@ -2191,7 +2220,7 @@ export default function MailPage() {
         });
       }, 120);
     },
-    [query, loadList, searchLocal],
+    [query, loadView, searchLocal],
   );
 
   const submitSearch = useCallback(
@@ -2203,7 +2232,7 @@ export default function MailPage() {
         setLocalCount(null);
         setRemoteSearch(false);
         setQuery(DEFAULT_MAIL_QUERY);
-        void loadList(DEFAULT_MAIL_QUERY);
+        loadView(DEFAULT_MAIL_QUERY);
         return;
       }
       if (!mailFolderOf(q)) pushSearchHistory(q);
@@ -2211,9 +2240,9 @@ export default function MailPage() {
       setRemoteSearch(true);
       setLocalCount(0);
       setQuery(q);
-      void loadList(q);
+      loadView(q);
     },
-    [loadList],
+    [loadView],
   );
 
   const clearSearch = useCallback(() => {
@@ -2221,8 +2250,8 @@ export default function MailPage() {
     setLocalCount(null);
     setRemoteSearch(false);
     setQuery(DEFAULT_MAIL_QUERY);
-    void loadList(DEFAULT_MAIL_QUERY);
-  }, [loadList]);
+    loadView(DEFAULT_MAIL_QUERY);
+  }, [loadView]);
 
   const openFolder = useCallback(
     (q: string) => {
@@ -2396,6 +2425,7 @@ export default function MailPage() {
       },
       close: () => {
         if (dossier && columns.floating && columns.dossierOpen) columns.closeDossier();
+        else if (selectedThreadIds.size > 0) clearSelection();
         else if (selectedThreadId) closeThread();
         else if (selectedGroup) setSelectedGroup(null);
       },
