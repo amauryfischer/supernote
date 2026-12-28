@@ -367,9 +367,9 @@ export function buildMailRoutes(
    * confirmés que depuis le départ de la lecture (`readAt`, rendu par `mail.getState`). Sans quoi une lecture
    * partie avant un geste l'effacerait.
    */
-  const withLocalChanges = (accountId: string, threadId: string, labelIds: string[], readAt = Infinity): string[] => {
+  const withLocalChanges = (accountId: string, threadId: string, labelIds: string[], readAt = Infinity, withQueue = true): string[] => {
     const passed = passedChanges.filter((c) => c.threadId === threadId && c.accountId === accountId && c.at > readAt);
-    const queued = rows(db.exec(
+    const queued = !withQueue ? [] : rows(db.exec(
       `SELECT payloadJson FROM mail_outbox WHERE accountId = ? AND threadId = ? AND status != 'failed' ORDER BY createdAt ASC`,
       [accountId, threadId],
     )).map((r) => parseFields(r["payloadJson"]) as LabelChange);
@@ -377,15 +377,15 @@ export function buildMailRoutes(
   };
 
   /** Un fil rejoué n'est plus celui que Gmail a rendu : sans version, la prochaine passe le relit au lieu de le croire à jour. */
-  const replayed = <T extends { id: string; labelIds?: string[]; historyId?: string }>(accountId: string, t: T, readAt?: number): T => {
+  const replayed = <T extends { id: string; labelIds?: string[]; historyId?: string }>(accountId: string, t: T, readAt?: number, withQueue?: boolean): T => {
     const read = t.labelIds ?? [];
-    const labelIds = withLocalChanges(accountId, t.id, read, readAt);
+    const labelIds = withLocalChanges(accountId, t.id, read, readAt, withQueue);
     return labelIds.join() === read.join() ? t : { ...t, labelIds, historyId: undefined };
   };
 
   /** Un geste d'ici remet-il en boîte ce fil que Gmail dit sorti ? */
-  const putBackHere = (accountId: string, threadId: string, readAt?: number): boolean =>
-    withLocalChanges(accountId, threadId, [], readAt).includes("INBOX");
+  const putBackHere = (accountId: string, threadId: string, readAt?: number, withQueue?: boolean): boolean =>
+    withLocalChanges(accountId, threadId, [], readAt, withQueue).includes("INBOX");
 
   const isHistoryId = (v: unknown): v is string => typeof v === "string" && /^\d+$/.test(v);
 
@@ -891,9 +891,9 @@ export function buildMailRoutes(
     });
 
     // Fils avant curseur : un appareil qui adopte le curseur a déjà reçu les fils.
-    // Ce que Gmail a rendu, tel quel : un geste qu'il n'a pas encore accepté ne regarde que cet appareil.
+    // Gestes confirmés depuis la lecture compris ; ceux que Gmail n'a pas encore acceptés ne regardent que cet appareil.
     runInTransaction(db, () => {
-      for (const t of threads ?? []) {
+      for (const t of (threads ?? []).map((read) => replayed(accountId, read, readAt, false))) {
         upsertEmailAiCacheEntity(accountId, t.id, {
           eac_subject: t.subject ?? "",
           eac_from_name: t.from?.name ?? "",
@@ -906,7 +906,9 @@ export function buildMailRoutes(
           eac_thread_history_id: t.historyId ?? "",
         });
       }
-      for (const id of removeThreadIds ?? []) deleteSystemEntity(EMAIL_AI_CACHE_TYPE_ID, emailAiCacheEntityId(accountId, id));
+      for (const id of removeThreadIds ?? []) {
+        if (!putBackHere(accountId, id, readAt, false)) deleteSystemEntity(EMAIL_AI_CACHE_TYPE_ID, emailAiCacheEntityId(accountId, id));
+      }
       const state: Record<string, unknown> = {};
       if (historyId) state["eac_history_id"] = historyId;
       if (markFullSync) state["eac_full_sync_at"] = Date.now();

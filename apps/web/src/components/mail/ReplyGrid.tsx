@@ -12,9 +12,47 @@
  */
 
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { flushSync } from "react-dom";
 import { Check, ListChecks, PencilSimple, X } from "@phosphor-icons/react";
 import { Button, Tooltip } from "@supernote/ui";
+import { heldText } from "@/components/command/HeldKeys";
 import { answerOf, isDateQuestion, laterAnswer, slotAnswer, slotLabel } from "@/lib/mail-parapheur";
+
+/** Silence qui sépare deux touches d'un même mot (« non ») de deux réponses (n, puis o). */
+const WORD_MS = 400;
+
+const MODIFIERS = new Set(["Shift", "Control", "Alt", "AltGraph", "Meta", "CapsLock"]);
+
+/** Le champ a pris la suite de la grille : la fin exacte du mot choisi n'y entre pas, tout autre texte y entre en entier. */
+function swallowRest(rest: string, at: number) {
+  let typed = "";
+  let timer: number | undefined;
+  const stop = () => {
+    window.clearTimeout(timer);
+    document.removeEventListener("keydown", onKey, true);
+    document.removeEventListener("pointerdown", stop, true);
+    if (typed && document.activeElement instanceof HTMLTextAreaElement) document.execCommand("insertText", false, typed);
+  };
+  const onKey = (e: globalThis.KeyboardEvent) => {
+    if (MODIFIERS.has(e.key)) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || e.timeStamp - at > WORD_MS || e.key.toLowerCase() !== rest[typed.length]) {
+      stop();
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    typed += e.key;
+    at = e.timeStamp;
+    window.clearTimeout(timer);
+    if (typed.length < rest.length) timer = window.setTimeout(stop, WORD_MS);
+    else {
+      typed = "";
+      stop();
+    }
+  };
+  document.addEventListener("keydown", onKey, true);
+  document.addEventListener("pointerdown", stop, true);
+}
 
 export interface ReplyGridHandle {
   /** Focalise la première question sans réponse (ou la première). */
@@ -23,6 +61,8 @@ export interface ReplyGridHandle {
 
 interface Choice {
   key: string;
+  /** Le choix tapé en toutes lettres. */
+  word: string;
   label: string;
   answer: string;
   hint: string;
@@ -37,8 +77,8 @@ export const ReplyGrid = forwardRef<
     /** Créneaux libres de l'agenda ; vide sans agenda connecté. */
     slots: readonly Date[];
     onAnswer: (index: number, answer: string, opts: { edit: boolean }) => void;
-    /** Retour au texte libre (Échap, fin de la grille). */
-    onDone: () => void;
+    /** Retour au texte libre (Échap, fin de la grille), avec ce qui a déjà été tapé pour lui. */
+    onDone: (typed?: string) => void;
     onSend: () => void;
     onDismiss: () => void;
     isMobile: boolean;
@@ -59,57 +99,121 @@ export const ReplyGrid = forwardRef<
 
   const focusRow = (i: number) => {
     setActive(i);
-    requestAnimationFrame(() => rowsRef.current[i]?.focus());
+    rowsRef.current[i]?.focus();
   };
 
-  useImperativeHandle(ref, () => ({ focus: () => focusRow(firstOpen()) }));
+  useImperativeHandle(ref, () => ({
+    focus: () => {
+      const typed = heldText() ?? "";
+      focusRow(firstOpen());
+      // Rejouée touche par touche : les premières lettres peuvent répondre, la suite aller au texte.
+      if (typed)
+        queueMicrotask(() => {
+          for (const key of typed) {
+            const e = new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+            flushSync(() => document.activeElement?.dispatchEvent(e));
+            if (!e.defaultPrevented) document.execCommand("insertText", false, key);
+          }
+        });
+    },
+  }));
 
   const choicesFor = (q: string): Choice[] => [
-    { key: "o", label: "Oui", answer: "Oui.", hint: "o" },
-    { key: "n", label: "Non", answer: "Non.", hint: "n" },
-    { key: "l", label: "Plus tard", answer: laterAnswer(form), hint: "l" },
+    { key: "o", word: "oui", label: "Oui", answer: "Oui.", hint: "o" },
+    { key: "n", word: "non", label: "Non", answer: "Non.", hint: "n" },
+    { key: "l", word: "plus tard", label: "Plus tard", answer: laterAnswer(form), hint: "l" },
     ...(isDateQuestion(q)
-      ? slots.map((d, k) => ({ key: String(k + 1), label: slotLabel(d), answer: slotAnswer(d, form), hint: String(k + 1) }))
+      ? slots.map((d, k) => ({ key: String(k + 1), word: String(k + 1), label: slotLabel(d), answer: slotAnswer(d, form), hint: String(k + 1) }))
       : []),
   ];
 
   /** Après une réponse : la question suivante encore ouverte, sinon le texte libre. */
-  const advance = (from: number) => {
+  const advance = (from: number, rest: string, at: number) => {
     const open = (i: number) => i !== from && !answers[i];
     const next = questions.findIndex((_, i) => i > from && open(i));
     const wrap = next >= 0 ? next : questions.findIndex((_, i) => open(i));
+    held.current = { typed: "", rest, at };
     if (wrap >= 0) focusRow(wrap);
     // Sur téléphone, le clavier ne s'ouvre pas tout seul : on envoie souvent sans rien ajouter.
-    else if (!isMobile) onDone();
+    else if (!isMobile) {
+      onDone();
+      if (rest) swallowRest(rest, at);
+    }
   };
 
-  const pick = (i: number, c: Choice) => {
+  const pick = (i: number, c: Choice, rest = "", at = 0) => {
     onAnswer(i, c.answer, { edit: false });
-    advance(i);
+    advance(i, rest, at);
   };
   const write = (i: number) => onAnswer(i, "", { edit: true });
 
-  const onKeyDown = (i: number, e: KeyboardEvent<HTMLLIElement>) => {
-    if (e.nativeEvent.isComposing) return;
-    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-      e.preventDefault();
-      e.stopPropagation();
-      onSend();
+  /** Lettres en attente : fin du mot qui vient de répondre (`rest`), ou début d'un autre. `pending` : choix qu'un silence confirme. */
+  const held = useRef<{ typed: string; rest: string; at: number; timer?: number; pending?: Choice }>({ typed: "", rest: "", at: 0 });
+  useEffect(() => () => window.clearTimeout(held.current.timer), []);
+  const live = useRef({ active, pick });
+  live.current = { active, pick };
+
+  const hold = (typed: string, rest: string, pending?: Choice) => {
+    held.current = { typed, rest, at: held.current.at, pending };
+    if (pending) held.current.timer = window.setTimeout(() => live.current.pick(live.current.active, pending, restOf(pending), performance.now()), WORD_MS);
+  };
+  const restOf = (c: Choice) => c.word.slice(c.word.indexOf(c.key) + 1);
+
+  const type = (ch: string, shift: boolean, now: number) => {
+    const { typed: before, rest, at, pending } = held.current;
+    const key = ch.toLowerCase();
+    const typed = before + ch;
+    const word = typed.trimStart().toLowerCase();
+    const choices = choicesFor(questions[active]!);
+    const choice = choices.find((c) => c.key === word);
+    if (key === rest[before.length] && (before || !choice || now - at < WORD_MS)) {
+      if (typed.length === rest.length) hold("", "");
+      else hold(typed, rest, choice);
       return;
     }
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
-    const key = e.key.toLowerCase();
-    const choice = choicesFor(questions[i]!).find((c) => c.key === key);
+    const prefix = choices.some((c) => c.word.startsWith(word));
+    const whole = choices.find((c) => c.word === word);
+    if (choice && (!before || !prefix)) pick(active, choice, restOf(choice), now);
+    else if (whole) pick(active, whole);
+    else if (prefix) hold(typed, "", choice);
+    else if (pending && before.length === 1 && choices.some((c) => c.key === key)) {
+      // « n », « o », « l » à la suite : trois réponses, et non un mot.
+      flushSync(() => pick(active, pending));
+      const e = new window.KeyboardEvent("keydown", { key: ch, bubbles: true, cancelable: true });
+      document.activeElement?.dispatchEvent(e);
+      if (!e.defaultPrevented) document.execCommand("insertText", false, ch);
+    } else if (!before && !shift && key === "e") write(active);
+    else if (!before && !shift && key === "j") move(1);
+    else if (!before && !shift && key === "k") move(-1);
+    else {
+      hold("", "");
+      onDone(typed);
+    }
+  };
+
+  const move = (step: number) => {
+    hold("", "");
+    if (questions[active + step] !== undefined) focusRow(active + step);
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLLIElement>) => {
+    if (e.nativeEvent.isComposing || MODIFIERS.has(e.key)) return;
+    const send = (e.metaKey || e.ctrlKey) && e.key === "Enter";
+    if ((e.metaKey || e.ctrlKey || e.altKey) && !send) return;
+    window.clearTimeout(held.current.timer);
+    const { typed, pending } = held.current;
+    const printable = e.key.length === 1;
     let handled = true;
-    if (choice) pick(i, choice);
-    else if (key === "e" || key === "enter") write(i);
-    else if (key === "arrowdown" || key === "j" || (key === "tab" && !e.shiftKey)) {
-      if (i + 1 < questions.length) focusRow(i + 1);
-      else if (key === "tab") onDone();
-    } else if (key === "arrowup" || key === "k" || (key === "tab" && e.shiftKey)) {
-      if (i > 0) focusRow(i - 1);
-    } else if (key === "escape") onDone();
-    else handled = key.length === 1; // une lettre perdue ne doit pas déclencher un raccourci de la boîte
+    if (printable) type(e.key, e.shiftKey, e.timeStamp);
+    else if (pending) pick(active, pending);
+    else if (send) onSend();
+    else if (e.key === "Enter") write(active);
+    else if (e.key === "ArrowDown") move(1);
+    else if (e.key === "ArrowUp") move(-1);
+    else if (e.key === "Tab" && (e.shiftKey || active + 1 < questions.length)) move(e.shiftKey ? -1 : 1);
+    else if (e.key === "Tab" || e.key === "Escape") onDone(typed);
+    else handled = false;
+    if (!printable) hold("", "");
     if (handled) {
       e.preventDefault();
       e.stopPropagation();
@@ -159,7 +263,7 @@ export const ReplyGrid = forwardRef<
               aria-label={`Question ${i + 1} : ${q}${answer ? ` — réponse : ${answer}` : ""}`}
               aria-current={isActive ? "true" : undefined}
               data-answered={answer ? "true" : undefined}
-              onKeyDown={(e) => onKeyDown(i, e)}
+              onKeyDown={onKeyDown}
               onFocus={() => setActive(i)}
               onClick={() => {
                 if (!isActive) focusRow(i);
