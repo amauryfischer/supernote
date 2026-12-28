@@ -86,13 +86,13 @@ export class TwinError extends Error {
 
 const added = async (send: Send, list: () => Promise<string[]>) => (await list()).filter((k) => !send.known.includes(k)).at(-1) ?? null;
 
-/** À appeler sous `sendLock`, une fois `settleLeft` écoulé. Rend ce que l'envoi a créé, à clore par `finishSend` ; sinon l'oublie. */
+/** À appeler sous `sendLock`. Rend ce que l'envoi a créé, à clore par `finishSend` ; sinon l'oublie. */
 export async function dropSend(slot: string, list: () => Promise<string[]>): Promise<string | null> {
   const send = load(slot);
   if (!send) return null;
   const key =
     send.key ??
-    (await added(send, list).catch((err: unknown) => {
+    (await settle(send, list).catch((err: unknown) => {
       // Epic disparu ou devenu inaccessible : la réponse ne changera plus, l'envoi doit pouvoir s'oublier.
       if (err instanceof NumeriskError && !err.uncertain && !["offline", "auth", "rate"].includes(err.kind)) return null;
       throw err;
