@@ -8,7 +8,7 @@
 import type { Database } from "./sqlite-adapter";
 import type { RouteHandler, RouterLifecycleHooks } from "./worker-router";
 import { row, rows, runInTransaction, type SqlRow } from "./sql";
-import { COOLING_MARK_TYPE_ID, EMAIL_AI_CACHE_TYPE_ID, MAIL_ANNOTATION_TYPE_ID, MAIL_COMMITMENT_TYPE_ID, MAIL_RETURN_TYPE_ID } from "./seed-default-types";
+import { EMAIL_AI_CACHE_TYPE_ID, MAIL_ANNOTATION_TYPE_ID, MAIL_COMMITMENT_TYPE_ID, MAIL_TICKET_TYPE_ID, MAIL_RETURN_TYPE_ID } from "./seed-default-types";
 import { nextTs, now, tombstoneAdd } from "./entity-helpers";
 
 /** Helpers du miroir mail dont `sync.applyOps` a besoin pour répercuter les ops reçues. */
@@ -643,6 +643,25 @@ export function buildMailRoutes(
     return { ok: true };
   };
 
+  const mailSetTicketLink = async (input: unknown): Promise<unknown> => {
+    const { accountId, threadId, key, ...rest } = input as { accountId: string; threadId: string; key: string } & Partial<
+      Record<"title" | "state" | "column" | "assignee" | "subject", string>
+    > & { off?: boolean };
+    if (!accountId || !threadId || !key) return { ok: false };
+    const patch = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined).map(([k, v]) => [`mt_${k}`, v]));
+    const slug = `${accountId.replace(/[^a-zA-Z0-9]/g, "_")}_${threadId}_${key}`;
+    upsertSystemEntity(
+      {
+        typeId: MAIL_TICKET_TYPE_ID,
+        entityId: `mt_${slug}`,
+        filePath: `@system/mail-tickets/${slug}`,
+        base: { mt_thread_id: threadId, mt_account_email: accountId, mt_key: key, mt_at: Date.now() },
+      },
+      patch,
+    );
+    return { ok: true };
+  };
+
   const mailSetReturn = async (input: unknown): Promise<unknown> => {
     const { accountId, kind, threadId, until, subject = "", from = "", messageCount = 0 } = input as {
       accountId: string; kind: "snooze" | "followup"; threadId: string; until: number | null;
@@ -665,19 +684,6 @@ export function buildMailRoutes(
       // Le serveur ignore une échéance trop lourde.
       { mr_until: until, mr_subject: subject.slice(0, 500), mr_from: from.slice(0, 200), mr_message_count: messageCount, mr_at: Date.now() },
     );
-    return { ok: true };
-  };
-
-  const mailSetCoolingMarks = async (input: unknown): Promise<unknown> => {
-    const { marks } = input as { marks: Array<{ ref: string; at: number }> };
-    for (const { ref, at } of marks ?? []) {
-      if (!ref || !Number.isFinite(at)) continue;
-      const safe = ref.replace(/[^a-zA-Z0-9_-]/g, "_");
-      upsertSystemEntity(
-        { typeId: COOLING_MARK_TYPE_ID, entityId: `cm_${safe}`, filePath: `@system/cooling/${safe}`, base: { cm_ref: ref } },
-        { cm_at: at },
-      );
-    }
     return { ok: true };
   };
 
@@ -1089,8 +1095,8 @@ export function buildMailRoutes(
       "mail.setAiSummary": mailSetAiSummary,
       "mail.setCommitments": mailSetCommitments,
       "mail.setAnnotation": mailSetAnnotation,
+      "mail.setTicketLink": mailSetTicketLink,
       "mail.setReturn": mailSetReturn,
-      "mail.setCoolingMarks": mailSetCoolingMarks,
       "mail.getAiCache": mailGetAiCache,
       "mail.syncUpsert": mailSyncUpsert,
       "mail.applyLocalMutation": mailApplyLocalMutation,

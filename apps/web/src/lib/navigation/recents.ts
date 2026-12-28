@@ -20,6 +20,9 @@ const MAX_ENTRIES = 40;
 
 const DAY_MS = 86_400_000;
 
+/** Pages retirées : leur ancienne visite ne se propose plus dans la palette. */
+const RETIRED_HREFS: readonly string[] = ["/feu-de-camp", "/tunnel"];
+
 export interface RecentEntry {
   /** Route this entry navigates to (upsert key). */
   href: string;
@@ -50,7 +53,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function sanitize(raw: unknown): RecentEntry | null {
   if (!isRecord(raw)) return null;
   const { href, title, entityId, typeId, lastVisitedAt, visitCount } = raw;
-  if (typeof href !== "string" || !href) return null;
+  if (typeof href !== "string" || !href || RETIRED_HREFS.includes(href)) return null;
   if (typeof title !== "string") return null;
   return {
     href,

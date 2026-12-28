@@ -17,8 +17,7 @@ import {
   Folder,
   Keyboard,
   type Icon as PhosphorIcon,
-  Fire,
-  Spiral,
+  Kanban,
 } from "@phosphor-icons/react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
@@ -54,8 +53,7 @@ const ICON_MAP: Record<string, PhosphorIcon> = {
   "zap": Lightning,
   "book-open": BookOpen,
   keyboard: Keyboard,
-  fire: Fire,
-  spiral: Spiral,
+  kanban: Kanban,
 };
 
 function CommandIcon({ name, size = 15 }: { name?: string; size?: number }) {

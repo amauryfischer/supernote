@@ -29,10 +29,10 @@ import {
   SetCommitmentsOutput,
   SetAnnotationInput,
   SetAnnotationOutput,
+  SetTicketLinkInput,
+  SetTicketLinkOutput,
   SetReturnInput,
   SetReturnOutput,
-  SetCoolingMarksInput,
-  SetCoolingMarksOutput,
   GetAiCacheInput,
   GetAiCacheOutput,
 } from "../schemas/mail.js";
@@ -159,20 +159,20 @@ export const mailRouter = router({
       throw notImplemented("mail.setAnnotation");
     }),
 
+  /** Link a thread to a Numérisk ticket, or refresh its last known state (mail_ticket entity, synced). */
+  setTicketLink: publicProcedure
+    .input(SetTicketLinkInput)
+    .output(SetTicketLinkOutput)
+    .mutation(() => {
+      throw notImplemented("mail.setTicketLink");
+    }),
+
   /** Set or clear the due date of a snoozed / followed-up thread (mail_return entity, synced). */
   setReturn: publicProcedure
     .input(SetReturnInput)
     .output(SetReturnOutput)
     .mutation(() => {
       throw notImplemented("mail.setReturn");
-    }),
-
-  /** Upsert cooling marks (cooling_mark entities, synced, no file). */
-  setCoolingMarks: publicProcedure
-    .input(SetCoolingMarksInput)
-    .output(SetCoolingMarksOutput)
-    .mutation(() => {
-      throw notImplemented("mail.setCoolingMarks");
     }),
 
   /** Bulk read AI classification + summary for a set of threads. */

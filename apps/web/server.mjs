@@ -141,10 +141,21 @@ function send(res, status, body, headers = {}) {
   res.end(body);
 }
 
+// Relais Numérisk : toujours monté, il répond « non activé » sans NUMERISK_OAUTH_CLIENT_ID.
+let numeriskBackend = { handle: () => false };
+try {
+  const { createNumeriskBackend } = await import("./numerisk-backend.mjs");
+  numeriskBackend = createNumeriskBackend();
+} catch (err) {
+  console.error("[server] numerisk backend failed to load (static serving continues):", err);
+}
+
 const server = createServer(async (req, res) => {
   try {
     // Titre d'une URL collée : sans état ni base, toujours monté.
     if ((req.url ?? "").startsWith("/api/unfurl") && (await handleUnfurl(req, res))) return;
+
+    if (await numeriskBackend.handle(req, res)) return;
 
     // Realtime sync routes (+ /admin) take precedence over static serving.
     if (syncBackend.enabled) {

@@ -26,7 +26,11 @@ import {
   CheckSquare,
   WarningOctagon,
   Tray,
+  Kanban,
 } from "@phosphor-icons/react";
+import { useSettings } from "@/components/settings/SettingsContext";
+import { openTicketPanel } from "@/lib/numerisk/panel";
+import { useNumerisk } from "@/lib/numerisk/session";
 import { isUnsureTally, subjectTally } from "@/lib/mail-tour";
 import type { TriageAction } from "@/lib/mail-triage";
 import type { ThreadListItem } from "@/lib/gmail";
@@ -98,6 +102,8 @@ export function MailRowSheet({
   onNewSubject,
   onAddToSubject,
 }: MailRowSheetProps) {
+  const numerisk = useNumerisk().enabled;
+  const { connectedEmail } = useSettings().settings.gmail;
   const unread = item?.labelIds.includes("UNREAD") ?? false;
   const starred = item?.labelIds.includes("STARRED") ?? false;
 
@@ -141,6 +147,13 @@ export function MailRowSheet({
             label="Label"
             onPress={run(() => onLabel(item.id))}
           />
+          {numerisk && connectedEmail && (
+            <SheetAction
+              icon={<Kanban size={18} />}
+              label="Ticket Numérisk"
+              onPress={run(() => openTicketPanel({ thread: { accountId: connectedEmail, threadId: item.id, subject: item.subject } }))}
+            />
+          )}
           <SheetAction
             icon={<CheckSquare size={18} />}
             label="Sélectionner plusieurs"

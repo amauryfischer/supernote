@@ -97,6 +97,9 @@ export const router: any = createBrowserRouter([
       // invitée du partage par lien), servi en priorité par le serveur pour
       // toute requête sans extension sur ce chemin exact.
       { path: "partage", lazy: lazyPage(() => import("./app/share/page")) },
+      // ── Projets (Numérisk) ────────────────────────────────────────────
+      { path: "projets", lazy: lazyPage(() => import("./app/projets/page")) },
+      { path: "numerisk/callback", lazy: lazyPage(() => import("./app/projets/callback/page")) },
       { path: "agenda", lazy: lazyPage(() => import("./app/agenda/page")) },
       { path: "carte", lazy: lazyPage(() => import("./app/carte/page")) },
 
@@ -105,8 +108,6 @@ export const router: any = createBrowserRouter([
 
       // ── Habitudes (jardin de pixels) ──────────────────────────────────
       { path: "habits", lazy: lazyPage(() => import("./app/habits/page")) },
-      { path: "feu-de-camp", lazy: lazyPage(() => import("./app/feu-de-camp/page")) },
-      { path: "tunnel", lazy: lazyPage(() => import("./app/mail/page")) },
 
       // ── Contacts ──────────────────────────────────────────────────────
       { path: "contacts", lazy: lazyPage(() => import("./app/contacts/page")) },

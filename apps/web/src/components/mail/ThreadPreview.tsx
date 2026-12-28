@@ -22,7 +22,6 @@ export function ThreadPreview({
   selfEmail,
   summary,
   onClose,
-  tunnel = false,
   error,
   onRetry,
   children,
@@ -33,21 +32,20 @@ export function ThreadPreview({
   /** Résumé IA de la liste ; `undefined` quand l'IA est éteinte (le fil n'aura pas ce bandeau). */
   summary?: string;
   onClose?: () => void;
-  tunnel?: boolean;
   /** Le contenu n'est pas arrivé : le dire sous ce que la liste sait déjà. */
   error?: string | null;
   onRetry: () => void;
   children?: ReactNode;
 }) {
   const isMobile = useIsMobile();
-  const bottomSlot = useMobileBottomBar(isMobile && !tunnel);
+  const bottomSlot = useMobileBottomBar(isMobile);
   const mine = item !== null && classifyBubble(item.from.email, selfEmail) === "mine";
   const tint = item && !mine ? senderTint(item.from.email || item.from.name) : null;
   return (
-    <div className={`flex flex-col gap-2${tunnel ? "" : " min-h-full"}`} aria-busy={!error}>
+    <div className="flex min-h-full flex-col gap-2" aria-busy={!error}>
       {bottomSlot && createPortal(<div className="h-[52px]" />, bottomSlot)}
       <div
-        className={`-mx-4 flex flex-col gap-1.5 border-b px-4 pb-1.5 ${tunnel ? "pt-5" : "pt-1"} max-md:contents`}
+        className="-mx-4 flex flex-col gap-1.5 border-b px-4 pb-1.5 pt-1 max-md:contents"
         style={{ borderColor: "var(--border-subtle)" }}
       >
         <div className="flex min-w-0 items-center gap-1.5 md:mb-1 md:min-h-8">
@@ -65,7 +63,7 @@ export function ThreadPreview({
             </Tooltip>
           )}
           <h2
-            className={`line-clamp-2 min-w-0 flex-1 font-semibold ${tunnel ? "text-[19px] leading-tight tracking-[-0.015em] md:text-[22px]" : "text-base max-md:sr-only md:truncate"}`}
+            className="line-clamp-2 min-w-0 flex-1 text-base font-semibold max-md:sr-only md:truncate"
             style={{ color: "var(--text-primary)" }}
           >
             {title}

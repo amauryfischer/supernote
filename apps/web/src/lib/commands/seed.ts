@@ -1,5 +1,9 @@
 import { NAV_ITEMS } from "@/lib/navigation/catalog";
+import { openTicketPanel } from "@/lib/numerisk/panel";
+import { numeriskConfig } from "@/lib/numerisk/session";
 import type { Command } from "./types";
+
+const numeriskEnabled = () => numeriskConfig()?.enabled ?? false;
 
 export interface SeedCommandDeps {
   /** Navigation SPA (react-router) — évite le reboot worker de window.location. */
@@ -52,6 +56,17 @@ export function buildSeedCommands(deps: SeedCommandDeps): Command[] {
       run: () => navigate("/agenda?new=1"),
     },
 
+    {
+      id: "projets.create",
+      label: "Nouveau ticket Numérisk",
+      description: "Créer un ticket dans un epic de Numérisk",
+      icon: "kanban",
+      group: "creation",
+      keywords: ["ticket", "numerisk", "projet", "epic", "tâche", "dev"],
+      when: numeriskEnabled,
+      run: () => void openTicketPanel({ mode: "create" }),
+    },
+
     // ---- Navigation --------------------------------------------------------
     {
       id: "nav.agenda",
@@ -60,6 +75,24 @@ export function buildSeedCommands(deps: SeedCommandDeps): Command[] {
       group: "navigation",
       keywords: ["agenda", "calendrier", "calendar", "semaine", "aujourd'hui"],
       run: () => navigate("/agenda"),
+    },
+    {
+      id: "nav.projets",
+      label: "Projets : mes tickets",
+      icon: "kanban",
+      group: "navigation",
+      keywords: ["projets", "numerisk", "ticket", "kanban"],
+      when: numeriskEnabled,
+      run: () => navigate("/projets"),
+    },
+    {
+      id: "nav.projets.epics",
+      label: "Projets : epics et user stories",
+      icon: "kanban",
+      group: "navigation",
+      keywords: ["projets", "numerisk", "epic", "user story"],
+      when: numeriskEnabled,
+      run: () => navigate("/projets?vue=epics"),
     },
     {
       id: "nav.notes",
@@ -84,22 +117,6 @@ export function buildSeedCommands(deps: SeedCommandDeps): Command[] {
       group: "navigation",
       keywords: ["habitudes", "habits", "tracker", "pixels", "streak"],
       run: () => navigate("/habits"),
-    },
-    {
-      id: "nav.tunnel",
-      label: "Entrer dans le Tunnel",
-      icon: "spiral",
-      group: "navigation",
-      keywords: ["tunnel", "focus", "un par un", "inbox zero"],
-      run: () => navigate("/tunnel"),
-    },
-    {
-      id: "nav.campfire",
-      label: "Aller au Feu de camp",
-      icon: "fire",
-      group: "navigation",
-      keywords: ["feu de camp", "froid", "cendres", "refroidi", "campfire"],
-      run: () => navigate("/feu-de-camp"),
     },
     {
       id: "nav.routines",

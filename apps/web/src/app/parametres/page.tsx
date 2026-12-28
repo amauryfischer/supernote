@@ -15,6 +15,7 @@ import {
   FloppyDisk,
   BookmarkSimple,
   Database,
+  Kanban,
   Table,
   EnvelopeSimple,
 } from "@phosphor-icons/react";
@@ -35,8 +36,10 @@ import {
   GoogleDriveTab,
   GmailTab,
   CodaTab,
+  NumeriskTab,
 } from "@/components/settings";
 import type { SettingsTab } from "@/components/settings";
+import { useNumerisk } from "@/lib/numerisk/session";
 import { useTranslations } from "next-intl";
 
 interface NavItem {
@@ -58,6 +61,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "google-drive", labelKey: "settings.tabs.googleDrive", icon: Database },
   { id: "gmail", labelKey: "settings.tabs.gmail", icon: EnvelopeSimple },
   { id: "coda", labelKey: "settings.tabs.coda", icon: Table },
+  { id: "numerisk", labelKey: "settings.tabs.numerisk", icon: Kanban },
   { id: "about", labelKey: "settings.tabs.about", icon: Info },
 ];
 
@@ -75,27 +79,31 @@ function TabContent({ active, onOpenSync }: { active: SettingsTab; onOpenSync: (
     case "google-drive": return <GoogleDriveTab />;
     case "gmail": return <GmailTab />;
     case "coda": return <CodaTab />;
+    case "numerisk": return <NumeriskTab />;
     case "about": return <AboutTab />;
   }
 }
 
 function SettingsContent() {
   const [params] = useSearchParams();
-  const [activeTab, setActiveTab] = useState<SettingsTab>(() => {
+  const [chosenTab, setActiveTab] = useState<SettingsTab>(() => {
     const wanted = params.get("tab");
     return NAV_ITEMS.find((n) => n.id === wanted)?.id ?? "general";
   });
+  const { enabled } = useNumerisk();
+  const items = NAV_ITEMS.filter((n) => n.id !== "numerisk" || enabled);
+  const activeTab = items.some((n) => n.id === chosenTab) ? chosenTab : "general";
   const { saveSettings, isSaving } = useSettings();
   const t = useTranslations();
   const isMobile = useIsMobile();
 
-  const activeItem = NAV_ITEMS.find((n) => n.id === activeTab)!;
+  const activeItem = items.find((n) => n.id === activeTab)!;
   const ActiveIcon = activeItem.icon;
 
   // Mobile chrome — publish the active section name as the page title
   useMobileTitle(isMobile ? t("settings.title") : null, isMobile ? t(activeItem.labelKey) : null);
   const saveable =
-    activeTab !== "about" && activeTab !== "templates" && activeTab !== "schemas";
+    activeTab !== "about" && activeTab !== "templates" && activeTab !== "schemas" && activeTab !== "numerisk";
   // Sous md, « Enregistrer » monte dans la barre du haut : seul sur sa rangée,
   // il coûtait 60px de hauteur à chaque onglet.
   useMobileHeaderActions(
@@ -116,7 +124,7 @@ function SettingsContent() {
         >
           {t("settings.title")}
         </p>
-        {NAV_ITEMS.map(({ id, labelKey, icon: Icon }) => {
+        {items.map(({ id, labelKey, icon: Icon }) => {
           const isActive = activeTab === id;
           return (
             <Button

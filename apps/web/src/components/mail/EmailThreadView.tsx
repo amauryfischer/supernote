@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, forwardRef, useImperativeHandle, type ReactNode } from "react";
 import { spanLabel } from "@/lib/mail-age";
-import { ArrowSquareOut, Plus, X, PaperPlaneTilt, Quotes, Paperclip, Star, Envelope, ArrowBendUpRight, Sparkle, MagicWand, ArrowsClockwise, CaretUp, DotsThreeVertical, Copy, Image as ImageIcon, SpeakerSlash, UserMinus, UserPlus, WarningCircle, ShareNetwork, ArrowBendUpLeft, ArrowBendDoubleUpLeft, FilePlus, ListChecks, Database, CaretRight, NotePencil, PencilSimple, HighlighterCircle, Snowflake, WarningOctagon } from "@phosphor-icons/react";
+import { ArrowSquareOut, Plus, X, PaperPlaneTilt, Quotes, Paperclip, Star, Envelope, ArrowBendUpRight, Sparkle, MagicWand, ArrowsClockwise, CaretUp, DotsThreeVertical, Copy, Image as ImageIcon, SpeakerSlash, UserMinus, UserPlus, WarningCircle, ShareNetwork, ArrowBendUpLeft, ArrowBendDoubleUpLeft, FilePlus, ListChecks, Database, CaretRight, NotePencil, PencilSimple, HighlighterCircle, Kanban, WarningOctagon } from "@phosphor-icons/react";
 import { ThreadAnnotations, ThreadHighlights, type AnnotationEditing } from "./ThreadAnnotations";
 import { useMailAnnotations } from "./useMailAnnotations";
 import { Spinner, Popover } from "@heroui/react";
@@ -128,6 +128,9 @@ import { useNavigate } from "react-router-dom";
 import { useMobileBottomBar } from "@/components/shell/shell-chrome-context";
 import { LabelPicker } from "./LabelPicker";
 import { shortcutKey } from "@/lib/mail-shortcuts";
+import { MailTickets } from "@/components/projets/MailTickets";
+import { openTicketPanel } from "@/lib/numerisk/panel";
+import { useNumerisk } from "@/lib/numerisk/session";
 import { useKeyboardViewport } from "@/hooks/useKeyboardOpen";
 import { findTextRanges, paintHighlights, selectionWithin, MAIL_MARK } from "@/lib/mail-highlight";
 import { presendWarnings } from "@/lib/mail-presend";
@@ -249,10 +252,6 @@ interface EmailThreadViewProps {
    * désactive le composeur inline au profit d'un lien « Ouvrir dans Gmail ».
    */
   embedded?: boolean;
-  /** Dans le Tunnel : il porte Fait / Pas maintenant, et recouvre la barre du bas mobile (actions gardées dans la vue). */
-  tunnel?: boolean;
-  /** Fil froid (lib/cooling) : la braise du dernier message s'éteint, comme dans la liste. */
-  cold?: boolean;
   /** Appelé après un triage réussi (Done/Archive/Snooze) — l'appelant retire le fil de la liste. */
   onTriaged?: (action: TriageAction) => void;
   /**
@@ -324,8 +323,6 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
       selfEmail,
       enableShortcuts = true,
       embedded = false,
-      tunnel = false,
-      cold = false,
       onTriaged,
       onTriage,
       canTriage,
@@ -353,6 +350,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
     ref,
   ) {
   const { settings } = useSettings();
+  const numerisk = useNumerisk().enabled;
   const clientId = settings.googleDrive.clientId.trim();
   const { toast } = useToast();
   const navigate = useNavigate();
@@ -617,7 +615,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   });
   const isMobile = useIsMobile();
   // Sur téléphone, les actions du fil prennent la place de la nav du bas (au pouce).
-  const bottomSlot = useMobileBottomBar(isMobile && !embedded && !tunnel);
+  const bottomSlot = useMobileBottomBar(isMobile && !embedded);
   const inBottomBar = (node: ReactNode) => (bottomSlot ? createPortal(node, bottomSlot) : node);
   // Mobile, clavier ouvert depuis la réponse : le composeur couvre la zone visible
   // au-dessus du clavier, jusqu'à ce qu'il se referme (pas au blur : un tap sur
@@ -1411,6 +1409,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
     );
   }
   const subject = thread.messages[0]?.subject;
+  const ticketThread = { accountId: selfEmail ?? "", threadId: thread.id, subject: subject ?? "" };
   const firstMsg = thread.messages[0]!;
   const self = (selfEmail ?? "").toLowerCase();
   // Pour l'enrichissement : dernier message du correspondant (pas « moi »).
@@ -1456,7 +1455,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
     // que le composeur de réponse (spacer `flex-1` + sticky ci-dessous) soit
     // poussé EN BAS du panneau même quand le fil est court. En embed (bloc note)
     // : hauteur naturelle, pas de composeur.
-    <div className={`flex flex-col gap-2${embedded || tunnel ? "" : " min-h-full"}`}>
+    <div className={`flex flex-col gap-2${embedded ? "" : " min-h-full"}`}>
       {/* En-tête (sujet + actions + labels) ÉPINGLÉ en haut du panneau dès md.
           Sur téléphone, l'en-tête entier mangerait un tiers de l'écran : il se
           dissout (`contents`) et seule la rangée d'actions reste épinglée.
@@ -1465,7 +1464,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
           passent DERRIÈRE. Pas en embed. */}
       <div
         className={`flex flex-col gap-1.5${
-          embedded ? "" : ` -mx-4 border-b px-4 pb-1.5 ${tunnel ? "pt-5" : "pt-1"} max-md:contents md:sticky md:top-0 md:z-10`
+          embedded ? "" : " -mx-4 border-b px-4 pb-1.5 pt-1 max-md:contents md:sticky md:top-0 md:z-10"
         }`}
         style={
           embedded
@@ -1496,7 +1495,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
             )}
             {annotation?.title || subject ? (
               <h2
-                className={`line-clamp-2 min-w-0 flex-1 font-semibold ${tunnel ? "text-[19px] leading-tight tracking-[-0.015em] md:text-[22px]" : "text-base md:truncate"}${bottomSlot ? " max-md:sr-only" : ""}`}
+                className={`line-clamp-2 min-w-0 flex-1 text-base font-semibold md:truncate${bottomSlot ? " max-md:sr-only" : ""}`}
                 style={{ color: "var(--text-primary)" }}
               >
                 {annotation?.title || subject}
@@ -1560,7 +1559,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
                 </Button>
               </Tooltip>
             )}
-            {clientId && !tunnel && (
+            {clientId && (
               <TriageBar clientId={clientId} threadId={thread.id} onTriaged={onTriaged} onTriage={onTriage} can={can} />
             )}
             {!embedded && (
@@ -1958,6 +1957,21 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
               Label
             </Button>
           </Tooltip>
+          {numerisk && !embedded && selfEmail && (
+            <Tooltip content={`Lier ou créer un ticket Numérisk (${shortcutKey("ticket")})`}>
+              <Button
+                variant="ghost"
+                size="icon"
+                onPress={() => openTicketPanel({ thread: ticketThread })}
+                aria-label={`Lier ou créer un ticket Numérisk (touche ${shortcutKey("ticket")})`}
+                className="flex h-5 min-h-5 w-auto min-w-0 items-center justify-center gap-1 rounded-full px-2 text-[11px] max-md:h-8 max-md:min-h-8"
+                style={{ border: "1px dashed var(--border)", color: "var(--text-muted)" }}
+              >
+                <Plus size={11} weight="bold" />
+                Ticket
+              </Button>
+            </Tooltip>
+          )}
         </div>
 
       </div>
@@ -1970,6 +1984,15 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
           annotation={annotation}
           editing={annotationEditing}
           onEditingChange={setAnnotationEditing}
+        />
+      )}
+
+      {!embedded && selfEmail && (
+        <MailTickets
+          accountId={selfEmail}
+          thread={thread}
+          subject={subject ?? ""}
+          onArchive={can("archive") ? () => triageFromMenu("archive") : undefined}
         />
       )}
 
@@ -2077,8 +2100,8 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
         forwardNotes={(id) => forwardsById.get(id)?.map((f) => forwardLabel(f, selfEmail))}
         highlights={annotation?.highlights}
         onHighlight={!embedded && selfEmail ? addHighlight : undefined}
+        onTicket={numerisk && !embedded && selfEmail ? (text) => openTicketPanel({ thread: ticketThread, selection: text, mode: "create" }) : undefined}
         focus={messageFocus}
-        cold={cold}
       />
 
       {/* Sous le dernier message, près de la réponse : arrivé en différé, il ne décale pas la lecture. */}
@@ -2780,8 +2803,8 @@ function ThreadTrunk({
   forwardNotes,
   highlights = [],
   onHighlight,
+  onTicket,
   focus,
-  cold = false,
 }: {
   messages: EmailMessage[];
   selfEmail: string | undefined;
@@ -2789,9 +2812,9 @@ function ThreadTrunk({
   forwardNotes: (messageId: string) => Array<{ label: string; title: string }> | undefined;
   highlights?: readonly MailHighlight[];
   onHighlight?: (messageId: string, text: string) => void;
+  onTicket?: ((text: string) => void) | undefined;
   /** Saut demandé vers un message (n change à chaque demande, même message compris). */
   focus?: { id: string; n: number } | null;
-  cold?: boolean;
 }) {
   const lastId = messages[messages.length - 1]?.id;
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set(lastId ? [lastId] : []));
@@ -2825,10 +2848,9 @@ function ThreadTrunk({
           </span>
           <span className="flex items-baseline gap-2 text-[11px]">
             <span
-              className="inline-flex items-center gap-1 text-[15px] font-semibold"
+              className="text-[15px] font-semibold"
               style={{ color: lastMine ? "var(--text-secondary)" : "var(--sn-ember-ink)" }}
             >
-              {cold && <Snowflake size={12} weight="bold" className="sn-frost" aria-label="Froid" />}
               {idle || "—"}
             </span>
             {messages.length > 1 &&
@@ -2908,6 +2930,7 @@ function ThreadTrunk({
                   reply={reply}
                   marks={marksOf(m.id)}
                   onHighlight={onHighlight ? (text) => onHighlight(m.id, text) : undefined}
+                  onTicket={onTicket}
                 />
               ) : (
                 <Button
@@ -2962,6 +2985,7 @@ function MessageBubble({
   reply = "",
   marks = "",
   onHighlight,
+  onTicket,
 }: {
   message: EmailMessage;
   kind: BubbleKind;
@@ -2973,6 +2997,8 @@ function MessageBubble({
   /** Passages surlignés de ce message, joints par \u0000. */
   marks?: string;
   onHighlight?: (text: string) => void;
+  /** Crée un ticket Numérisk avec le passage sélectionné. */
+  onTicket?: ((text: string) => void) | undefined;
 }) {
   // Dernière sélection dans ce message. Toucher le bouton efface la sélection avant le clic :
   // on la garde un instant pour qu'il sache encore quoi surligner.
@@ -2980,7 +3006,7 @@ function MessageBubble({
   const clearSelTimer = useRef<number | undefined>(undefined);
   const onSelectText = useCallback((text: string) => {
     window.clearTimeout(clearSelTimer.current);
-    if (text) setSelected(text.slice(0, 500));
+    if (text) setSelected(text);
     else clearSelTimer.current = window.setTimeout(() => setSelected(""), 1500);
   }, []);
   useEffect(() => () => window.clearTimeout(clearSelTimer.current), []);
@@ -3091,12 +3117,30 @@ function MessageBubble({
                   className="sn-hit -my-1 h-6 min-h-6 gap-1 px-1.5 font-sans text-[11px]"
                   style={{ color: "var(--text-primary)" }}
                   onPress={() => {
-                    onHighlight(selected);
+                    onHighlight(selected.slice(0, 500));
                     setSelected("");
                   }}
                 >
                   <HighlighterCircle size={13} aria-hidden />
                   Surligner
+                </Button>
+              </Tooltip>
+            )}
+            {selected && onTicket && (
+              <Tooltip content="Créer un ticket Numérisk avec la sélection">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label="Créer un ticket avec la sélection"
+                  className="sn-hit -my-1 h-6 min-h-6 gap-1 px-1.5 font-sans text-[11px]"
+                  style={{ color: "var(--text-primary)" }}
+                  onPress={() => {
+                    onTicket(selected);
+                    setSelected("");
+                  }}
+                >
+                  <Kanban size={13} aria-hidden />
+                  Ticket
                 </Button>
               </Tooltip>
             )}

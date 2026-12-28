@@ -42,11 +42,11 @@ La boîte mail est l'accueil : `/` et le repli `*` redirigent vers `/mail` par u
 
 `/agenda` (`app/agenda/page.tsx`) : vues jour, semaine, mois, liste, sur le miroir Google Agenda ; `?new=1` ouvre l'éditeur (commande de palette « Nouvel événement »). Le panneau « Aujourd'hui » de `/mail` (`components/agenda/TodayPanel.tsx`) n'y charge pas les checklists des notes, pour ne pas lire toutes les notes sur l'accueil.
 
-`/tunnel` n'a pas de page propre : `app/mail/page.tsx` le rend quand `pathname === "/tunnel"` (plein écran `components/tunnel/Tunnel.tsx`, porté sur `body` en z-50 ; `?mode=campfire&scope=week|all` = passage un par un du feu de camp). `/feu-de-camp` (`app/feu-de-camp/page.tsx`) : liste hebdomadaire de ce qui a refroidi (mails, tâches, notes Inbox), « Laisser mourir » en Cendres ; push du lundi 9 h via la clé `campfire:lundi` du planning push.
+`/projets` (`app/projets/page.tsx`) : mes tickets Numérisk en échéancier et les epics en trames (`components/projets/Trame.tsx`, une maille par ticket) ; `?epic=`, `?ticket=`, et `?vue=epics` sur téléphone. `/numerisk/callback` reçoit le retour OAuth. `TicketPanelHost` (monté dans `RootLayout.tsx`) ouvre le panneau de lien et de création depuis n'importe quelle page via `openTicketPanel`.
 
 ## Les portes de navigation ne protègent rien
 
-`src/lib/navigation/catalog.ts` définit `NavGate`, avec une seule valeur : `routines`. Mail, devenu l'accueil, n'a plus de porte.
+`src/lib/navigation/catalog.ts` définit `NavGate`, avec deux valeurs : `routines` et `numerisk` (identifiant client posé sur le serveur). Mail, devenu l'accueil, n'a plus de porte.
 
 ⚠️ Une porte fermée **masque seulement l'entrée dans la navigation**. La route reste accessible par URL directe, et ni le routeur ni les pages ne relisent le drapeau. N'appuie jamais une logique de permission dessus.
 

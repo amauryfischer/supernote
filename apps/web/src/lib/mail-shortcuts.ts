@@ -46,6 +46,8 @@ export type MailActionId =
   | "todoDelegate"
   | "todoEliminate"
   | "toTask"
+  | "ticket"
+  | "ticketDone"
   | "select"
   | "selectAll"
   | "rowMenu"
@@ -308,6 +310,23 @@ export const MAIL_SHORTCUTS: MailBinding[] = [
     keys: [["z"]],
     display: "z",
     label: "Annuler la dernière action",
+    group: "Triage",
+    contexts: ALL,
+  },
+
+  {
+    id: "ticket",
+    keys: [["b"]],
+    display: "b",
+    label: "Ticket Numérisk : lier ou créer",
+    group: "Triage",
+    contexts: ALL,
+  },
+  {
+    id: "ticketDone",
+    keys: [["y"]],
+    display: "y",
+    label: "Ticket Numérisk : terminer (puis ↵)",
     group: "Triage",
     contexts: ALL,
   },
