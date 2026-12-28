@@ -127,11 +127,14 @@ export function setPrefs(patch: Partial<TablePrefs>) {
   listeners.forEach((l) => l());
 }
 
-export const usePrefs = () =>
-  useSyncExternalStore((cb) => {
-    listeners.add(cb);
-    return () => void listeners.delete(cb);
-  }, snapshot);
+const listen = (cb: () => void) => {
+  listeners.add(cb);
+  return () => void listeners.delete(cb);
+};
+export const usePrefs = () => useSyncExternalStore(listen, snapshot);
+
+/** Seule, pour que la page ne se redessine pas à chaque lettre cherchée. */
+export const usePageView = () => useSyncExternalStore(listen, () => snapshot().view);
 
 export const filterCount = (p: TablePrefs) =>
   [p.owners, p.statuses, p.priorities, p.urgencies].filter((l) => l.length).length + Number(p.late);
@@ -230,7 +233,7 @@ export function buildRows(rows: readonly EpicItem[], epics: readonly EpicItem[],
   return poles.flatMap((pole): Row[] => {
     const inPole = rows.filter((e) => poleOf(e) === pole);
     const closed = poles.length > 1 && p.closedGroups.includes(pole);
-    const head: Row[] = poles.length > 1 ? [{ kind: "pole", id: pole, label: pole, count: inPole.length, closed }] : [];
+    const head: Row[] = poles.length > 1 ? [{ kind: "pole", id: pole, label: inPole[0]?.pole || pole, count: inPole.length, closed }] : [];
     if (closed) return head;
     return [
       ...head,

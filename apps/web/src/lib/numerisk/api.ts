@@ -45,6 +45,8 @@ export interface EpicItem {
   targetEnd: string;
   driveUrl?: string;
   lastActivity?: string;
+  /** Nom du pôle ; son code est dans la clé. */
+  pole?: string;
   theme?: { id: string; name: string } | null;
   stories?: { done: number; total: number } | null;
   owners: string[];
@@ -140,6 +142,7 @@ function parseEpic(raw: Raw): EpicItem {
     targetEnd: str(raw["targetEnd"]).slice(0, 10),
     driveUrl: maybe(raw, "driveUrl", (v) => (/^https?:\/\//i.test(str(v)) ? str(v) : "")),
     lastActivity: maybe(raw, "lastActivity", (v) => str(v).slice(0, 10)),
+    pole: maybe(raw, "pole", (v) => str(obj(v)["name"])),
     theme: maybe(raw, "theme", (v) => (str(obj(v)["id"]) ? { id: str(obj(v)["id"]), name: str(obj(v)["name"]) } : null)),
     stories: maybe(raw, "stories", (v) => (num(obj(v)["total"]) ? { done: num(obj(v)["done"]), total: num(obj(v)["total"]) } : null)),
     owners: arr(raw["owners"]).map((o) => str(o["name"])),

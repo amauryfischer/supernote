@@ -16,7 +16,7 @@ import { epicKeyOf } from "@/lib/numerisk/api";
 import { openTicketPanel } from "@/lib/numerisk/panel";
 import { useMyTickets } from "@/lib/numerisk/queries";
 import { useNumerisk } from "@/lib/numerisk/session";
-import { setPrefs, usePrefs, type PageView } from "@/lib/numerisk/tableau";
+import { setPrefs, usePageView, type PageView } from "@/lib/numerisk/tableau";
 
 const VIEWS: readonly { id: PageView; label: string }[] = [
   { id: "tableau", label: "Tableau" },
@@ -42,7 +42,7 @@ export default function ProjetsPage() {
   const location = useLocation();
   const [params, setParams] = useSearchParams();
   const [search, setSearch] = useState("");
-  const { view: remembered } = usePrefs();
+  const remembered = usePageView();
   const asked = params.get("vue");
   const view = isView(asked) ? asked : remembered;
   const ticket = params.get("ticket");
