@@ -21,7 +21,7 @@
  * UI : boutons icône-seule (h-9 ≈ 36px hit-target tactile) + `Tooltip` au survol.
  */
 
-import { useCallback, useState, type ReactNode } from "react";
+import { memo, useCallback, useState, type ReactNode } from "react";
 import { CheckCircle, Clock, Trash } from "@phosphor-icons/react";
 import { Tooltip, Button } from "@supernote/ui";
 import {
@@ -47,7 +47,7 @@ export interface TriageBarProps {
   can?: (action: TriageAction) => boolean;
 }
 
-export function TriageBar({ clientId, threadId, onTriaged, onTriage, can = () => true }: TriageBarProps) {
+export const TriageBar = memo(function TriageBar({ clientId, threadId, onTriaged, onTriage, can = () => true }: TriageBarProps) {
   const fb = useActionFeedback();
   // Action dont le bouton porte le retour (chargement, succès, erreur).
   const [target, setTarget] = useState<TriageAction | null>(null);
@@ -154,4 +154,4 @@ export function TriageBar({ clientId, threadId, onTriaged, onTriage, can = () =>
       <SnoozeMenu isOpen={snoozeOpen} onClose={() => setSnoozeOpen(false)} onPick={handleSnooze} />
     </div>
   );
-}
+});

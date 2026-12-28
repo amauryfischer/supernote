@@ -751,7 +751,6 @@ export function ComposeModal({
                   <div className="shrink-0">
                     <ComposerToolbar
                       textareaRef={bodyRef}
-                      value={body}
                       onChange={setBody}
                       trailing={
                         <Tooltip content="Insérer une image">

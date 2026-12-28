@@ -35,7 +35,7 @@ import {
 } from "@/lib/gmail";
 import { parseEmailBody } from "@/lib/email-quote";
 import { senderHue } from "@/lib/mail-avatar";
-import { formatMailDateTime } from "@/lib/mail-date";
+import { formatMailDateTime, formatMailTime } from "@/lib/mail-date";
 import {
   sanitizeEmailHtml,
   extractStyles,
@@ -395,7 +395,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
 
   // Triage depuis le menu « Plus » : via l'outbox de la page (hors ligne,
   // « Annuler ») quand elle est là ; appel Gmail direct dans un bloc de note.
-  const can = (action: TriageAction | "todo") => canTriage?.(action, labelIds) ?? true;
+  const can = useCallback((action: TriageAction | "todo") => canTriage?.(action, labelIds) ?? true, [canTriage, labelIds]);
   const triageFromMenu = (action: "archive" | "spam") => {
     if (onTriage) {
       onTriage(action);
@@ -565,11 +565,40 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   const annotation = useMailAnnotations(selfEmail ?? "").get(thread.id);
   const [annotationEditing, setAnnotationEditing] = useState<AnnotationEditing>(null);
   const [messageFocus, setMessageFocus] = useState<{ id: string; n: number } | null>(null);
-  const addHighlight = (messageId: string, text: string) => {
-    if (!selfEmail) return;
-    const kept = (annotation?.highlights ?? []).filter((h) => !(h.messageId === messageId && h.text === text));
-    void saveAnnotation(selfEmail, thread.id, { highlights: [...kept, { messageId, text }] });
-  };
+  // L'ancienneté affichée avance même quand le fil ne bouge pas.
+  const minute = Math.floor(Date.now() / 60_000);
+  // Gardé d'un rendu à l'autre : chaque lettre de la réponse redessinait tous les messages du fil.
+  const feed = useMemo(() => {
+    const editable = !embedded && selfEmail ? selfEmail : null;
+    return (
+      <ThreadTrunk
+        messages={thread.messages}
+        selfEmail={selfEmail}
+        clientId={clientId}
+        forwardNotes={(id) => forwardsById.get(id)?.map((f) => forwardLabel(f, selfEmail))}
+        highlights={annotation?.highlights}
+        onHighlight={
+          editable
+            ? (messageId, text) => {
+                const kept = (annotation?.highlights ?? []).filter((h) => !(h.messageId === messageId && h.text === text));
+                void saveAnnotation(editable, thread.id, { highlights: [...kept, { messageId, text }] });
+              }
+            : undefined
+        }
+        onTicket={
+          numerisk && editable
+            ? (text) =>
+                openTicketPanel({
+                  thread: { accountId: editable, threadId: thread.id, subject: thread.messages[0]?.subject ?? "" },
+                  selection: text,
+                  mode: "create",
+                })
+            : undefined
+        }
+        focus={messageFocus}
+      />
+    );
+  }, [thread.id, thread.messages, selfEmail, clientId, embedded, numerisk, forwardsById, annotation, messageFocus, minute]);
   const replyFileRef = useRef<HTMLInputElement>(null);
   // Zone de saisie : grandit avec le contenu (auto-resize, plafonné). Les
   // brouillons IA sont gérés par le parent (colonne dédiée) → `loadDraft` y
@@ -1242,7 +1271,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
   };
 
   const openPicker = () => {
-    if (triggerRef.current) setAnchorRect(triggerRef.current.getBoundingClientRect());
+    setAnchorRect(triggerRef.current?.getBoundingClientRect() ?? new DOMRect());
     setPickerOpen(true);
   };
 
@@ -1255,8 +1284,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
       e.preventDefault();
-      if (triggerRef.current) setAnchorRect(triggerRef.current.getBoundingClientRect());
-      setPickerOpen(true);
+      openPicker();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -1979,7 +2007,6 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
     {/* Desktop : la barre de format attend le premier mot, la hauteur reste au message lu. */}
     {!composerCompact && (isMobile || replyBody.trim() !== "") && <ComposerToolbar
       textareaRef={replyTaRef}
-      value={replyBody}
       onChange={setReplyBody}
       trailing={
         <Button
@@ -2332,16 +2359,6 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
       />
     </>
   );
-  const feed: ThreadFeedProps = {
-    messages: thread.messages,
-    selfEmail,
-    clientId,
-    forwardNotes: (id) => forwardsById.get(id)?.map((f) => forwardLabel(f, selfEmail)),
-    highlights: annotation?.highlights,
-    onHighlight: !embedded && selfEmail ? addHighlight : undefined,
-    onTicket: numerisk && !embedded && selfEmail ? (text) => openTicketPanel({ thread: ticketThread, selection: text, mode: "create" }) : undefined,
-    focus: messageFocus,
-  };
 
   return (
     // En pane (non-embed) : on remplit la hauteur du conteneur scrollable pour
@@ -2457,7 +2474,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
           </div>
         )}
         {shareDialog}
-        <div className={`flex-wrap items-center gap-1.5 ${replyOpen ? "hidden" : "flex"}`}>
+        {!replyOpen && <div className="flex flex-wrap items-center gap-1.5">
           {current.map((l) => (
             <span
               key={l.id}
@@ -2525,7 +2542,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
               </Button>
             </Tooltip>
           )}
-        </div>
+        </div>}
 
       </div>
 
@@ -2547,7 +2564,7 @@ export const EmailThreadView = forwardRef<EmailThreadHandle, EmailThreadViewProp
       {summaryBlock}
 
       {tourBlock}
-      <ThreadTrunk {...feed} />
+      {feed}
 
       {afterThread}
 
@@ -2999,7 +3016,7 @@ function ThreadTrunk({ messages, selfEmail, clientId, forwardNotes, highlights, 
                   {/* Sur téléphone la date complète mangeait l'extrait : l'heure seule quand le jour ne change pas. */}
                   <span className="shrink-0 font-mono text-[11px] tabular-nums md:hidden" style={{ color: "var(--text-muted)" }}>
                     {i > 0 && new Date(m.date ?? "").toDateString() === new Date(messages[i - 1]?.date ?? "").toDateString()
-                      ? new Date(m.date ?? "").toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })
+                      ? formatMailTime(m.date ?? "")
                       : formatMailDateTime(m.date ?? "")}
                   </span>
                 </Button>

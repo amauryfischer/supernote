@@ -344,6 +344,9 @@ export function MailOverlayList({
   // l'estimation dès que la ligne est montée (groupes multi-lignes).
   const virtualized = rows.length > VIRTUALIZE_THRESHOLD && Boolean(scrollElementRef?.current);
   const virtualizer = useVirtualizer({
+    // Sous le seuil, il redessinerait quand même toute la liste à chaque pixel défilé.
+    enabled: virtualized,
+    initialOffset: () => scrollElementRef?.current?.scrollTop ?? 0,
     count: entries.length,
     getScrollElement: () => scrollElementRef?.current ?? null,
     estimateSize: (i) =>
