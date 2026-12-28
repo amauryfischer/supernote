@@ -427,8 +427,8 @@ export default function MailPage() {
     window.addEventListener(MAIL_GROUPS_EVENT, refresh);
     return () => window.removeEventListener(MAIL_GROUPS_EVENT, refresh);
   }, []);
-  // Nouvel affichage : « inbox » est la liste à plat, l'ancienne vue en sections y devient l'onglet « grouped ».
-  const flat = dossier && mailTab === "inbox";
+  // Nouvel affichage : « inbox » et les splits sont des listes à plat, l'ancienne vue en sections y devient l'onglet « grouped ».
+  const flat = dossier && (mailTab === "inbox" || groupIdFromTab(mailTab) !== null);
   const sectioned = mailTab === (dossier ? "grouped" : "inbox");
   // Refs lues par les reconstructions d'overlay (callbacks stables).
   const flatRef = useRef(flat);
@@ -653,7 +653,7 @@ export default function MailPage() {
 
   const buildRows = useCallback(
     (items: ThreadListItem[], names: Map<string, string>, all = false): OverlayRow[] => {
-      if (flatRef.current) return plainRows(items);
+      if (flatRef.current) return plainRows(all ? items : computeVisible(items));
       if (all) return buildMailOverlay(items, names, selfAddresses);
       return buildMailOverlay(computeVisible(items), names, selfAddresses, flatLabelIdsForTab(mailTabRef.current, groupsRef.current));
     },
@@ -759,9 +759,13 @@ export default function MailPage() {
     [folder, rows, mailSections, collapsedSections],
   );
   const filtering = flat && searchMode === "none";
+  const splitItems = useMemo(() => {
+    const id = groupIdFromTab(mailTab);
+    return id === null ? filterInboxItems(cumItems, groups) : filterGroupItems(cumItems, groups.find((g) => g.id === id));
+  }, [cumItems, groups, mailTab]);
   const filters = useMailFilters({
     rows: flat ? rows : NO_ROWS,
-    inbox: searchMode === "remote" ? null : cumItems,
+    inbox: searchMode === "remote" ? null : splitItems,
     openId: selectedThreadId,
     selfEmails: selfAddresses,
     selfNoteIds: selfNotes?.ids,
@@ -2688,6 +2692,7 @@ export default function MailPage() {
         waiting: waitingOf(items),
       };
     }),
+    ...(dossier && sectioned ? [{ id: "grouped", label: "Groupé par label", unread: 0, waiting: 0 }] : []),
   ];
   const boxItems: DropdownMenuItem[] = [
     { key: "inbox", label: "Boîte de réception", startContent: <Tray size={14} />, shortcut: isMobile ? undefined : shortcutKey("goInbox") },
@@ -2813,6 +2818,72 @@ export default function MailPage() {
       />
     </>
   );
+  const openTab = (id: string) => {
+    setMailTab(id);
+    clearSelection();
+    if (dossier) {
+      setSelectedGroup(null);
+      filters.setFilter("all");
+    }
+    if (dossier ? searchMode !== "none" : folder) clearSearch();
+  };
+  const splitTabs = (
+    <TabsRoot
+      selectedKey={folder ? "folder" : mailTab}
+      onSelectionChange={(k) => {
+        if (k === "folder") return;
+        openTab(String(k));
+      }}
+      className="w-auto shrink-0"
+    >
+      <TabList
+        aria-label="Vue mail"
+        className="inline-flex gap-0 rounded-full border-0 p-0.5"
+        style={{ backgroundColor: "var(--surface-2)" }}
+      >
+        {tabs.map((t) => {
+          const active = (folder ? "folder" : mailTab) === t.id;
+          return (
+            <Tab
+              key={t.id}
+              id={t.id}
+              className="sn-motion-colors flex h-7 max-md:h-9 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-0.5 text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
+              style={
+                active
+                  ? {
+                      backgroundColor: "var(--surface-0)",
+                      color: "var(--accent)",
+                      boxShadow: "0 1px 2px rgb(0 0 0 / 0.08)",
+                    }
+                  : { backgroundColor: "transparent", color: "var(--text-muted)" }
+              }
+            >
+              {t.waiting > 0 && t.id === "inbox" && <span className="sn-ember" aria-hidden />}
+              {t.label}
+              {/* Un seul chiffre : les non-lus s'il y en a, sinon le total en retrait. */}
+              {(t.unread > 0 || t.count) && (
+                <span
+                  className={`font-mono text-[11px] tabular-nums ${t.unread > 0 ? "font-semibold" : ""}`}
+                  style={{ color: t.unread > 0 ? "var(--text-primary)" : "var(--text-muted)" }}
+                >
+                  {t.unread > 0 ? t.unread : t.count}
+                </span>
+              )}
+              <span className="sr-only">
+                {[
+                  t.unread > 0 && `${t.unread} non lus`,
+                  t.count && `${t.count} fils`,
+                  t.waiting > 0 && `${t.waiting} à toi de répondre`,
+                ]
+                  .filter(Boolean)
+                  .join(", ")}
+              </span>
+            </Tab>
+          );
+        })}
+      </TabList>
+    </TabsRoot>
+  );
   const tabStrip = (
     <div
       className="flex items-center gap-2 overflow-x-auto border-b px-3 py-2"
@@ -2832,63 +2903,7 @@ export default function MailPage() {
         items={boxItems}
         onAction={onBoxAction}
       />
-      <TabsRoot
-        selectedKey={folder ? "folder" : mailTab}
-        onSelectionChange={(k) => {
-          if (k === "folder") return;
-          setMailTab(String(k));
-          clearSelection();
-          if (folder) clearSearch();
-        }}
-        className="w-auto shrink-0"
-      >
-        <TabList
-          aria-label="Vue mail"
-          className="inline-flex gap-0 rounded-full border-0 p-0.5"
-          style={{ backgroundColor: "var(--surface-2)" }}
-        >
-          {tabs.map((t) => {
-            const active = (folder ? "folder" : mailTab) === t.id;
-            return (
-              <Tab
-                key={t.id}
-                id={t.id}
-                className="sn-motion-colors flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-0.5 text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-focus)]"
-                style={
-                  active
-                    ? {
-                        backgroundColor: "var(--surface-0)",
-                        color: "var(--accent)",
-                        boxShadow: "0 1px 2px rgb(0 0 0 / 0.08)",
-                      }
-                    : { backgroundColor: "transparent", color: "var(--text-muted)" }
-                }
-              >
-                {t.waiting > 0 && t.id === "inbox" && <span className="sn-ember" aria-hidden />}
-                {t.label}
-                {/* Un seul chiffre : les non-lus s'il y en a, sinon le total en retrait. */}
-                {(t.unread > 0 || t.count) && (
-                  <span
-                    className={`font-mono text-[11px] tabular-nums ${t.unread > 0 ? "font-semibold" : ""}`}
-                    style={{ color: t.unread > 0 ? "var(--text-primary)" : "var(--text-muted)" }}
-                  >
-                    {t.unread > 0 ? t.unread : t.count}
-                  </span>
-                )}
-                <span className="sr-only">
-                  {[
-                    t.unread > 0 && `${t.unread} non lus`,
-                    t.count && `${t.count} fils`,
-                    t.waiting > 0 && `${t.waiting} à toi de répondre`,
-                  ]
-                    .filter(Boolean)
-                    .join(", ")}
-                </span>
-              </Tab>
-            );
-          })}
-        </TabList>
-      </TabsRoot>
+      {splitTabs}
       {!isMobile && (
         <Tooltip content={todayOpen ? "Masquer la journée" : "Voir la journée (agenda)"}>
           <Button
@@ -2986,39 +3001,22 @@ export default function MailPage() {
   );
 
   // ── Nouvel affichage ───────────────────────────────────────────────────────
-  const view =
-    folder?.label ??
-    (searchMode !== "none"
-      ? "Recherche"
-      : (selectedGroup?.title ?? (sectioned ? "Groupé par label" : flat ? null : (tabs.find((t) => t.id === mailTab)?.label ?? null))));
+  const view = folder ? null : searchMode !== "none" ? "Recherche" : (selectedGroup?.title ?? null);
+  const filterable = flat && !folder && view === null;
   const leaveView = () => {
-    setMailTab("inbox");
+    setMailTab((t) => (groupIdFromTab(t) === null ? "inbox" : t));
     setSelectedGroup(null);
     if (searchMode !== "none") clearSearch();
   };
   const pickFilter = (filter: MailFilter) => {
-    if (view !== null) leaveView();
+    if (!filterable) leaveView();
     filters.setFilter(filter);
     setSelectedRowIndex(-1);
     listScrollRef.current?.scrollTo({ top: 0 });
   };
-  const openTab = (id: string) => {
-    if (searchMode !== "none") clearSearch();
-    setSelectedGroup(null);
-    setMailTab(id);
-    clearSelection();
-  };
   const viewItems: DropdownMenuItem[] = [
     ...boxItems.map((it) => ({ ...it, onPress: () => onBoxAction(it.key) })),
     { key: "grouped", label: "Groupé par label", startContent: <Rows size={14} />, separator: true, onPress: () => openTab("grouped") },
-    ...tabs
-      .filter((t) => t.id !== "inbox" && t.id !== "folder")
-      .map((t) => ({
-        key: t.id,
-        label: `${t.id === "waiting" ? "Sans réponse depuis 3 jours" : t.label}${t.count ? ` · ${t.count}` : ""}`,
-        startContent: t.id === "todo" ? <ListChecks size={14} /> : t.id === "waiting" ? <Hourglass size={14} /> : <Tag size={14} />,
-        onPress: () => openTab(t.id),
-      })),
     ...agendas.map((a, i) => ({
       key: `meeting:${a.event.id}:${a.labelId}`,
       label: `${a.event.summary} · ${meetingWhen(a.event.startAt, agendaNow)}`,
@@ -3041,24 +3039,27 @@ export default function MailPage() {
     { key: "layout", label: "Ancien affichage", startContent: <ArrowCounterClockwise size={14} />, separator: true, onPress: () => switchLayout(true) },
   ];
   const filterBar = (
-    <FilterBar
-      filters={filters}
-      active={view === null}
-      view={view}
-      onPick={pickFilter}
-      onLeaveView={leaveView}
-      labelColors={labelColors}
-      isMobile={isMobile}
-    >
-      {badges}
-      {!isMobile && (
-        <ViewMenu
-          views={viewItems}
-          options={optionItems}
-          alert={suggestionCount > 0 || (aiConfigured && Boolean(settings.gmail.autoLabel) && autoLabel.remaining > 0)}
-        />
-      )}
-    </FilterBar>
+    <>
+      <div className="flex shrink-0 overflow-x-auto px-2 pt-1.5 [scrollbar-width:none]">{splitTabs}</div>
+      <FilterBar
+        filters={filters}
+        active={filterable}
+        view={view}
+        onPick={pickFilter}
+        onLeaveView={leaveView}
+        labelColors={labelColors}
+        isMobile={isMobile}
+      >
+        {badges}
+        {!isMobile && (
+          <ViewMenu
+            views={viewItems}
+            options={optionItems}
+            alert={suggestionCount > 0 || (aiConfigured && Boolean(settings.gmail.autoLabel) && autoLabel.remaining > 0)}
+          />
+        )}
+      </FilterBar>
+    </>
   );
 
   const listProps = {
