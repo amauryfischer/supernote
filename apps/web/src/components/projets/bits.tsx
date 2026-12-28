@@ -38,6 +38,23 @@ export function dayIn(days: number): string {
 /** Prochain vendredi, aujourd'hui exclu. */
 export const nextFriday = () => dayIn(((5 - new Date().getDay() + 6) % 7) + 1);
 
+/** Seules les priorités hautes méritent l'œil. */
+export function PriorityMark({ priority }: { priority: string }) {
+  if (priority !== "HAUTE" && priority !== "CRITIQUE") return null;
+  return (
+    <span
+      className="shrink-0 rounded-[4px] px-1 text-[10.5px] font-medium leading-4"
+      style={
+        priority === "CRITIQUE"
+          ? { background: "color-mix(in oklab, var(--color-danger) 14%, transparent)", color: "var(--color-danger)" }
+          : { background: "var(--surface-3)", color: "var(--text-secondary)" }
+      }
+    >
+      {priority === "CRITIQUE" ? "Critique" : "Haute"}
+    </span>
+  );
+}
+
 /** « Se connecter » / « Se reconnecter » ; rend null quand la connexion est bonne. */
 export function ConnectNotice({ compact = false }: { compact?: boolean }) {
   const { enabled, status, daysLeft } = useNumerisk();

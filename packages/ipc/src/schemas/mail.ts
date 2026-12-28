@@ -310,7 +310,7 @@ export const SetCommitmentsOutput = z.object({ ok: z.boolean() });
 export type SetCommitmentsOutput = z.infer<typeof SetCommitmentsOutput>;
 
 // ── mail.setAnnotation ─────────────────────────────────────────────────────
-// Repères perso d'un fil (objet renommé, note, passages surlignés) : entité mail_annotation.
+// Repères perso d'un fil (objet renommé, note, passages surlignés) ou client rattaché : entité mail_annotation.
 // Champ absent = inchangé ; chaîne vide = effacé.
 
 export const SetAnnotationInput = z.object({
@@ -319,6 +319,7 @@ export const SetAnnotationInput = z.object({
   title: z.string().optional(),
   note: z.string().optional(),
   highlights: z.string().optional(),
+  client: z.string().optional(),
 });
 export type SetAnnotationInput = z.infer<typeof SetAnnotationInput>;
 

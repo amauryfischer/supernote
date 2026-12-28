@@ -1,3 +1,5 @@
+import type { EmailThread } from "@/lib/gmail";
+
 export interface PanelThread {
   accountId: string;
   threadId: string;
@@ -21,3 +23,17 @@ export const TICKET_PANEL_EVENT = "supernote:ticket-panel";
 
 export const openTicketPanel = (target: TicketPanelTarget) =>
   window.dispatchEvent(new CustomEvent<TicketPanelTarget>(TICKET_PANEL_EVENT, { detail: target }));
+
+export interface ClientPanelTarget {
+  accountId: string;
+  thread: EmailThread;
+  /** Note à soi : elle se rattache, mais ne se verse pas. */
+  note: boolean;
+  /** `pour` : verser le mail dans les Échanges ; sans client, on le choisit d'abord. */
+  mode: "pick" | "pour";
+}
+
+export const CLIENT_PANEL_EVENT = "supernote:client-panel";
+
+export const openClientPanel = (target: ClientPanelTarget) =>
+  window.dispatchEvent(new CustomEvent<ClientPanelTarget>(CLIENT_PANEL_EVENT, { detail: target }));

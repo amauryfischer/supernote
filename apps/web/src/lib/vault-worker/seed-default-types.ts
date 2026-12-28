@@ -312,6 +312,7 @@ const mailAnnotationFields: SeedField[] = [
   { id: "ma_title", name: "title", label: "Objet perso", kind: "text" },
   { id: "ma_note", name: "note", label: "Note privée", kind: "longtext" },
   { id: "ma_highlights", name: "highlights", label: "Passages surlignés (JSON)", kind: "longtext" },
+  { id: "ma_client", name: "client", label: "Client Numérisk (JSON)", kind: "text" },
   { id: "ma_at", name: "updatedAt", label: "Modifié le", kind: "number" },
 ];
 

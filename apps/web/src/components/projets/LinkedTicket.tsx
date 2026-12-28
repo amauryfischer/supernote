@@ -17,14 +17,11 @@ export function LinkedTicket({
   link,
   onLeave,
   autoFocusDone = false,
-  narrow = false,
 }: {
   link: TicketLink;
   /** Dans le panneau : ferme avant d'ouvrir le ticket. */
   onLeave?: () => void;
   autoFocusDone?: boolean;
-  /** Dans une colonne étroite : titre entier, actions dessous. */
-  narrow?: boolean;
 }) {
   const navigate = useNavigate();
   const { status } = useNumerisk();
@@ -42,28 +39,23 @@ export function LinkedTicket({
   }, [move.finished, onLeave]);
   return (
     <div className="flex min-w-0 flex-col">
-      <div className={`flex min-w-0 items-center gap-1 ${narrow ? "flex-wrap justify-end" : ""}`}>
+      <div className="flex min-w-0 items-center gap-1">
         <Button
           variant="ghost"
           aria-label={`Ouvrir le ticket ${link.key} : ${ticket.title}`}
-          className={`h-auto min-h-9 min-w-0 justify-start gap-2 whitespace-normal rounded-md px-2 py-1 text-left text-[13px] font-normal md:min-h-8 ${narrow ? "basis-full items-start [&>svg]:mt-0.5" : "flex-1"}`}
+          className="h-auto min-h-9 min-w-0 flex-1 justify-start gap-2 whitespace-normal rounded-md px-2 py-1 text-left text-[13px] font-normal md:min-h-8"
           onPress={() => {
             onLeave?.();
             navigate(`/projets?ticket=${link.key}`, { state: { from: `/mail?thread=${link.threadId}` } });
           }}
         >
           <StateIcon category={ticket.category} />
-          {!narrow && <span className="max-md:hidden"><TicketKey>{link.key}</TicketKey></span>}
-          <span className={`min-w-0 leading-snug ${narrow ? "" : "md:truncate"}`} style={{ color: done ? "var(--text-muted)" : "var(--text-primary)" }}>
-            <span className={narrow ? "block" : "md:hidden"}><TicketKey>{link.key}</TicketKey> </span>
+          <span className="max-md:hidden"><TicketKey>{link.key}</TicketKey></span>
+          <span className="min-w-0 leading-snug md:truncate" style={{ color: done ? "var(--text-muted)" : "var(--text-primary)" }}>
+            <span className="md:hidden"><TicketKey>{link.key}</TicketKey> </span>
             {ticket.title}
-            {narrow && (
-              <span className="block text-[12px]" style={{ color: "var(--text-muted)" }}>
-                {[ticket.column, ticket.assignee].filter(Boolean).join(" · ")}
-              </span>
-            )}
           </span>
-          <span className={narrow ? "hidden" : "hidden shrink-0 text-[11.5px] md:inline"} style={{ color: "var(--text-muted)" }}>
+          <span className="hidden shrink-0 text-[11.5px] md:inline" style={{ color: "var(--text-muted)" }}>
             {[ticket.column, ticket.assignee].filter(Boolean).join(" · ")}
           </span>
         </Button>

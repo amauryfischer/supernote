@@ -141,12 +141,13 @@ const WEBMAIL_LABELS = new Set([
 const WEBMAIL_DOMAINS = new Set([
   "orange.fr", "free.fr", "sfr.fr", "laposte.net", "me.com", "mac.com", "pm.me",
   "mail.com", "hey.com", "club-internet.fr", "numericable.fr", "aliceadsl.fr",
+  "noos.fr", "cegetel.net", "libertysurf.fr", "tiscali.fr", "voila.fr", "nordnet.fr", "netcourrier.com", "mailo.com",
 ]);
 // Suffixes publics à deux niveaux (gouv.fr, co.uk…) : l'organisation est le label d'avant.
 const SECOND_LEVEL = new Set(["co", "com", "org", "net", "gov", "gouv", "ac", "edu", "asso", "nom"]);
 
 const AUTOMATED_LOCAL =
-  /(^|[._+-])(no-?reply|do-?not-?reply|ne-?pas-?repondre|notifications?|notify|alerts?|mailer-daemon|postmaster|bounces?|newsletters?|digest|automated|robot)([._+-]|$)/i;
+  /(^|[._+-])(no[-._]?reply|do[-._]?not[-._]?reply|ne[-._]?pas[-._]?repondre|no[-._]?reponse|notifications?|notify|alerts?|mailer-daemon|postmaster|bounces?|newsletters?|digest|automated|robot)([._+-]|$)/i;
 const GENERIC_LOCAL =
   /^(contact|info|infos|information|hello|bonjour|admin|support|help|aide|sales|ventes?|commercial|compta|comptabilite|facturation|factures?|billing|invoices?|rh|hr|jobs|recrutement|careers|accueil|secretariat|direction|office|team|equipe|services?|communication|presse|press|marketing|webmaster|reservations?|booking)$/i;
 
@@ -176,10 +177,19 @@ export function prettyOrgName(label: string): string {
 
 // ─── Devinette complète ─────────────────────────────────────────────────────
 
+/** Domaine grand public : le partager ne dit rien de l'organisation. */
+export const isWebmailDomain = (domain: string): boolean => WEBMAIL_LABELS.has(registrableLabel(domain)) || WEBMAIL_DOMAINS.has(domain);
+
+/** Envoi automatique (noreply, notifications…) ; `mairie@` ou `contact@` n'en sont pas. */
+export function isAutomatedAddress(address: string): boolean {
+  const local = address.trim().toLowerCase().split("@")[0] ?? "";
+  return AUTOMATED_LOCAL.test(local) || local.includes("noreply");
+}
+
 /** Adresse de machine (noreply, notifications…) ou de boîte générique (contact@…) : pas une personne. */
 export function isMachineAddress(address: string): boolean {
   const local = address.trim().toLowerCase().split("@")[0] ?? "";
-  return AUTOMATED_LOCAL.test(local) || local.includes("noreply") || GENERIC_LOCAL.test(local);
+  return isAutomatedAddress(address) || GENERIC_LOCAL.test(local);
 }
 
 export function guessContactFromEmail(
@@ -189,8 +199,8 @@ export function guessContactFromEmail(
   const email = from.email.trim().toLowerCase();
   const [local = "", fullDomain = ""] = email.split("@");
   const label = registrableLabel(fullDomain);
-  const webmail = WEBMAIL_LABELS.has(label) || WEBMAIL_DOMAINS.has(fullDomain);
-  const automated = AUTOMATED_LOCAL.test(local) || local.includes("noreply");
+  const webmail = isWebmailDomain(fullDomain);
+  const automated = isAutomatedAddress(email);
   const generic = automated || GENERIC_LOCAL.test(local);
 
   const { person, orgHint } = cleanDisplayName(from.name ?? "");

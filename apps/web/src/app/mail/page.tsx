@@ -75,7 +75,7 @@ import type { ForwardPrefill } from "@/lib/mail-forward";
 import { heldText, holdKeys } from "@/components/command/HeldKeys";
 import { ownsKeyboard, useMailKeyboard } from "@/components/mail/useMailKeyboard";
 import { useMailList, DEFAULT_MAIL_QUERY, rowKeyOf } from "@/components/mail/useMailList";
-import { openTicketPanel } from "@/lib/numerisk/panel";
+import { openClientPanel, openTicketPanel, type ClientPanelTarget } from "@/lib/numerisk/panel";
 import { useMailAnnotations } from "@/components/mail/useMailAnnotations";
 import { useDigestBackfill } from "@/components/mail/useDigestBackfill";
 import { useMailMirror } from "@/components/mail/useMailMirror";
@@ -121,6 +121,7 @@ import {
 import { buildMailOverlay, type OverlayRow } from "@/lib/mail-overlay";
 import { useNumerisk } from "@/lib/numerisk/session";
 import { DossierColumn, DossierFlyout, DossierRail, type DossierProps } from "@/components/mail/dossier/DossierColumn";
+import { ClientPanelHost } from "@/components/mail/dossier/ClientPanel";
 import { isSelfNote, itemOfThread } from "@/lib/mail-self-note";
 import { useMailColumns } from "@/components/mail/dossier/useMailColumns";
 import {
@@ -2327,6 +2328,8 @@ export default function MailPage() {
       const id = targetThreadId();
       if (id) triageThread(id, action);
     };
+    const openClient = (mode: ClientPanelTarget["mode"]) =>
+      numerisk && thread ? () => openClientPanel({ accountId, thread, note: openNote, mode }) : undefined;
     const openTicket = (mode: "link" | "done") => {
       if (!accountId) return;
       const row = selectedThreadId || activeGroup ? undefined : shownRows[selectedRowIndex];
@@ -2413,6 +2416,8 @@ export default function MailPage() {
       },
       ticket: () => openTicket("link"),
       ticketDone: () => openTicket("done"),
+      client: openClient("pick"),
+      pour: openClient("pour"),
       mute: () => {
         const id = targetThreadId();
         if (!id || !triageAllowed("archive", labelsOf(id) ?? [INBOX_LABEL])) return;
@@ -2505,6 +2510,9 @@ export default function MailPage() {
     labelsOf,
     inDrafts,
     columns,
+    numerisk,
+    thread,
+    openNote,
   ]);
 
   // Clavier actif sur desktop uniquement, et jamais par-dessus une modale.
@@ -3290,6 +3298,7 @@ export default function MailPage() {
       onRemindElsewhere={remindFromSubject}
       onOpenThread={(id) => void openThread(id)}
       onOpenAttachments={(who) => setGallery({ kind: "person", email: who.email, name: who.name })}
+      ticketsAside={!isMobile && !columns.floating && columns.dossierOpen && !draftsOpen}
       topSlot={
         <>
           {thread.labelIds.includes("DRAFT") && (
@@ -3407,6 +3416,7 @@ export default function MailPage() {
   // Surfaces globales (modales, annonces) montées quel que soit le layout.
   const overlays = (
     <>
+      <ClientPanelHost />
       {gallery && clientId && (
         <AttachmentGallery
           clientId={clientId}

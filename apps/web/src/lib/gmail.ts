@@ -171,6 +171,8 @@ export interface EmailMessage {
   /** Message-ID RFC822 (sert d'In-Reply-To/References pour une réponse threadée). */
   messageId?: string;
   references?: string;
+  /** Labels de ce message ; dans un miroir d'avant qu'il les garde, ceux de tout le fil (cf. `draftsKnown`). */
+  labelIds?: string[];
 }
 
 export interface GmailRawMessage {
@@ -431,6 +433,7 @@ export function parseGmailMessage(raw: GmailRawMessage): EmailMessage {
     attachments: collectAttachments(p, raw.id),
     messageId: header(p, "Message-ID") || header(p, "Message-Id"),
     references: header(p, "References"),
+    ...(raw.labelIds ? { labelIds: raw.labelIds } : {}),
   };
   // Propriété optionnelle : on ne l'attache que si une part HTML existe (les
   // consommateurs testent `bodyHtml` en présence → chemin HTML, sinon texte).
@@ -460,6 +463,15 @@ export interface EmailThread {
 export function ccKnown(thread: EmailThread): boolean {
   return thread.messages.every((m) => m.cc !== undefined);
 }
+
+export const isDraft = (m: EmailMessage): boolean => m.labelIds?.includes("DRAFT") ?? false;
+
+/**
+ * Faux quand le miroir, écrit avant de garder les labels de chaque message, les dit tous brouillons. Un vrai fil de
+ * brouillons n'a qu'un auteur et rien d'envoyé.
+ */
+export const draftsKnown = ({ messages }: EmailThread): boolean =>
+  !messages.every(isDraft) || (!messages.some((m) => m.labelIds?.includes("SENT")) && new Set(messages.map((m) => m.from.email.toLowerCase())).size < 2);
 
 /** Union dédupliquée des labelIds d'un ensemble de messages (pur, testable). */
 export function unionLabelIds(messages: Array<{ labelIds?: string[] }>): string[] {
