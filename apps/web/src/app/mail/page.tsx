@@ -84,6 +84,7 @@ import { ownsKeyboard, useMailKeyboard } from "@/components/mail/useMailKeyboard
 import { useMailList, DEFAULT_MAIL_QUERY, rowKeyOf } from "@/components/mail/useMailList";
 import { openTicketPanel } from "@/lib/numerisk/panel";
 import { useMailAnnotations } from "@/components/mail/useMailAnnotations";
+import { useDigestBackfill } from "@/components/mail/useDigestBackfill";
 import { useMailMirror } from "@/components/mail/useMailMirror";
 import { useMailDrafts } from "@/components/mail/useMailDrafts";
 import { MAIL_COMPOSE_EVENT, shortcutKey, type MailActionId, type MailContext } from "@/lib/mail-shortcuts";
@@ -150,7 +151,7 @@ import { isWorkerReady } from "@/lib/trpc/browser-link";
 import { hasWorkerBackend, trpcVanillaClient } from "@/lib/trpc/client";
 import { TODO_TYPE_ID } from "@/hooks/useTodoSync";
 import { isAiConfigured } from "@/lib/mail-ai";
-import { cursorAfter, toggleRowSelection, pruneSelection } from "@/lib/mail-selection";
+import { cursorAfter, rowThreadIds, toggleRowSelection, pruneSelection } from "@/lib/mail-selection";
 import {
   muteThread,
   loadMutedThreads,
@@ -876,6 +877,19 @@ export default function MailPage() {
       document.removeEventListener("visibilitychange", tick);
     };
   }, [connected, clientId, accountId, refreshList, loadList, rereadMirror]);
+
+  useDigestBackfill(
+    connected ? clientId : "",
+    accountId,
+    () =>
+      [...document.querySelectorAll<HTMLElement>("[data-mail-row-index]")].flatMap((el) => {
+        const row = shownRows[Number(el.dataset["mailRowIndex"])];
+        return row ? rowThreadIds(row) : [];
+      }),
+    () => {
+      if (refreshStateRef.current.idle) void rereadMirror().catch(() => undefined);
+    },
+  );
 
   // ── Ouverture d'un fil ──────────────────────────────────────────────────────
   // Intention différée : `r` / `a` / `f` / `l` sur une ligne de la LISTE ouvrent

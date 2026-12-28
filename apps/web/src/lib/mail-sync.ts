@@ -42,6 +42,7 @@ import {
   handled,
   mirrorAvailable,
   mirrorGetThread,
+  mirrorListThreads,
   toThreadInput,
   MAIL_SYNCED_EVENT,
   MAIL_SYNC_PROGRESS_EVENT,
@@ -404,6 +405,44 @@ export async function prefetchThreadBodies(
   });
   for (const id of mine) prefetching.set(keyOf(id), running);
   await running;
+}
+
+/** Un seul lot HTTP : 10 fils à 40 unités. */
+const DIGEST_SLICE = 10;
+/** Fils déjà demandés : un fil que Gmail ne rend pas n'est pas redemandé à chaque passe. */
+const digestsAsked = new Set<string>();
+
+/**
+ * Lit chez Gmail les condensés d'un petit lot de fils de la boîte qui n'en ont pas, ceux de l'écran d'abord, et
+ * dit où il en reste. L'appelant espace les lots. Le miroir est relu à chaque lot : ce qu'un autre appareil a publié
+ * dans le salon n'est plus à lire. `null` au premier refus (quota, réseau) : la prochaine synchro réussie relance.
+ */
+export async function completeDigests(clientId: string, accountId: string, onScreen: readonly string[]): Promise<"screen" | "rest" | null> {
+  if (googleQuotaBlockedUntil("gmail") || !navigator.locks) return null;
+  return navigator.locks.request(`supernote-mail-digests:${accountId}`, { ifAvailable: true }, async (lock) => {
+    if (!lock) return null;
+    const missing = (await mirrorListThreads(accountId, { labelId: "INBOX", limit: 500 }))
+      .filter((it) => !it.digest && !digestsAsked.has(it.id))
+      .map((it) => it.id);
+    const lead = new Set(onScreen);
+    const shown = missing.filter((id) => lead.has(id));
+    const queue = [...shown, ...missing.filter((id) => !lead.has(id))];
+    const slice = queue.slice(0, DIGEST_SLICE);
+    if (slice.length === 0) return null;
+    const { items, failed } = await getThreadSummaries(clientId, slice, shown.length > 0 ? "sync" : "idle");
+    await trpcVanillaClient.mail.syncUpsert.mutate({
+      accountId,
+      digests: items.flatMap(({ id, digest }) => {
+        if (!digest) return [];
+        // Sans l'heure d'arrivée Gmail : elle pourrait déplacer la ligne sous les yeux.
+        const { order: _order, ...rest } = digest;
+        return [{ threadId: id, digest: rest }];
+      }),
+    });
+    if (failed.length > 0) return null;
+    slice.forEach((id) => digestsAsked.add(id));
+    return shown.length > slice.length ? "screen" : queue.length > slice.length ? "rest" : null;
+  });
 }
 
 // Per-account in-flight guard so concurrent pushes (e.g. a bulk action firing

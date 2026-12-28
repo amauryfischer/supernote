@@ -827,6 +827,7 @@ export function buildMailRoutes(
       accountId,
       threads,
       messages,
+      digests,
       labels,
       removeThreadIds,
       readAt,
@@ -840,6 +841,7 @@ export function buildMailRoutes(
         labelIds?: string[];
         items: Array<Record<string, unknown>>;
       }>;
+      digests?: Array<{ threadId: string; digest: ThreadDigest }>;
       labels?: Array<{ id: string; name?: string; color?: { textColor: string; backgroundColor: string }; type?: string }>;
       removeThreadIds?: string[];
       readAt?: number;
@@ -851,6 +853,12 @@ export function buildMailRoutes(
     // Une seule passe à la fois : ce qu'elle savait en partant ne servira plus.
     passedChanges = passedChanges.filter((c) => c.accountId !== accountId || readAt === undefined || c.at > readAt);
     const incoming = (threads ?? []).map((t) => replayed(accountId, t, readAt));
+    // Un message arrivé depuis la lecture, un condensé reçu du salon ou un fil archivé entre-temps : ne rien écrire, le publier le remettrait en boîte ailleurs.
+    const missingDigests = (digests ?? []).filter(({ threadId, digest }) => {
+      const t = row(db.exec(`SELECT lastInternalDate, labelIds, digestJson FROM mail_thread WHERE accountId = ? AND id = ?`, [accountId, threadId]));
+      const at = Number(t?.["lastInternalDate"]);
+      return at === digest.at && parseStrArr(t?.["labelIds"]).includes("INBOX") && !parseDigest(t?.["digestJson"], at);
+    });
     const removedIds = (removeThreadIds ?? []).filter((id) => !putBackHere(accountId, id, readAt));
     // Batch entier en une transaction : le DELETE des messages d'un thread suivi
     // de leur ré-INSERT ne peut plus laisser un thread vidé sur disque si l'onglet
@@ -863,6 +871,9 @@ export function buildMailRoutes(
     for (const t of incoming) {
       upsertMailThread(accountId, t, ts);
       threadsUpserted++;
+    }
+    for (const { threadId, digest } of missingDigests) {
+      db.run(`UPDATE mail_thread SET digestJson = ? WHERE accountId = ? AND id = ?`, [JSON.stringify(digest), accountId, threadId]);
     }
 
     for (const group of messages ?? []) {
@@ -966,6 +977,7 @@ export function buildMailRoutes(
           eac_digest: t.digest ? JSON.stringify(t.digest) : "",
         });
       }
+      for (const { threadId, digest } of missingDigests) upsertEmailAiCacheEntity(accountId, threadId, { eac_digest: JSON.stringify(digest) });
       for (const id of removeThreadIds ?? []) {
         if (!putBackHere(accountId, id, readAt, false)) deleteSystemEntity(EMAIL_AI_CACHE_TYPE_ID, emailAiCacheEntityId(accountId, id));
       }

@@ -242,6 +242,8 @@ export const SyncUpsertInput = z.object({
       }),
     )
     .optional(),
+  /** Condensés manquants seuls : un fil lu hors synchro n'écrase ni ses labels ni sa version. */
+  digests: z.array(z.object({ threadId: z.string(), digest: MailThreadDigestSchema })).optional(),
   labels: z.array(MailLabelRowSchema).optional(),
   /** Thread ids that disappeared server-side (deleted / no longer matched). */
   removeThreadIds: z.array(z.string()).optional(),
