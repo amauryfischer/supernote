@@ -35,6 +35,7 @@
  */
 
 import DOMPurify from "dompurify";
+import { SIGNOFF } from "./email-quote";
 
 let hookRegistered = false;
 // Lus par le hook, global à DOMPurify (d'autres modules l'utilisent) : armés
@@ -372,6 +373,124 @@ export function extractStyles(html: string): { html: string; styles: string } {
  */
 export function isTemplatedHtml(html: string): boolean {
   return /<table\b[^>]*\bwidth\s*=\s*["']?(?:[4-9]\d\d|\d{4})|\bbgcolor\s*=|background(?:-color)?\s*:/i.test(html);
+}
+
+// ── Mail écrit à la main, lu dans l'encre de l'app ───────────────────────────
+const NO_COLOR = new Set(["", "inherit", "initial", "unset", "revert", "currentcolor"]);
+const SIGNATURE_MAX = 400;
+
+function channels(color: string): [number, number, number, number] | null {
+  const [r, g, b, a = 1] = /^rgba?\(([^)]+)\)$/.exec(color)?.[1]!.split(/[\s,/]+/).map(Number) ?? [];
+  return r === undefined || g === undefined || b === undefined ? null : [r, g, b, a];
+}
+
+/** Noir ou gris foncé : l'encre de l'app peut le remplacer sans rien perdre. */
+function isDarkInk(color: string): boolean {
+  const c = color.toLowerCase();
+  if (NO_COLOR.has(c) || c === "black" || c === "windowtext" || c === "canvastext") return true;
+  const v = channels(c);
+  if (!v) return false;
+  const rgb = v.slice(0, 3);
+  return v[3] >= 0.6 && Math.max(...rgb) <= 102 && Math.max(...rgb) - Math.min(...rgb) <= 24;
+}
+
+/** Aucun fond, ou le blanc que les messageries collent derrière un texte ordinaire. */
+function isBareBackground(style: CSSStyleDeclaration): boolean {
+  if (/background[^;]*var\(/i.test(style.cssText)) return false;
+  if (!["", "none", "initial", "inherit", "unset"].includes(style.backgroundImage)) return false;
+  const c = style.backgroundColor.toLowerCase();
+  if (NO_COLOR.has(c) || c === "white" || c === "window" || c === "canvas" || c === "transparent") return true;
+  const v = channels(c);
+  return !!v && (v[3] === 0 || Math.min(v[0], v[1], v[2]) >= 250);
+}
+
+const inkOf = (style: CSSStyleDeclaration) => [style.color, style.getPropertyValue("-webkit-text-fill-color")];
+
+/** Rend à l'app l'encre, la police et la taille d'un texte courant ; un titre ou une petite ligne gardent la leur. */
+function dropInk(style: CSSStyleDeclaration): void {
+  for (const p of ["color", "-webkit-text-fill-color", "background", "font-family", "line-height"]) style.removeProperty(p);
+  const size = /^([\d.]+)(px|pt)$/.exec(style.fontSize);
+  const px = size ? Number(size[1]) * (size[2] === "pt" ? 4 / 3 : 1) : 0;
+  if (style.fontSize === "small" || style.fontSize === "medium" || (px >= 12 && px <= 17)) style.removeProperty("font-size");
+}
+
+/** Signature sans marqueur (Outlook) : ce qui suit la formule de politesse, sinon un court tableau final. */
+function unmarkedSignature(root: Element): (el: Element) => boolean {
+  const texts: Text[] = [];
+  const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) if (walker.currentNode.nodeValue?.trim()) texts.push(walker.currentNode as Text);
+  const lengthFrom = (i: number) => texts.slice(i).reduce((n, t) => n + t.data.trim().length, 0);
+  const at = texts.findIndex((t, i) => i > 0 && SIGNOFF.test(t.data.trim()) && lengthFrom(i) <= SIGNATURE_MAX);
+  if (at > 0) {
+    const text = texts[at]!.data.trim();
+    let start: Node = texts[at]!;
+    while (start.parentElement && start.parentElement !== root && start.parentElement.textContent?.trim() === text) start = start.parentElement;
+    return (el) => start.contains(el) || (start.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  }
+  const table = [...root.querySelectorAll("table")].find((t) => t.contains(texts.at(-1) ?? null));
+  const short = table && !table.contains(texts[0]!) && (table.textContent ?? "").trim().length <= SIGNATURE_MAX;
+  return (el) => !!short && table.contains(el);
+}
+
+const hasBorder = (cell: HTMLElement) => parseFloat(cell.style.borderTopWidth) > 0 || parseFloat(cell.style.borderBottomWidth) > 0;
+/** Tableau de données (Excel, Word) : ses cases ont un trait. Sans trait, il sert à mettre en page. */
+const isDataTable = (table: HTMLTableElement) =>
+  Number(table.getAttribute("border")) > 0 || [...table.querySelectorAll<HTMLElement>("td, th")].some(hasBorder);
+
+/**
+ * Corps DÉJÀ sanitizé d'un mail ordinaire, débarrassé de ses encres et polices pour se lire dans celles de
+ * l'app ; `null` si l'expéditeur l'a mis en page (fond, tableau de mise en page, texte en couleur) : il lui
+ * faut alors sa carte blanche. `aside` (citation, signature) : seuls les fonds comptent.
+ */
+export function plainMailHtml(html: string, styles: string, aside = false): { html: string; styles: string } | null {
+  if (typeof DOMParser === "undefined") return null;
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const root = doc.body;
+  if (root.querySelector("svg")) return null;
+  const signed = aside ? () => true : unmarkedSignature(root);
+  const inkCounts = (el: Element) => !el.closest("a") && !signed(el) && !!el.textContent?.trim();
+  const backgroundCounts = (el: Element) => aside || !signed(el);
+  if ([...root.querySelectorAll("table")].some((t) => !signed(t) && !isDataTable(t))) return null;
+
+  const probe = doc.createElement("i").style;
+  for (const el of root.querySelectorAll<HTMLElement>("*")) {
+    probe.cssText = "";
+    probe.color = el.getAttribute("color") ?? "";
+    probe.backgroundColor = el.getAttribute("bgcolor") ?? "";
+    const unread = (el.hasAttribute("color") && !probe.color) || (el.hasAttribute("bgcolor") && !probe.backgroundColor);
+    if (inkCounts(el) && ![...inkOf(el.style), probe.color].every(isDarkInk)) return null;
+    if (backgroundCounts(el) && (unread || el.hasAttribute("background") || !isBareBackground(el.style) || !isBareBackground(probe))) return null;
+    dropInk(el.style);
+    if (el.tagName === "A") el.style.removeProperty("text-decoration");
+    for (const name of ["color", "bgcolor", "background", "face"]) el.removeAttribute(name);
+    if (el.tagName === "FONT" && /^[23]$/.test(el.getAttribute("size") ?? "")) el.removeAttribute("size");
+  }
+
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync([...styles.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map((m) => m[1]).join("\n"));
+  const keeps = (rules: CSSRuleList): boolean =>
+    [...rules].every((rule) => {
+      if (rule instanceof CSSMediaRule) return keeps(rule.cssRules);
+      if (!(rule instanceof CSSStyleRule)) return true;
+      if (rule.cssRules.length) return false;
+      const ink = inkOf(rule.style).every(isDarkInk);
+      const bare = isBareBackground(rule.style);
+      if (!ink || !bare) {
+        let hit: Element[];
+        try {
+          hit = [...doc.querySelectorAll(rule.selectorText.replace(/::?[a-z-]+(\([^)]*\))?/gi, ""))];
+        } catch {
+          return false;
+        }
+        if ((!ink && hit.some(inkCounts)) || (!bare && hit.some(backgroundCounts))) return false;
+      }
+      dropInk(rule.style);
+      return true;
+    });
+  if (!keeps(sheet.cssRules)) return null;
+  const css = [...sheet.cssRules].filter((r) => r instanceof CSSStyleRule || r instanceof CSSMediaRule).map((r) => r.cssText);
+  // ⚠️ Le CSSOM rend `\3c` en clair : sans ce réencodage, un `</style>` caché dans une chaîne sortirait de la feuille.
+  return { html: root.innerHTML, styles: css.length ? `<style>${css.join("\n").replace(/</g, "\\3c ")}</style>` : "" };
 }
 
 // ── Expéditeurs dont les images s'affichent d'office ─────────────────────────

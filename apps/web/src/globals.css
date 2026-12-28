@@ -1306,7 +1306,7 @@ html, body {
   color: color-mix(in oklab, hsl(var(--voice-h) 72% 38%) 66%, var(--text-primary));
 }
 [data-theme="dark"] .sn-voice[data-open] {
-  background: hsl(var(--voice-h) 60% 60% / 0.11);
+  background: hsl(var(--voice-h) 60% 60% / 0.09);
 }
 [data-theme="dark"] .sn-voice-name {
   color: color-mix(in oklab, hsl(var(--voice-h) 75% 68%) 78%, var(--text-primary));

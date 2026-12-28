@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, forwardRef, useImperativeHandle, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, forwardRef, useImperativeHandle, type ComponentProps, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { spanLabel } from "@/lib/mail-age";
 import { ArrowSquareOut, Plus, X, PaperPlaneTilt, Quotes, Paperclip, Star, Envelope, ArrowBendUpRight, Sparkle, MagicWand, ArrowsClockwise, CaretUp, DotsThreeVertical, Copy, Image as ImageIcon, SpeakerSlash, UserMinus, UserPlus, WarningCircle, ShareNetwork, ArrowBendUpLeft, ArrowBendDoubleUpLeft, FilePlus, ListChecks, Database, CaretRight, NotePencil, PencilSimple, HighlighterCircle, Kanban, Snowflake, WarningOctagon } from "@phosphor-icons/react";
 import { ThreadAnnotations, ThreadHighlights, type AnnotationEditing } from "./ThreadAnnotations";
@@ -40,6 +40,7 @@ import {
   sanitizeEmailHtml,
   extractStyles,
   isTemplatedHtml,
+  plainMailHtml,
   splitQuotedHtml,
   splitSignatureHtml,
   loadImageSenders,
@@ -3161,8 +3162,17 @@ export function useMessageBody({ message, clientId, forwardNotes, marks = "", on
     const sanitized = sanitizeEmailHtml(message.bodyHtml, { allowRemoteImages });
     const { html, styles } = extractStyles(sanitized.html);
     const { body, quoted } = splitQuotedHtml(html);
-    return { ...splitSignatureHtml(body), quoted, styles, templated: isTemplatedHtml(html), blockedImages: sanitized.blockedImages };
-  }, [message.bodyHtml, allowRemoteImages]);
+    const own = splitSignatureHtml(body);
+    const plain = prose ? plainMailHtml(own.body, styles) : null;
+    return {
+      ...own,
+      quoted,
+      styles,
+      shown: plain ? { html: plain.html, styles: PROSE_STYLES + plain.styles } : { html: own.body, styles },
+      templated: prose ? !plain : isTemplatedHtml(html),
+      blockedImages: sanitized.blockedImages,
+    };
+  }, [message.bodyHtml, allowRemoteImages, prose]);
   // Chemin texte (fallback historique) : parse uniquement quand pas de HTML.
   const { body, quoted, signature } = useMemo(
     () => (htmlParts ? { body: "", quoted: "", signature: "" } : parseEmailBody(message.bodyText || message.snippet)),
@@ -3286,8 +3296,8 @@ export function useMessageBody({ message, clientId, forwardNotes, marks = "", on
           )}
           {htmlParts.body && (
             <MailHtmlFrame
-              html={htmlParts.body}
-              styles={prose && !templated ? PROSE_STYLES + htmlParts.styles : htmlParts.styles}
+              html={htmlParts.shown.html}
+              styles={htmlParts.shown.styles}
               templated={templated}
               marks={marks}
               onSelectText={onHighlight ? onSelectText : undefined}
@@ -3304,6 +3314,7 @@ export function useMessageBody({ message, clientId, forwardNotes, marks = "", on
               closeLabel="Masquer la signature"
               html={htmlParts.signature}
               styles={htmlParts.styles}
+              prose={prose}
             />
           )}
           {htmlParts.quoted && (
@@ -3312,6 +3323,7 @@ export function useMessageBody({ message, clientId, forwardNotes, marks = "", on
               closeLabel="Masquer la citation"
               html={htmlParts.quoted}
               styles={htmlParts.styles}
+              prose={prose}
             />
           )}
         </>
@@ -3525,22 +3537,31 @@ function CollapsibleBlock({ openLabel, closeLabel, text }: { openLabel: string; 
   );
 }
 
+/** Citation ou signature lue dans l'encre de l'app, sur carte blanche si elle pose ses propres fonds. */
+function ProseFrame({ html, styles, templated: _, ...frame }: ComponentProps<typeof MailHtmlFrame>) {
+  const plain = useMemo(() => plainMailHtml(html, styles, true), [html, styles]);
+  return <MailHtmlFrame {...frame} {...(plain ?? { html, styles })} templated={!plain} />;
+}
+
 /** `html` doit être DÉJÀ sanitizé (découpé après `sanitizeEmailHtml`). */
 function CollapsibleHtml({
   openLabel,
   closeLabel,
   html,
   styles,
+  prose,
 }: {
   openLabel: string;
   closeLabel: string;
   html: string;
   styles: string;
+  prose: boolean;
 }) {
+  const Frame = prose ? ProseFrame : MailHtmlFrame;
   return (
     <Collapsible openLabel={openLabel} closeLabel={closeLabel}>
       <div className="mt-1 border-l pl-2" style={{ borderColor: "var(--border-subtle)" }}>
-        <MailHtmlFrame html={html} styles={styles} templated={false} style={{ color: "var(--text-muted)" }} />
+        <Frame html={html} styles={styles} templated={false} style={{ color: prose ? "var(--text-secondary)" : "var(--text-muted)" }} />
       </div>
     </Collapsible>
   );

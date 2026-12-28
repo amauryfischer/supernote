@@ -117,7 +117,7 @@ export function cleanBody(text: string): string {
 }
 
 // Lignes de salutation/clôture qui ouvrent une signature.
-const SIGNOFF =
+export const SIGNOFF =
   /^(cordialement|bien (?:à|a) vous|bien cordialement|cordialement v[oô]tre|bonne (?:journée|soir[ée]e|r[ée]ception|continuation)|sinc[èe]res salutations|salutations(?: distingu[ée]es)?|merci(?: d'avance| par avance)?|[àa] bient[ôo]t|[àa] tr[èe]s bient[ôo]t|regards|best(?: regards)?|kind regards|cheers|thanks|thank you)\b[\s,.!–-]*$/i;
 
 /** Séparateur de signature : `-- `, ou ≥3 tirets/underscores/égal répétés. */
