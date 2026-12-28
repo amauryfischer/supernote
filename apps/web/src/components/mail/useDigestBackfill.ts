@@ -3,7 +3,7 @@ import { hasGmailToken } from "@/lib/gmail";
 import { MAIL_SYNCED_EVENT } from "@/lib/mail-mirror";
 import { completeDigests, isMailSyncing } from "@/lib/mail-sync";
 
-/** Hors écran : environ trois lots de 400 unités par minute, sur les 6 000 partagées par tous les appareils. */
+/** Hors écran : trois lots de 400 unités par minute, sur les 6 000 partagées par tous les appareils. */
 const GAP_MS = 20_000;
 /** Temps sans geste avant un lot. */
 const QUIET_MS = 3_000;
@@ -37,8 +37,7 @@ export function useDigestBackfill(clientId: string, accountId: string, onScreen:
       try {
         const left = await completeDigests(clientId, accountId, latest.current.onScreen());
         armed = left !== null;
-        // Écart variable : deux appareils ouverts ensemble se décalent, et chacun profite de ce que l'autre publie.
-        nextAt = left === "rest" ? Date.now() + GAP_MS * (0.75 + Math.random() / 2) : 0;
+        nextAt = left === "rest" ? Date.now() + GAP_MS : 0;
         if (!gone) latest.current.onWritten();
       } catch (err) {
         armed = false;
