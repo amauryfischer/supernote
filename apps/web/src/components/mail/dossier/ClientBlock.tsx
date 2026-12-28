@@ -145,12 +145,12 @@ export function ClientBlock({ thread, accountId, note, dossier, query, denied, p
           </p>
           <Button size="sm" variant="primary" className="px-2.5 text-[13px] max-md:h-10" onPress={() => attach("thread", guess)}>
             <FeedbackIcon state={link.state} error={link.error} size={14} idle={null} />
-            C'est ce client
+            Rattacher ce mail
           </Button>
           <Button size="sm" variant="ghost" className="px-2.5 text-[13px] max-md:h-10" onPress={open}>Un autre</Button>
           {address && person && (
             <Button size="sm" variant="outline" className="px-2.5 text-[13px] max-md:h-10" onPress={() => attach("address", guess)}>
-              Toujours pour {shortName(person)}
+              Tous les mails de {shortName(person)}
             </Button>
           )}
         </div>
