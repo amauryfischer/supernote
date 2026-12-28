@@ -300,13 +300,8 @@ const mailCommitmentFields: SeedField[] = [
   { id: "mc_at", name: "analyzedAt", label: "Analysé le", kind: "number" },
 ];
 
+// ⚠️ Plus rien ne lit ce type, mais un appareil resté sur une ancienne version en synchronise encore : non déclaré, il réapparaîtrait comme une base de l'utilisateur.
 export const COOLING_MARK_TYPE_ID = "cooling_mark";
-
-// Refroidissement : date de rallumage, de mise en cendres ou du dernier feu de camp, par référence.
-const coolingMarkFields: SeedField[] = [
-  { id: "cm_ref", name: "ref", label: "Référence", kind: "text", required: true },
-  { id: "cm_at", name: "at", label: "Date", kind: "number" },
-];
 
 export const MAIL_ANNOTATION_TYPE_ID = "mail_annotation";
 
@@ -391,7 +386,7 @@ export const DEFAULT_ENTITY_TYPES: SeedEntityType[] = [
   { id: MAIL_COMMITMENT_TYPE_ID, name: "mail_commitment", plural: "mail_commitment", icon: "Handshake", color: "#6366F1", fields: mailCommitmentFields, defaultPath: "@system/mail-commitments", fileNamePattern: "{threadId}" },
   { id: MAIL_ANNOTATION_TYPE_ID, name: "mail_annotation", plural: "mail_annotation", icon: "NotePencil", color: "#6366F1", fields: mailAnnotationFields, defaultPath: "@system/mail-annotations", fileNamePattern: "{threadId}" },
   { id: MAIL_RETURN_TYPE_ID, name: "mail_return", plural: "mail_return", icon: "Clock", color: "#6366F1", fields: mailReturnFields, defaultPath: "@system/mail-returns", fileNamePattern: "{threadId}" },
-  { id: COOLING_MARK_TYPE_ID, name: "cooling_mark", plural: "cooling_mark", icon: "Snowflake", color: "#6366F1", fields: coolingMarkFields, defaultPath: "@system/cooling", fileNamePattern: "{ref}" },
+  { id: COOLING_MARK_TYPE_ID, name: "cooling_mark", plural: "cooling_mark", icon: "Clock", color: "#6366F1", fields: [], defaultPath: "@system/cooling", fileNamePattern: "{ref}" },
   { id: TEMPLATE_TYPE_ID, name: "Modèle", plural: "Modèles", icon: "FileDashed", color: "#64748B", fields: templateFields, defaultPath: TEMPLATE_FOLDER, fileNamePattern: "{name}" },
 ];
 
@@ -433,7 +428,7 @@ export function seedDefaults(db: Database, vaultId: string, ts: string): void {
   }
 
   // Un type reçu par la synchro avant la mise à jour de cet appareil y est arrivé comme une base ordinaire.
-  db.run(`UPDATE entity_type SET isSystem = 1 WHERE id = ? AND isSystem = 0`, [MAIL_RETURN_TYPE_ID]);
+  db.run(`UPDATE entity_type SET isSystem = 1 WHERE id IN (?, ?) AND isSystem = 0`, [MAIL_RETURN_TYPE_ID, COOLING_MARK_TYPE_ID]);
 
   for (const r of DEFAULT_RELATION_TYPES) {
     db.run(

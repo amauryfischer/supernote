@@ -88,9 +88,7 @@ import {
   Users,
   Wrench,
   DotsSixVertical,
-  Snowflake,
 } from "@phosphor-icons/react";
-import { coolTitle, useInboxNoteCool } from "@/components/cooling/useInboxNoteCool";
 import { CustomFolderGlyph } from "./CustomFolderGlyph";
 import { IconPickerGrid } from "./FolderIconPickerGrid";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -2575,7 +2573,6 @@ function NoteRow({
   // Voir FolderNode : amène la ligne dans le viewport quand elle est ouverte.
   const rowRef = useRef<HTMLDivElement>(null);
   const isSelected = selectedNoteId === note.id;
-  const cool = useInboxNoteCool(note);
   // Note appartenant à un coffre monté : sous-arbre en lecture seule (le
   // worker rejette les écritures). Aucune action de mutation proposée — même
   // règle que les FolderNode `isMountScoped`.
@@ -2774,7 +2771,6 @@ function NoteRow({
           // et la ligne déborde le panneau.
           className="sn-motion-colors flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 py-1.5 text-sm hover:bg-[var(--surface-2)]"
           style={rowStyle}
-          data-cool={isSelected ? undefined : cool?.stage}
         >
           {/* Sans sous-page la colonne du chevron reste vide : elle aligne le
               glyphe des notes sur celui des sous-dossiers de même niveau. */}
@@ -2783,12 +2779,6 @@ function NoteRow({
           {/* Pas de double-clic « renommer » : le premier clic navigue déjà vers la note et démonterait l'input. */}
           <span className="min-w-0 truncate text-left">{note.title || "Sans titre"}</span>
           {!isSelected && note.updatedAt && <Ember at={Date.parse(note.updatedAt)} />}
-          {!isSelected && cool?.stage === "cold" && (
-            <span className="ml-auto flex shrink-0 items-center" title={coolTitle(cool)}>
-              <Snowflake size={11} weight="bold" className="sn-frost" aria-hidden />
-              <span className="sr-only">{coolTitle(cool)}</span>
-            </span>
-          )}
         </button>
       )}
     </div>

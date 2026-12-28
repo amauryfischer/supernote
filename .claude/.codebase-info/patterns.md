@@ -90,9 +90,9 @@ Le mode de saisie se décide **au pointeur, jamais à la largeur** : `.sn-reveal
 
 ⚠️ `.sn-pressable` est défini **après** `.sn-motion-colors`. Empiler les deux fait gagner la transition de la première et perdre l'ease couleur.
 
-⚠️ Glisser horizontal sur une carte qui contient un conteneur défilant : Chromium rend le panoramique horizontal à chaque scroller, le geste finit en `pointercancel`. Poser `touch-action: pan-y` sur **tous** les descendants (`.sn-tunnel-card *`), pas seulement la carte. Sinon, le motif touch events non passifs de `SwipeableRow`.
+⚠️ Glisser horizontal sur une carte qui contient un conteneur défilant : Chromium rend le panoramique horizontal à chaque scroller, le geste finit en `pointercancel`. Poser `touch-action: pan-y` sur **tous** les descendants, pas seulement la carte. Sinon, le motif touch events non passifs de `SwipeableRow`.
 
-⚠️ `useMobileBack` fait `history.back()` quand la vue se ferme, et le `popstate` rappelle le handler : une vue qui enchaîne les fils (Tunnel) referme le suivant et tourne sans fin. Le passer à `null` dans ce cas.
+⚠️ `useMobileBack` fait `history.back()` quand la vue se ferme, et le `popstate` rappelle le handler : une vue qui enchaîne les fils referme le suivant et tourne sans fin. Le passer à `null` dans ce cas.
 
 ## Design system : `@supernote/ui` d'abord, garde `pnpm lint`
 
@@ -139,7 +139,7 @@ Côté Ollama, tout `createOllamaClient` doit recevoir `defaultModel` (`settings
 
 ## ⚠️ Le worker est un fil unique
 
-Une relecture lourde (tout le miroir paginé par 500, 10 000 notes avec corps) met en file chaque requête suivante : ouvrir un fil sur /mail attend derrière. Un compteur de navigation (`components/cooling/useColdCount.ts`) se relit donc au plus tous les quarts d'heure, au retour sur l'onglet, ou après une rafale de marques calmée, jamais à chaque événement.
+Une relecture lourde (tout le miroir paginé par 500, 10 000 notes avec corps) met en file chaque requête suivante : ouvrir un fil sur /mail attend derrière. Une telle relecture (compteur de navigation, par exemple) se fait donc au plus tous les quarts d'heure ou au retour sur l'onglet, jamais à chaque événement.
 
 ## ⚠️ Transactions SQL du worker : synchrones
 

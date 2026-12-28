@@ -33,7 +33,6 @@ import { MobileVaultSwitcher } from "./MobileVaultSwitcher";
 import { MobileStatusCard } from "./MobileStatusCard";
 import { InboxSortJournalRow } from "@/lib/ai/InboxSortJournalEntry";
 import { ShortcutsCheatSheet } from "@/components/notes/ShortcutsCheatSheet";
-import { useColdCount } from "@/components/cooling/useColdCount";
 import {
   NAV_GROUP_ORDER,
   NAV_GROUP_LABEL_KEY,
@@ -159,7 +158,6 @@ export const MoreDrawer = memo(function MoreDrawer({
   const vault = useVault();
   const pathname = usePathname();
   const t = useTranslations();
-  const coldCount = useColdCount();
   // Gates de visibilité — mêmes flags que le sidebar desktop, appliqués ici de
   // façon identique pour garantir la parité.
   const routinesEnabled = usePluginEnabled("routines", true);
@@ -419,11 +417,6 @@ export const MoreDrawer = memo(function MoreDrawer({
                       <span className="flex-1 text-[15px] font-medium">
                         {t(item.labelKey)}
                       </span>
-                      {item.href === "/feu-de-camp" && coldCount > 0 && (
-                        <span className="font-mono text-[12px] tabular-nums" style={{ color: "var(--text-muted)" }}>
-                          {coldCount} froid{coldCount > 1 ? "s" : ""}
-                        </span>
-                      )}
                       <CaretRight size={14} style={{ color: "var(--text-muted)" }} />
                     </Link>
                   );
