@@ -1,14 +1,15 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Check, X } from "@phosphor-icons/react";
 import { Button, Input } from "@supernote/ui";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { fetchEpic, type EpicField, type EpicItem, type Person } from "@/lib/numerisk/api";
-import { FIELD_LABEL, editEpic, type EditValue } from "@/lib/numerisk/epicEdits";
+import { FIELD_LABEL, MAIL_TO, draftTitle, editEpic, keepTitle, sendsMail, type EditValue } from "@/lib/numerisk/epicEdits";
 import { usePeople } from "@/lib/numerisk/queries";
 import { fold, matches } from "@/lib/numerisk/text";
+import { MailConfirm } from "./MailConfirm";
 import { errorText } from "./bits";
 import { PRIORITY_OPTIONS, STATUS_OPTIONS, URGENCY_OPTIONS, personOption } from "./epicCells";
 
@@ -31,6 +32,7 @@ function PickList({
   selected,
   multiple = false,
   seed = "",
+  loading = "",
   onSubmit,
   onCancel,
 }: {
@@ -40,6 +42,8 @@ function PickList({
   multiple?: boolean;
   /** Première lettre tapée dans la case. */
   seed?: string;
+  /** Choix encore en lecture : on peut déjà chercher, pas valider. */
+  loading?: string;
   onSubmit: (ids: string[], move: Move) => void;
   onCancel: () => void;
 }) {
@@ -47,15 +51,18 @@ function PickList({
   const isMobile = useIsMobile();
   const root = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState(multiple ? seed : "");
-  const [picked, setPicked] = useState(() => new Set(selected));
+  const [touched, setPicked] = useState<ReadonlySet<string> | null>(null);
+  const picked = touched ?? new Set(selected);
   const starting = (letter: string, from = 0) => {
     const at = (i: number) => (from + i) % options.length;
     const hit = options.findIndex((_, i) => fold(options[at(i)]!.label).startsWith(fold(letter)));
     return hit < 0 ? -1 : at(hit);
   };
   const [active, setActive] = useState(() => {
-    const seeded = !multiple && seed ? starting(seed) : -1;
-    return seeded >= 0 ? seeded : Math.max(0, multiple ? 0 : options.findIndex((o) => selected.includes(o.id)));
+    if (multiple) return seed ? 0 : -1;
+    const seeded = seed ? starting(seed) : -1;
+    // Case vide : aucun choix d'avance, sinon Entrée deux fois en écrirait un.
+    return seeded >= 0 ? seeded : options.findIndex((o) => selected.includes(o.id));
   });
   const [first] = useState(active);
   const shown = query.trim() ? options.filter((o) => matches(o.label, query)) : options;
@@ -70,14 +77,13 @@ function PickList({
 
   const press = (id: string) => {
     if (!multiple) return onSubmit([id], 0);
-    setPicked((old) => {
-      const next = new Set(old);
-      if (!next.delete(id)) next.add(id);
-      return next;
-    });
+    const next = new Set(picked);
+    if (!next.delete(id)) next.add(id);
+    setPicked(next);
   };
   const onKeyDown = (e: KeyboardEvent) => {
     if ((e.target as HTMLElement).closest("button")) return;
+    if ((loading || e.repeat) && (e.key === "Enter" || e.key === "Tab")) return e.preventDefault();
     const hit = shown[active];
     if (e.key === "ArrowDown" || e.key === "ArrowUp") setActive((a) => Math.max(0, Math.min(shown.length - 1, a + (e.key === "ArrowDown" ? 1 : -1))));
     else if (e.key === "Enter") {
@@ -112,7 +118,7 @@ function PickList({
           className="py-1.5 text-[13px] max-md:min-h-11 max-md:text-base"
           onChange={(e) => {
             setQuery(e.target.value);
-            setActive(0);
+            setActive(e.target.value.trim() ? 0 : -1);
           }}
         />
       )}
@@ -138,9 +144,9 @@ function PickList({
             </div>
           );
         })}
-        {!shown.length && <p className="px-2 py-2 text-xs" style={{ color: "var(--text-muted)" }}>Personne à ce nom.</p>}
+        {!shown.length && <p role="status" className="px-2 py-2 text-xs" style={{ color: "var(--text-muted)" }}>{loading || "Personne à ce nom."}</p>}
       </div>
-      {multiple && (
+      {multiple && !loading && (
         <>
           <p role="status" className="border-t px-2 pt-1.5 text-[12px] leading-snug" style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}>
             {picked.size ? options.filter((o) => picked.has(o.id)).map((o) => o.label).join(", ") : "Personne"}
@@ -184,7 +190,7 @@ function DateEditor({ label, value, onSubmit, onCancel }: { label: string; value
         onKeyDown={(e) => {
           if (e.key !== "Enter" && e.key !== "Tab") return;
           e.preventDefault();
-          save(e.key === "Tab" ? tabMove(e) : 0);
+          if (!e.repeat) save(e.key === "Tab" ? tabMove(e) : 0);
         }}
       />
       <SaveBar onSave={() => save(0)} onCancel={onCancel}>
@@ -194,29 +200,28 @@ function DateEditor({ label, value, onSubmit, onCancel }: { label: string; value
   );
 }
 
-/** Titre quitté sans l'enregistrer : retrouvé en rouvrant la case. */
-let dropped = { key: "", from: "", text: "" };
-
 export function TitleEditor({ epic, seed, inline = false, onSubmit, onCancel }: { epic: EpicItem; seed?: string; inline?: boolean; onSubmit: (v: string, move: Move) => void; onCancel: (left?: boolean) => void }) {
   const box = useRef<HTMLDivElement>(null);
-  const [text, setText] = useState(() => seed ?? (dropped.key === epic.key && dropped.from === epic.title ? dropped.text : epic.title));
+  const [restored] = useState(() => (seed ? "" : draftTitle(epic)));
+  const [text, setText] = useState(seed ?? (restored || epic.title));
   const [error, setError] = useState("");
-  const forget = () => (dropped = { key: "", from: "", text: "" });
   useEffect(() => {
     const input = box.current?.querySelector("input");
     input?.focus();
     if (!seed) input?.select();
   }, [seed]);
   const save = (move: Move) => {
+    if (text === epic.title) return onSubmit(text, move);
     const title = text.replace(/\s+/g, " ").trim();
     if (title.length < 3) return setError("Au moins 3 caractères.");
-    forget();
+    keepTitle(epic, text);
     onSubmit(title, move);
   };
   const cancel = () => {
-    forget();
+    keepTitle(epic, epic.title);
     onCancel();
   };
+  const isRestored = restored !== "" && text === restored;
   return (
     <div
       ref={box}
@@ -224,14 +229,14 @@ export function TitleEditor({ epic, seed, inline = false, onSubmit, onCancel }: 
       style={inline ? { background: "var(--surface-0)", boxShadow: `inset 0 0 0 2px ${error ? "var(--color-danger)" : "var(--border-focus)"}` } : undefined}
       onBlur={(e) => {
         if (!inline || e.currentTarget.contains(e.relatedTarget)) return;
-        if (text !== epic.title) dropped = { key: epic.key, from: epic.title, text };
         onCancel(true);
       }}
       onKeyDown={(e) => {
         if ((e.target as HTMLElement).tagName !== "INPUT" || e.nativeEvent.isComposing) return;
         if (e.key === "Escape") cancel();
-        else if (e.key === "Enter" || (inline && e.key === "Tab")) save(e.key === "Tab" ? tabMove(e) : 0);
-        else return;
+        else if (e.key === "Enter" || (inline && e.key === "Tab")) {
+          if (!e.repeat) save(e.key === "Tab" ? tabMove(e) : 0);
+        } else return;
         e.preventDefault();
         e.stopPropagation();
       }}
@@ -247,9 +252,15 @@ export function TitleEditor({ epic, seed, inline = false, onSubmit, onCancel }: 
         className={inline ? "h-8 rounded-none border-0 bg-transparent px-1 py-0 text-[13px] font-medium focus:ring-0" : "min-h-11 text-base"}
         onChange={(e) => {
           setText(e.target.value);
+          keepTitle(epic, e.target.value);
           setError("");
         }}
       />
+      {isRestored && (
+        <span role="status" title="Texte tapé plus tôt et jamais enregistré." className={inline ? "shrink-0 px-1 text-[11.5px]" : "text-[13px]"} style={{ color: "var(--sn-ember-ink)" }}>
+          {inline ? "Brouillon repris" : "Brouillon repris, pas encore enregistré. Annuler revient au titre actuel."}
+        </span>
+      )}
       {inline ? (
         <>
           <Button variant="ghost" size="icon" aria-label="Enregistrer le titre" className="h-7 min-h-7 w-7 min-w-7" onPress={() => save(0)}><Check size={14} weight="bold" aria-hidden /></Button>
@@ -266,6 +277,8 @@ function OwnersEditor({ epic, seed, onSubmit, onCancel }: { epic: EpicItem; seed
   const people = usePeople();
   /** Relus à l'ouverture : la liste envoyée remplace l'ancienne tout entière. */
   const [team, setTeam] = useState<Person[] | null>(null);
+  /** Figés : une relecture pendant le choix décalerait la personne sous Entrée. */
+  const [known, setKnown] = useState<ReadonlyMap<string, Person> | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
     let here = true;
@@ -274,43 +287,56 @@ function OwnersEditor({ epic, seed, onSubmit, onCancel }: { epic: EpicItem; seed
       here = false;
     };
   }, [epic.key]);
-  const known = useMemo(() => new Map([...(team ?? []), ...(people.data ?? [])].map((p) => [p.id, p])), [team, people.data]);
-  if (error || !team)
-    return (
-      <p role={error ? "alert" : "status"} className="px-2 py-3 text-[13px]" style={{ color: error ? "var(--color-danger)" : "var(--text-muted)" }}>
-        {error || "Lecture des porteurs…"}
-      </p>
-    );
+  useEffect(() => {
+    if (team && people.data) setKnown((old) => old ?? new Map([...team, ...people.data].map((p) => [p.id, p])));
+  }, [team, people.data]);
+  const failed = error || (people.error && !people.data ? errorText(people.error) : "");
+  if (failed) return <p role="alert" className="px-2 py-3 text-[13px]" style={{ color: "var(--color-danger)" }}>{failed}</p>;
   return (
     <PickList
       label="Porteur(s)"
       multiple
       seed={seed}
-      options={[...known.values()].map((p) => personOption(p.id, p.name))}
-      selected={team.map((p) => p.id)}
-      onSubmit={(ids, move) => onSubmit(team, ids.flatMap((id) => known.get(id) ?? []), move)}
+      loading={known ? "" : "Lecture des porteurs…"}
+      options={[...(known?.values() ?? [])].map((p) => personOption(p.id, p.name))}
+      selected={(known && team ? team : []).map((p) => p.id)}
+      onSubmit={(ids, move) => team && known && onSubmit(team, ids.flatMap((id) => known.get(id) ?? []), move)}
       onCancel={onCancel}
     />
   );
 }
 
 /** Dit avant le choix : c'est le seul changement qui prévienne quelqu'un. */
-const DONE_HINT = "Envoie un mail aux porteurs, contributeurs et abonnés.";
+const DONE_HINT = `Envoie un mail ${MAIL_TO}.`;
 
 /** L'éditeur du champ, hors du tableau : fenêtre sous la case ou feuille sur téléphone. */
 export function FieldEditor({ epic, field, seed, onDone, onCancel }: { epic: EpicItem; field: EpicField; seed?: string; onDone: (move: Move) => void; onCancel: () => void }) {
-  const save = useSaveField(epic, field, onDone);
-  if (field === "title") return <TitleEditor epic={epic} onSubmit={(v, move) => save(epic.title, v, move)} onCancel={() => onCancel()} />;
-  if (field === "ownerIds") return <OwnersEditor epic={epic} seed={seed} onSubmit={save} onCancel={onCancel} />;
-  const value = epic[field] ?? "";
+  // Figé à l'ouverture : une relecture pendant la saisie ne doit pas passer pour ce qu'on avait sous les yeux.
+  const [start] = useState(epic);
+  const [finishing, setFinishing] = useState<Move | null>(null);
+  const save = useSaveField(start, field, onDone);
+  if (field === "title") return <TitleEditor epic={start} onSubmit={(v, move) => save(start.title, v, move)} onCancel={() => onCancel()} />;
+  if (field === "ownerIds") return <OwnersEditor epic={start} seed={seed} onSubmit={save} onCancel={onCancel} />;
+  const value = start[field] ?? "";
   if (field === "targetEnd") return <DateEditor label={FIELD_LABEL[field]} value={value} onSubmit={(v, move) => save(value, v, move)} onCancel={onCancel} />;
+  if (finishing !== null)
+    return (
+      <MailConfirm
+        text={`Terminer ${start.key} envoie un mail ${MAIL_TO}. Annuler ne le rattrapera pas.`}
+        stay="Ne pas terminer"
+        go="Terminer et envoyer le mail"
+        onStay={onCancel}
+        onGo={() => save(value, "TERMINE", finishing)}
+      />
+    );
   const options =
     field === "status"
-      ? STATUS_OPTIONS.map((o) => (o.id === "TERMINE" && value !== "TERMINE" ? { ...o, hint: DONE_HINT } : o))
+      ? STATUS_OPTIONS.map((o) => (sendsMail({ field, from: value, to: o.id }) ? { ...o, hint: DONE_HINT } : o))
       : field === "urgency"
         ? URGENCY_OPTIONS
         : PRIORITY_OPTIONS;
-  return <PickList label={FIELD_LABEL[field]} options={options} selected={[value]} seed={seed} onSubmit={([v], move) => save(value, v ?? value, move)} onCancel={onCancel} />;
+  const submit = ([v = value]: string[], move: Move) => (sendsMail({ field, from: value, to: v }) ? setFinishing(move) : save(value, v, move));
+  return <PickList label={FIELD_LABEL[field]} options={options} selected={[value]} seed={seed} onSubmit={submit} onCancel={onCancel} />;
 }
 
 export function useSaveField(epic: EpicItem, field: EpicField, onDone: (move: Move) => void) {

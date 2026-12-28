@@ -30,7 +30,9 @@ interface Store {
   cells: ReadonlyMap<string, CellState>;
   history: readonly Change[];
   /** Dernier résultat, pour la barre d'état. */
-  last: { change: Change; undone: boolean; error: string } | null;
+  last: { change: Change; undone: boolean; error: string; written: boolean } | null;
+  /** Annulation qui enverrait un mail : elle attend un oui. */
+  asking: Change | null;
 }
 
 const HISTORY_MAX = 20;
@@ -45,7 +47,8 @@ export const FIELD_LABEL: Record<EpicField, string> = {
   ownerIds: "Porteur(s)",
 };
 
-let store: Store = { cells: new Map(), history: [], last: null };
+const EMPTY: Store = { cells: new Map(), history: [], last: null, asking: null };
+let store = EMPTY;
 const listeners = new Set<() => void>();
 function set(patch: Partial<Store>) {
   store = { ...store, ...patch };
@@ -82,12 +85,23 @@ export function valueLabel(field: EpicField, value: EditValue): string {
 
 export const valueOf = (epic: EpicDetail, field: EpicField): EditValue => (field === "ownerIds" ? epic.team : (epic[field] ?? ""));
 
+/** Seul changement qui prévienne quelqu'un. */
+export const sendsMail = (c: Pick<Change, "field" | "from" | "to">) => c.field === "status" && c.to === "TERMINE" && c.from !== "TERMINE";
+export const MAIL_TO = "aux porteurs, contributeurs et abonnés";
+
+const NO_DRAFT = { key: "", from: "", text: "" };
+/** Titre tapé et pas encore enregistré : retrouvé en rouvrant la case. */
+let draft = NO_DRAFT;
+export const draftTitle = (e: EpicItem) => (draft.key === e.key && draft.from === e.title ? draft.text : "");
+export const keepTitle = (e: EpicItem, text: string) => void (draft = text === e.title ? NO_DRAFT : { key: e.key, from: e.title, text });
+
 const patchFor = (field: EpicField, value: EditValue): Partial<EpicItem> =>
   typeof value === "string" ? { [field]: value } : { owners: value.map((p) => p.name) };
 
-async function send({ epicId, epicKey, field, from, to }: Change): Promise<void> {
+/** `false` : la valeur y était déjà, rien n'a été écrit. */
+async function send({ epicId, epicKey, field, from, to }: Change): Promise<boolean> {
   const current = valueOf(await fetchEpic(epicKey), field);
-  if (same(current, to)) return;
+  if (same(current, to)) return false;
   if (!same(current, from)) {
     throw new ChangedError(`Un collègue l'a changé entre-temps (« ${valueLabel(field, current)} ») : rien n'a été écrit.`, patchFor(field, current));
   }
@@ -104,6 +118,7 @@ async function send({ epicId, epicKey, field, from, to }: Change): Promise<void>
     if (!after) throw new NumeriskError(err.kind, "Numérisk n'a pas confirmé : relis le tableau avant de recommencer.");
     if (!same(valueOf(after, field), to)) throw err;
   }
+  return true;
 }
 
 class ChangedError extends Error {
@@ -115,25 +130,28 @@ class ChangedError extends Error {
   }
 }
 
-async function run(client: QueryClient, change: Change, undone: boolean): Promise<boolean> {
+type Outcome = "written" | "already" | "failed";
+
+async function run(client: QueryClient, change: Change, undone: boolean): Promise<Outcome> {
   const id = cellId(change.epicKey, change.field);
   const stamp = sessionStamp();
-  set({ last: null });
+  set({ last: null, asking: null });
   setCell(id, { state: "saving", message: "", patch: patchFor(change.field, change.to) });
   try {
-    await sendLock(`epic.${change.epicKey}`, () => send(change));
+    const written = await sendLock(`epic.${change.epicKey}`, () => send(change));
     await patchEpicCache(client, change.epicKey, patchFor(change.field, change.to));
-    if (sessionStamp() !== stamp) return false;
+    if (sessionStamp() !== stamp) return "failed";
+    if (change.field === "title" && draft.key === change.epicKey) draft = NO_DRAFT;
     const saved: CellState = { state: "saved", message: "" };
-    setCell(id, saved);
-    set({ last: { change, undone, error: "" } });
+    setCell(id, written ? saved : null);
+    set({ last: { change, undone, error: "", written } });
     setTimeout(() => store.cells.get(id) === saved && setCell(id, null), SAVED_MS);
-    return true;
+    return written ? "written" : "already";
   } catch (err) {
     // Déconnecté pendant l'envoi : l'écran vient d'être effacé, ne rien y remettre.
     if (sessionStamp() !== stamp) {
       setCell(id, null);
-      return false;
+      return "failed";
     }
     if (err instanceof ChangedError) {
       await patchEpicCache(client, change.epicKey, err.patch);
@@ -141,8 +159,8 @@ async function run(client: QueryClient, change: Change, undone: boolean): Promis
     }
     const message = err instanceof Error ? err.message : String(err);
     setCell(id, { state: "error", message });
-    set({ last: { change, undone, error: message } });
-    return false;
+    set({ last: { change, undone, error: message, written: false } });
+    return "failed";
   }
 }
 
@@ -150,15 +168,19 @@ export async function editEpic(client: QueryClient, change: Change): Promise<voi
   if (same(change.from, change.to)) return;
   // Numérisk refuse de revenir à une urgence ou une priorité vide : ce premier choix ne s'annule pas.
   const undoable = change.from !== "" || change.field === "targetEnd";
-  if ((await run(client, change, false)) && undoable) set({ history: [...store.history, change].slice(-HISTORY_MAX) });
+  if ((await run(client, change, false)) === "written" && undoable) set({ history: [...store.history, change].slice(-HISTORY_MAX) });
 }
 
-/** Reprend la dernière modification encore annulable. */
-export async function undoEdit(client: QueryClient): Promise<void> {
+/** Reprend la dernière modification encore annulable ; si un mail doit repartir, demande d'abord. */
+export async function undoEdit(client: QueryClient, mailAccepted = false): Promise<void> {
   const change = store.history.at(-1);
   if (!change || store.cells.get(cellId(change.epicKey, change.field))?.state === "saving") return;
-  if (await run(client, { ...change, from: change.to, to: change.from }, true)) set({ history: store.history.filter((h) => h !== change) });
+  const back = { ...change, from: change.to, to: change.from };
+  if (sendsMail(back) && !(mailAccepted && store.asking === change)) return set({ asking: change });
+  if ((await run(client, back, true)) !== "failed") set({ history: store.history.filter((h) => h !== change) });
 }
+
+export const declineUndo = () => set({ asking: null });
 
 export const dismissError = (epicKey: string, field: EpicField) => {
   const id = cellId(epicKey, field);
@@ -167,4 +189,7 @@ export const dismissError = (epicKey: string, field: EpicField) => {
   if (store.last?.error && cellId(store.last.change.epicKey, store.last.change.field) === id) set({ last: null });
 };
 
-export const forgetEdits = () => set({ cells: new Map(), history: [], last: null });
+export function forgetEdits() {
+  draft = NO_DRAFT;
+  set(EMPTY);
+}

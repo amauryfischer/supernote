@@ -6,6 +6,7 @@ import { CircleNotch, X } from "@phosphor-icons/react";
 import { Button, Modal } from "@supernote/ui";
 import { useEarlyKeys } from "@/hooks/useEarlyKeys";
 import { TICKET_PANEL_EVENT, type TicketPanelTarget } from "@/lib/numerisk/panel";
+import { forgetEdits } from "@/lib/numerisk/epicEdits";
 import { forgetQueries } from "@/lib/numerisk/queries";
 import { useNumerisk } from "@/lib/numerisk/session";
 
@@ -77,7 +78,9 @@ export function TicketPanelHost() {
   }, [enabled, hold, fetchPanel]);
   // Déconnecté, ici ou dans un autre onglet : rien de Numérisk ne reste à l'écran.
   useEffect(() => {
-    if (status === "none") forgetQueries(client);
+    if (status !== "none") return;
+    forgetEdits();
+    forgetQueries(client);
   }, [status, client]);
   if (!target) return null;
   if (ready && loaded) {

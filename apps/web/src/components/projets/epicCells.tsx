@@ -5,7 +5,7 @@ import {
   Alarm, CaretDoubleUp, CaretDown, CaretUp, CheckCircle, Circle, Equals, Lightning, PauseCircle, PlayCircle, XCircle, type Icon,
 } from "@phosphor-icons/react";
 import { formatDateFull } from "@/lib/dateFormat";
-import { EPIC_STATUS, PRIORITIES, epicUrl, type EpicField, type EpicItem } from "@/lib/numerisk/api";
+import { EPIC_STATUS, PRIORITIES, epicUrl, priorityLabel, type EpicField, type EpicItem } from "@/lib/numerisk/api";
 import { STATUSES, URGENCIES, isLate, type ColId } from "@/lib/numerisk/tableau";
 import { dayIn } from "./bits";
 import type { PickItem } from "./epicEditors";
@@ -52,17 +52,17 @@ const Plain = ({ children }: { children: ReactNode }) => <span style={{ color: "
 const STATUS_NAMES = new Map(EPIC_STATUS.map((s) => [s.key, s.label]));
 
 export function StatusTag({ status }: { status: string }) {
-  return STATUS_MARK[status] ? <Tag icon={<Mark of={STATUS_MARK[status]} />}>{STATUS_NAMES.get(status)}</Tag> : <Dash />;
+  return status ? <Tag icon={<Mark of={STATUS_MARK[status]} />}>{STATUS_NAMES.get(status) ?? status}</Tag> : <Dash />;
 }
 
 export function UrgencyTag({ urgency }: { urgency: string | undefined }) {
   if (urgency === "URGENT") return <Tag icon={<Bolt />}>Urgent</Tag>;
-  return urgency === "NON_URGENT" ? <Plain>Non urgent</Plain> : <Dash />;
+  return urgency ? <Plain>{urgency === "NON_URGENT" ? "Non urgent" : urgency}</Plain> : <Dash />;
 }
 
 export function PriorityTag({ priority }: { priority: string }) {
-  const label = PRIORITIES.find((p) => p.key === priority)?.label;
-  if (!label) return <Dash />;
+  if (!priority) return <Dash />;
+  const label = priorityLabel(priority) || priority;
   return priority === "NORMALE" ? <Plain>{label}</Plain> : <Tag icon={<Mark of={PRIORITY_MARK[priority]} />}>{label}</Tag>;
 }
 
@@ -150,6 +150,9 @@ export function EpicCell({ epic, col, today }: { epic: EpicItem; col: ColId; tod
     }
   }
 }
+
+/** Rend la main à la case active du tableau, s'il est à l'écran. */
+export const focusGrid = () => document.querySelector<HTMLElement>("[role=grid] [data-cell][tabindex='0']")?.focus();
 
 /** Champ modifiable d'une colonne. */
 export const FIELD_OF: Partial<Record<ColId, EpicField>> = {

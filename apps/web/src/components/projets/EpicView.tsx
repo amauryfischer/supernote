@@ -40,7 +40,7 @@ function Content({ epic, query, onOpenTicket }: { epic: EpicDetail; query: Retur
   const people = [...load].sort((a, b) => b[1] - a[1]);
   const visible = (list: TicketItem[]) => list.filter((t) => (showDone || t.category !== DONE) && (!person || holder(t) === person));
   const loose = visible(plain.filter((t) => !storyIds.has(t.parentId)));
-  const facts = [EPIC_STATUS.find((s) => s.key === epic.status)?.label, epic.owners.join(", "), epic.pole].filter(Boolean).join(" · ");
+  const facts = [EPIC_STATUS.find((s) => s.key === epic.status)?.label ?? epic.status, epic.owners.join(", "), epic.pole].filter(Boolean).join(" · ");
   const row = (t: TicketItem) => <TicketRow key={t.id} ticket={t} context={[t.column, t.assignee].filter(Boolean).join(" · ")} onPress={() => onOpenTicket(t.key)} />;
   return (
     <article className="flex flex-col gap-4">
