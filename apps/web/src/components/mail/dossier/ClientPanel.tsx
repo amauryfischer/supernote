@@ -12,6 +12,7 @@ import { useDebounce } from "@/hooks/useDebounce";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { FeedbackIcon, useActionFeedback } from "@/lib/action-feedback";
 import { parseEmailBody } from "@/lib/email-quote";
+import { draftsKnown } from "@/lib/gmail";
 import { shortName } from "@/lib/mail-tour";
 import { linkClient, type LinkScope } from "@/lib/numerisk/client-links";
 import {
@@ -35,6 +36,9 @@ import { useNumerisk } from "@/lib/numerisk/session";
 import { Fine } from "./parts";
 import { pourTarget, pourable } from "./pour-target";
 import { useDossierClient, type DossierClient } from "./useDossierClient";
+
+/** Un nom long passe à la ligne : la fenêtre fait 360 px au téléphone. */
+const AIM = "h-auto min-h-8 max-w-full whitespace-normal px-2.5 py-1 text-left text-[13px] max-md:min-h-10";
 
 /** Monté une fois : la colonne peut être repliée quand le panneau s'ouvre au clavier. */
 export function ClientPanelHost() {
@@ -69,8 +73,8 @@ function ClientPanel({ target, onClose }: { target: ClientPanelTarget; onClose: 
         {status !== "connected" && <ConnectNotice />}
         {pour && note ? (
           <p>Une note à toi-même ne se verse pas dans les Échanges d'un client.</p>
-        ) : pour && !pourable(thread).length ? (
-          <p>Ce brouillon n'est pas parti : il n'y a rien à verser.</p>
+        ) : pour && !pourable(thread, dossier.self).length ? (
+          <p>{draftsKnown(thread) ? "Ce brouillon n'est pas parti : il n'y a rien à verser." : "Gmail n'a pas encore dit lesquels de ces messages sont partis. Rouvre le mail dans un moment."}</p>
         ) : client ? (
           <PourForm target={target} client={client} linked={linked} onAim={setClient} dossier={dossier} picked={picked} onClose={onClose} />
         ) : (
@@ -208,7 +212,7 @@ function PourForm({ target, client, linked, onAim, dossier, picked, onClose }: {
   const exchanges = useExchanges(client.id, true);
   const poured = useMemo(() => new Set((exchanges.data?.items ?? []).map((e) => e.messageId).filter(Boolean)), [exchanges.data]);
   const [id, setId] = useState(() => pourTarget(thread, self, poured).message?.id ?? "");
-  const messages = pourable(thread);
+  const messages = pourable(thread, self);
   const message = messages.find((m) => m.id === id);
   const [kept, setKept] = useState<string | null>(null);
   const moved = linked?.id !== client.id && kept !== (linked?.id ?? "");
@@ -316,7 +320,7 @@ function PourForm({ target, client, linked, onAim, dossier, picked, onClose }: {
             <Button
               size="sm"
               variant="outline"
-              className="px-2.5 text-[13px] max-md:h-10"
+              className={AIM}
               isDisabled={send.isPending}
               onPress={() => {
                 onAim(linked);
@@ -326,7 +330,7 @@ function PourForm({ target, client, linked, onAim, dossier, picked, onClose }: {
               Viser {linked.nom}
             </Button>
           )}
-          {!there && <Button size="sm" variant="ghost" className="px-2.5 text-[13px] max-md:h-10" isDisabled={send.isPending} onPress={() => setKept(linked?.id ?? "")}>Garder {client.nom}</Button>}
+          {!there && <Button size="sm" variant="ghost" className={AIM} isDisabled={send.isPending} onPress={() => setKept(linked?.id ?? "")}>Garder {client.nom}</Button>}
         </div>
       )}
       {error && !there && <Fine role="alert">{error}</Fine>}

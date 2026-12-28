@@ -466,8 +466,12 @@ export function ccKnown(thread: EmailThread): boolean {
 
 export const isDraft = (m: EmailMessage): boolean => m.labelIds?.includes("DRAFT") ?? false;
 
-/** Faux quand tout le fil paraît brouillon : le miroir a pu être écrit avant de garder les labels de chaque message. */
-export const draftsKnown = ({ messages }: EmailThread): boolean => messages.length < 2 || !messages.every(isDraft);
+/**
+ * Faux quand le miroir, écrit avant de garder les labels de chaque message, les dit tous brouillons. Un vrai fil de
+ * brouillons n'a qu'un auteur et rien d'envoyé.
+ */
+export const draftsKnown = ({ messages }: EmailThread): boolean =>
+  !messages.every(isDraft) || (!messages.some((m) => m.labelIds?.includes("SENT")) && new Set(messages.map((m) => m.from.email.toLowerCase())).size < 2);
 
 /** Union dédupliquée des labelIds d'un ensemble de messages (pur, testable). */
 export function unionLabelIds(messages: Array<{ labelIds?: string[] }>): string[] {

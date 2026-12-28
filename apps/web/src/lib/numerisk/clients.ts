@@ -1,6 +1,6 @@
 import { useQuery, type QueryClient } from "@tanstack/react-query";
 import { isAutomatedAddress, isWebmailDomain } from "@/lib/contact-from-email";
-import { isDraft, type EmailAddress, type EmailMessage, type EmailThread } from "@/lib/gmail";
+import { draftsKnown, isDraft, type EmailAddress, type EmailMessage, type EmailThread } from "@/lib/gmail";
 import { isSelfAddress } from "@/lib/mail-awaiting";
 import { arr, call, num, obj, read, str, type Raw } from "./api";
 import { finishSend, sendLock, sendOnce } from "./once";
@@ -131,7 +131,8 @@ export function isInternal(email: string, self: readonly string[]): boolean {
 
 /** La personne d'en face : dernier expéditeur extérieur, sinon dernier destinataire extérieur. */
 export function correspondentOf(thread: EmailThread, self: readonly string[]): EmailAddress | null {
-  const recent = thread.messages.filter((m) => !isDraft(m)).reverse();
+  const known = draftsKnown(thread);
+  const recent = thread.messages.filter((m) => !known || !isDraft(m)).reverse();
   return (
     [...recent.map((m) => m.from), ...recent.flatMap((m) => [...m.to, ...(m.cc ?? [])])].find((p) => p.email.includes("@") && !isInternal(p.email, self)) ?? null
   );
@@ -271,6 +272,10 @@ if (import.meta.env.DEV) {
   const self = ["moi@societe.fr"];
   console.assert(correspondentOf(fil(m("a@x.fr", self[0]!), m(self[0]!, "b@y.fr")), self)?.email === "a@x.fr");
   console.assert(correspondentOf(fil(m(self[0]!, "b@y.fr")), self)?.email === "b@y.fr" && correspondentOf(fil(m("col@societe.fr", self[0]!)), self) === null);
+  const draft = (from: string, to: string, ...others: string[]) => ({ ...m(from, to), labelIds: ["DRAFT", ...others] });
+  const old = fil(draft("a@x.fr", self[0]!, "INBOX"), draft(self[0]!, "a@x.fr", "INBOX"));
+  console.assert(!draftsKnown(old) && correspondentOf(old, self)?.email === "a@x.fr" && !draftsKnown(fil(draft(self[0]!, "b@y.fr", "SENT"), draft(self[0]!, "b@y.fr", "SENT"))));
+  console.assert(draftsKnown(fil(draft(self[0]!, "b@y.fr"), draft(self[0]!, "b@y.fr"))));
   console.assert(["a@orange.fr", "no.reply@x.fr", "ne_pas_repondre@x.fr", "noreponse@x.fr", "news@x.fr", "alerte@x.fr"].every((e) => !mayAsk(e)) && mayAsk("mairie@x.fr") && mayAsk("newton@x.fr"));
   console.assert(cut("a😀b", 2) === "a😀" && sizeOf("a😀b") === 3);
   console.assert(!isInternal("a@gmail.com", ["moi@gmail.com"]) && bareId(" <Ab@C> ") === "ab@c");
