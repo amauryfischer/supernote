@@ -76,6 +76,7 @@ export function ExtractActionsButton({ thread }: ExtractActionsButtonProps) {
     if (createFb.isPending || !actions) return;
     const selected = actions.filter((_, i) => checked[i]);
     if (selected.length === 0) return;
+    const last = thread.messages.at(-1);
     const done = await createFb.run(() =>
       Promise.all(
         selected.map((a) =>
@@ -87,6 +88,10 @@ export function ExtractActionsButton({ thread }: ExtractActionsButtonProps) {
               priority: 5,
               importance: "medium",
               urgent: false,
+              mailThreadId: thread.id,
+              ...(last
+                ? { mailFromName: last.from.name, mailFromEmail: last.from.email, mailSnippet: last.bodyText.slice(0, 200) }
+                : {}),
             },
           }),
         ),

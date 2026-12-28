@@ -96,9 +96,11 @@ export default function RoutinesPage() {
   const listQuery = trpc.entities.list.useQuery({ typeId: ROUTINE_TYPE_ID });
   const updateMutation = trpc.entities.update.useMutation({
     onSuccess: () => { void utils.entities.list.invalidate({ typeId: ROUTINE_TYPE_ID }); },
+    onError: (err) => showToast(`Activation non enregistrée : ${err.message}`, false),
   });
   const deleteMutation = trpc.entities.delete.useMutation({
     onSuccess: () => { void utils.entities.list.invalidate({ typeId: ROUTINE_TYPE_ID }); },
+    onError: (err) => showToast(`Suppression impossible : ${err.message}`, false),
   });
   const runMutation = trpc.routines.run.useMutation();
 

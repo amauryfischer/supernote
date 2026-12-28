@@ -44,7 +44,7 @@ const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
  * `buildMailOverlay`), au même titre que le compte connecté.
  */
 export function GmailTab() {
-  const { settings, updateSettings, saveSettings } = useSettings();
+  const { settings, updateSettings } = useSettings();
   const { toast } = useToast();
   const clientId = settings.googleDrive.clientId.trim();
   const gmail = settings.gmail;
@@ -84,7 +84,6 @@ export function GmailTab() {
       await connectGmail(clientId);
       const email = await getGmailProfile(clientId);
       updateSettings("gmail", { ...gmail, connectedEmail: email });
-      await saveSettings();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -92,10 +91,9 @@ export function GmailTab() {
     }
   };
 
-  const handleDisconnect = async () => {
+  const handleDisconnect = () => {
     clearAccessToken({ clientId, scope: GMAIL_READONLY_SCOPE });
     updateSettings("gmail", { ...gmail, connectedEmail: "" });
-    await saveSettings();
   };
 
   const isConnected = !!gmail.connectedEmail;
@@ -108,16 +106,14 @@ export function GmailTab() {
     normalized !== gmail.connectedEmail.trim().toLowerCase() &&
     !aliases.some((a) => a.toLowerCase() === normalized);
 
-  const addAlias = async () => {
+  const addAlias = () => {
     if (!canAdd) return;
     updateSettings("gmail", { ...gmail, aliases: [...aliases, normalized] });
     setDraft("");
-    await saveSettings();
   };
 
-  const removeAlias = async (email: string) => {
+  const removeAlias = (email: string) => {
     updateSettings("gmail", { ...gmail, aliases: aliases.filter((a) => a !== email) });
-    await saveSettings();
   };
 
   return (
@@ -139,7 +135,7 @@ export function GmailTab() {
             <Button
               variant="ghost"
               size="sm"
-              onPress={() => void handleDisconnect()}
+              onPress={() => handleDisconnect()}
             >
               <Plug size={14} />
               Déconnecter
@@ -201,7 +197,6 @@ export function GmailTab() {
             <Textarea
               value={gmail.signature ?? ""}
               onChange={(e) => updateSettings("gmail", { ...gmail, signature: e.target.value })}
-              onBlur={() => void saveSettings()}
               rows={4}
               placeholder={"Prénom Nom\nFonction · Société\n06 00 00 00 00"}
               className="w-full sm:w-96"
@@ -222,7 +217,6 @@ export function GmailTab() {
                   const n = Math.max(0, Math.min(60, Number(e.target.value) || 0));
                   updateSettings("gmail", { ...gmail, undoSendSeconds: n });
                 }}
-                onBlur={() => void saveSettings()}
                 wrapperClassName="w-24"
                 aria-label="Fenêtre d'annulation d'envoi, en secondes"
               />
@@ -246,7 +240,6 @@ export function GmailTab() {
                   const n = Math.max(1, Math.min(60, Number(e.target.value) || 1));
                   updateSettings("gmail", { ...gmail, followupDays: n });
                 }}
-                onBlur={() => void saveSettings()}
                 wrapperClassName="w-24"
                 aria-label="Délai par défaut d'un rappel de relance, en jours"
               />
@@ -262,10 +255,7 @@ export function GmailTab() {
           >
             <Switch
               isSelected={gmail.autoLabel ?? false}
-              onChange={(sel) => {
-                updateSettings("gmail", { ...gmail, autoLabel: Boolean(sel) });
-                void saveSettings();
-              }}
+              onChange={(sel) => updateSettings("gmail", { ...gmail, autoLabel: Boolean(sel) })}
               aria-label="Classement automatique des emails par l'IA locale"
             />
           </SettingRow>
@@ -277,10 +267,7 @@ export function GmailTab() {
             >
               <NativeSelect
                 value={gmail.autoLabelConfidence ?? DEFAULT_CONFIDENCE_LEVEL}
-                onChange={(v) => {
-                  updateSettings("gmail", { ...gmail, autoLabelConfidence: v });
-                  void saveSettings();
-                }}
+                onChange={(v) => updateSettings("gmail", { ...gmail, autoLabelConfidence: v })}
                 options={CONFIDENCE_LEVELS.map((l) => ({ value: l.value, label: l.label }))}
               />
             </SettingRow>
@@ -292,10 +279,7 @@ export function GmailTab() {
           >
             <Switch
               isSelected={gmail.blockRemoteImages ?? false}
-              onChange={(sel) => {
-                updateSettings("gmail", { ...gmail, blockRemoteImages: Boolean(sel) });
-                void saveSettings();
-              }}
+              onChange={(sel) => updateSettings("gmail", { ...gmail, blockRemoteImages: Boolean(sel) })}
               aria-label="Masquer les images distantes des emails"
             />
           </SettingRow>
@@ -307,10 +291,7 @@ export function GmailTab() {
             <div className="flex items-center gap-3">
               <Switch
                 isSelected={gmail.listSummary ?? false}
-                onChange={(sel) => {
-                  updateSettings("gmail", { ...gmail, listSummary: Boolean(sel) });
-                  void saveSettings();
-                }}
+                onChange={(sel) => updateSettings("gmail", { ...gmail, listSummary: Boolean(sel) })}
                 aria-label="Mini-résumé des emails dans la liste par l'IA locale"
               />
               {(gmail.listSummary ?? false) && (
@@ -442,7 +423,7 @@ export function GmailTab() {
                       variant="ghost"
                       size="sm"
                       aria-label={`Retirer ${a}`}
-                      onPress={() => void removeAlias(a)}
+                      onPress={() => removeAlias(a)}
                     >
                       <Trash size={14} />
                     </Button>
@@ -465,7 +446,7 @@ export function GmailTab() {
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault();
-                    void addAlias();
+                    addAlias();
                   }
                 }}
                 wrapperClassName="w-full sm:w-72"
@@ -473,7 +454,7 @@ export function GmailTab() {
               <Button
                 variant="primary"
                 size="sm"
-                onPress={() => void addAlias()}
+                onPress={() => addAlias()}
                 isDisabled={!canAdd}
               >
                 Ajouter

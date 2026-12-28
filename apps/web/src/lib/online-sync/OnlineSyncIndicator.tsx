@@ -32,11 +32,11 @@ export function onlineSyncLabel(sync: {
     case "connecting":
       return "Connexion au serveur de synchronisation…";
     case "connected":
-      return "Synchronisation temps réel active";
+      return sync.lastError ? `Synchronisation incomplète · ${sync.lastError}` : "Synchronisation temps réel active";
     case "error":
       return `Erreur · ${sync.lastError ?? "voir détails"}`;
     case "disabled":
-      return "Coffre en ligne non configuré";
+      return sync.lastError ? `Synchronisation incomplète · ${sync.lastError}` : "Coffre en ligne non configuré";
     case "offline":
     default:
       return "Hors-ligne · reconnexion automatique";
@@ -49,9 +49,11 @@ export function OnlineSyncIndicator({ size = "sm" }: { size?: "sm" | "md" }) {
 
   if (!sync) return null;
 
-  const unconfigured = sync.status === "disabled";
+  const incomplete = !!sync.lastError && (sync.status === "connected" || sync.status === "disabled");
+  const unconfigured = sync.status === "disabled" && !incomplete;
   const dotSize = size === "sm" ? 8 : 10;
   const color = (() => {
+    if (incomplete) return "var(--warning)";
     switch (sync.status) {
       case "connecting":
         return "var(--accent)";
@@ -90,7 +92,7 @@ export function OnlineSyncIndicator({ size = "sm" }: { size?: "sm" | "md" }) {
               backgroundColor: unconfigured ? "transparent" : color,
               border: unconfigured ? "1px solid var(--text-muted)" : undefined,
               boxShadow:
-                sync.status === "connected"
+                sync.status === "connected" && !incomplete
                   ? "0 0 6px -1px oklch(0.65 0.16 150 / 0.5)"
                   : sync.status === "error"
                     ? "0 0 6px -1px var(--danger)"
@@ -156,7 +158,7 @@ export function OnlineSyncIndicator({ size = "sm" }: { size?: "sm" | "md" }) {
               </div>
             )}
 
-            {sync.lastError && (
+            {sync.lastError && !label.includes(sync.lastError) && (
               <p
                 className="mb-2 text-[11px]"
                 style={{ color: "var(--danger)" }}

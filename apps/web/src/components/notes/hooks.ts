@@ -272,8 +272,7 @@ export function useRenameFolder() {
 
   const renameFolder = useCallback(
     async (oldPath: string, newPath: string): Promise<void> => {
-      await mutation.mutateAsync({ oldPath, newPath });
-      followFolderRename(oldPath, newPath);
+      await followFolderRename(oldPath, newPath, () => mutation.mutateAsync({ oldPath, newPath }));
       // Refetch BEFORE returning so callers (which may navigate to the new
       // path) see fresh data immediately, mirroring the pattern in
       // useCreateFolder above.
@@ -357,6 +356,8 @@ export function useUpdateFolder() {
 
 export interface UseNoteResult {
   note: Note | null;
+  /** Type réel de l'entité chargée : `entities.get` rend aussi personnes, organisations et todos. */
+  typeId: string | null;
   isLoading: boolean;
   isError: boolean;
   errorMessage: string | null;
@@ -384,22 +385,23 @@ export function useNote(id: string): UseNoteResult {
 
   if (!hasBackend) {
     const note = getNoteById(id) ?? null;
-    return { note, isLoading: false, isError: false, errorMessage: null, isFallback: true };
+    return { note, typeId: null, isLoading: false, isError: false, errorMessage: null, isFallback: true };
   }
 
   // Worker still booting — show a loading state instead of an error so we
   // don't render "Note introuvable" until the vault is actually up.
   if (!workerReady) {
-    return { note: null, isLoading: true, isError: false, errorMessage: null, isFallback: false };
+    return { note: null, typeId: null, isLoading: true, isError: false, errorMessage: null, isFallback: false };
   }
 
   if (query.isLoading) {
-    return { note: null, isLoading: true, isError: false, errorMessage: null, isFallback: false };
+    return { note: null, typeId: null, isLoading: true, isError: false, errorMessage: null, isFallback: false };
   }
 
   if (query.isError || !query.data) {
     return {
       note: null,
+      typeId: null,
       isLoading: false,
       isError: true,
       errorMessage: query.error?.message ?? "Note introuvable",
@@ -409,6 +411,7 @@ export function useNote(id: string): UseNoteResult {
 
   return {
     note: entityToNote(query.data),
+    typeId: query.data.typeId,
     isLoading: false,
     isError: false,
     errorMessage: null,
@@ -1074,8 +1077,7 @@ export function useMoveFolder() {
 
   const moveFolder = useCallback(
     async (oldPath: string, newPath: string): Promise<void> => {
-      await mutation.mutateAsync({ oldPath, newPath });
-      followFolderRename(oldPath, newPath);
+      await followFolderRename(oldPath, newPath, () => mutation.mutateAsync({ oldPath, newPath }));
       await utils.vault.folders.list.refetch();
     },
     [mutation, utils],

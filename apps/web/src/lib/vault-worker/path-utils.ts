@@ -72,3 +72,23 @@ export function derivePath(filePath: string | null): string {
   if (!filePath) return "";
   return filePath.replace(/\.md$/i, "").split("/").join(" ");
 }
+
+/** Premier nom libre en ajoutant `-2`, `-3`… avant l'extension. */
+export async function firstFreePath(path: string, isTaken: (p: string) => Promise<boolean>): Promise<string> {
+  const dot = path.lastIndexOf(".");
+  const cut = dot > path.lastIndexOf("/") + 1 ? dot : path.length;
+  for (let n = 2; n <= 9999; n++) {
+    const candidate = `${path.slice(0, cut)}-${n}${path.slice(cut)}`;
+    if (!(await isTaken(candidate))) return candidate;
+  }
+  throw new Error(`Aucun nom libre pour ${path}.`);
+}
+
+/**
+ * Vrai si deux chemins ne diffèrent que par leur suffixe `-N` (`Idee.md`, `Idee-2.md`). Quatre chiffres : une année, pas un suffixe.
+ * shortcut: `Lot-12` et `Lot-13` restent confondus, et un 1 000e homonyme change de nom à chaque op ; marquer le suffixe en base si ça gêne.
+ */
+export function sameButSuffix(a: string, b: string): boolean {
+  const bare = (p: string): string => p.replace(/(-([2-9]|[1-9]\d{1,2}))+(\.[^./]*)?$/, "$3");
+  return bare(a) === bare(b);
+}

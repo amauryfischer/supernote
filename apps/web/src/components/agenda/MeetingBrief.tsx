@@ -1,9 +1,11 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import type { CalEventRow } from "@supernote/ipc";
 import { Button } from "@supernote/ui";
 import { useSettings } from "@/components/settings/SettingsContext";
+import { ReceivedButton } from "@/components/mail/ReceivedButton";
 import { useMailCommitments } from "@/components/mail/useMailCommitments";
 import { trpc } from "@/lib/trpc/client";
 import {
@@ -16,7 +18,7 @@ import {
   type ContactRow,
   type PersonCommitment,
 } from "@/lib/meeting-brief";
-import { usePersonThreads } from "./useMeetingBrief";
+import { useDoneTodoIds, usePersonThreads } from "./useMeetingBrief";
 
 interface Line {
   key: string;
@@ -24,6 +26,7 @@ interface Line {
   meta: string;
   late?: boolean;
   onOpen: () => void;
+  action?: ReactNode;
 }
 
 function shortDate(value: string): string {
@@ -40,25 +43,27 @@ function BriefLines({ title, lines }: { title: string; lines: Line[] }) {
         {title}
       </span>
       {lines.map((l) => (
-        <Button
-          key={l.key}
-          variant="ghost"
-          size="sm"
-          onPress={l.onOpen}
-          className="flex min-h-8 w-full! min-w-0 items-center justify-start! gap-2 px-1! text-left text-sm font-normal!"
-        >
-          <span className="min-w-0 flex-1 truncate" style={{ color: "var(--text-primary)" }}>
-            {l.label}
-          </span>
-          {l.meta && (
-            <span
-              className="shrink-0 text-[11px] tabular-nums"
-              style={{ color: l.late ? "var(--danger, #c0392b)" : "var(--text-muted)" }}
-            >
-              {l.meta}
+        <div key={l.key} className="flex min-w-0 items-center">
+          <Button
+            variant="ghost"
+            size="sm"
+            onPress={l.onOpen}
+            className="flex min-h-8 min-w-0 flex-1! items-center justify-start! gap-2 px-1! text-left text-sm font-normal!"
+          >
+            <span className="min-w-0 flex-1 truncate" style={{ color: "var(--text-primary)" }}>
+              {l.label}
             </span>
-          )}
-        </Button>
+            {l.meta && (
+              <span
+                className="shrink-0 text-[11px] tabular-nums"
+                style={{ color: l.late ? "var(--danger, #c0392b)" : "var(--text-muted)" }}
+              >
+                {l.meta}
+              </span>
+            )}
+          </Button>
+          {l.action}
+        </div>
       ))}
     </div>
   );
@@ -122,7 +127,13 @@ function PersonBrief({
       {hasBrief && (
         <div className="ml-1 flex flex-col gap-1.5 border-l pl-3" style={{ borderColor: "var(--border-subtle)" }}>
           <BriefLines title="Je lui dois" lines={commitments.mine.map(toLine)} />
-          <BriefLines title="On me doit" lines={commitments.theirs.map(toLine)} />
+          <BriefLines
+            title="On me doit"
+            lines={commitments.theirs.map((x) => ({
+              ...toLine(x),
+              action: <ReceivedButton accountId={accountId} threadId={x.threadId} commitmentKey={x.commitment.key} />,
+            }))}
+          />
           <BriefLines
             title="Derniers échanges"
             lines={threads.map((t) => ({
@@ -161,6 +172,7 @@ export function MeetingBrief({
   const accountId = settings.gmail.connectedEmail;
   const { all } = useMailCommitments();
   const { people, hidden } = briefPeople(event, contacts);
+  const doneTodoIds = useDoneTodoIds(people.length > 0);
   if (people.length === 0) return null;
   return (
     <div className="flex flex-col gap-1">
@@ -171,7 +183,7 @@ export function MeetingBrief({
             key={p.attendee.email}
             person={p}
             accountId={accountId}
-            commitments={commitmentsFor(all, accountId, p.emails)}
+            commitments={commitmentsFor(all, accountId, p.emails, doneTodoIds)}
             excludeNoteId={event.noteId}
             statusLabel={statusLabel}
           />

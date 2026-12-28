@@ -1330,6 +1330,13 @@ export function FileTree({
         return;
       }
 
+      const moveFailed = (err: unknown) =>
+        toast({
+          title: "Impossible de déplacer le dossier",
+          description: err instanceof Error ? err.message : undefined,
+          variant: "danger",
+        });
+
       // Un sous-arbre monté (`@mounts/...`) est en lecture seule : on refuse
       // tout déplacement dont la source OU la destination y atterrirait. Le
       // worker rejetterait l'écriture ; on évite l'aller-retour + le toast.
@@ -1342,7 +1349,7 @@ export function FileTree({
         const targetPath = overId.slice(5);
         if (isMountScopedPath(targetPath)) return;
         const leaf = activePath.split("/").pop()!;
-        void moveFolder(activePath, `${targetPath}/${leaf}`);
+        void moveFolder(activePath, `${targetPath}/${leaf}`).catch(moveFailed);
         setExpanded(targetPath, true);
         return;
       }
@@ -1354,7 +1361,7 @@ export function FileTree({
         const newParent = getParentPath(siblingPath);
         const leaf = activePath.split("/").pop()!;
         const newPath = newParent ? `${newParent}/${leaf}` : leaf;
-        void moveFolder(activePath, newPath);
+        void moveFolder(activePath, newPath).catch(moveFailed);
         if (newParent) setExpanded(newParent, true);
         return;
       }
@@ -1372,7 +1379,7 @@ export function FileTree({
         setChildOrders((m) => new Map(m).set(activeParent, prev)),
       );
     },
-    [orderedFolders, childOrders, reorderFolders, moveFolder, setExpanded, handleDropNote],
+    [orderedFolders, childOrders, reorderFolders, moveFolder, setExpanded, handleDropNote, toast],
   );
 
   return (

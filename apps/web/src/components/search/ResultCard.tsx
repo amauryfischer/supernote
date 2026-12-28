@@ -12,24 +12,12 @@ import type { SearchResult } from "@supernote/ipc";
 import type { Icon } from "@phosphor-icons/react";
 import { useRouter } from "next/navigation";
 import { Button } from "@supernote/ui";
+import { entityHref } from "@/lib/unified-search";
 
 interface ResultCardProps {
   result: SearchResult;
   query: string;
   debugMode?: boolean;
-}
-
-/**
- * Map an entity to the route that displays it. Mirrors the helper in
- * `command/CommandPalette.tsx` — kept duplicated here (rather than shared
- * via a util) because the type-id ↔ route mapping is page-policy and may
- * diverge as routes evolve.
- */
-function entityHref(entityId: string, typeId: string): string {
-  const t = typeId.toLowerCase();
-  if (t === "personne" || t === "contact") return `/contacts/${entityId}`;
-  if (t === "template") return `/templates?id=${encodeURIComponent(entityId)}`;
-  return `/notes/${entityId}`;
 }
 
 const TYPE_ICONS: Record<string, Icon> = {

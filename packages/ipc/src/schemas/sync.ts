@@ -57,6 +57,8 @@ export const ApplyOpsOutput = z.object({
   skipped: z.number().int().nonnegative(),
   /** Ids des pièces jointes écartées faute d'octets locaux : à retenter avec `files`. */
   missing: z.array(z.string()).optional(),
+  /** `opId` des ops qui ont levé (disque, base) : à rejouer, contrairement aux `skipped` écartées exprès. */
+  failed: z.array(z.string()).optional(),
 });
 export type ApplyOpsOutput = z.infer<typeof ApplyOpsOutput>;
 

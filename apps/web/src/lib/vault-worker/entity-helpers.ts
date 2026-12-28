@@ -101,9 +101,10 @@ export function deriveTitle(fieldsJson: string | null, filePath: string | null):
  * FTS5 has its own query syntax (AND OR NOT NEAR, quoted phrases, prefix
  * `*`, column filters with `col:`). Forwarding raw user input would let a
  * stray colon or unbalanced quote throw a syntax error AND would change
- * semantics in surprising ways. We sanitize each whitespace-delimited
- * token, wrap it as a quoted phrase, and append `*` for prefix matching —
- * matching MiniSearch's old `prefix: true` behavior.
+ * semantics in surprising ways. Each whitespace-delimited word becomes a
+ * quoted phrase with a trailing `*` (prefix match). Inside the quotes the
+ * unicode61 tokenizer splits on punctuation exactly as it did at index time,
+ * so "compte-rendu" looks for `compte` followed by `rendu…`.
  *
  * Fuzzy matching (`fuzzy: 0.2` in the old MiniSearch config) is not
  * supported by FTS5 natively. The prefix glob covers most of what fuzzy
@@ -113,13 +114,9 @@ export function deriveTitle(fieldsJson: string | null, filePath: string | null):
  */
 export function buildFtsMatch(raw: string): string | null {
   const tokens = raw
-    .toLowerCase()
-    // Strip FTS5 special characters. Keep letters/digits/underscore — the
-    // unicode61 tokenizer with `remove_diacritics 2` does case-folding and
-    // diacritic removal at index time, so passing "lea" matches "Léa".
-    .split(/\s+/)
-    .map((t) => t.replace(/["():\-.\^*¬]/g, ""))
-    .filter((t) => t.length > 0);
+    // Le guillemet et l'octet nul sont les seuls caractères qui sortent d'une phrase FTS5.
+    .split(/[\s"\0]+/)
+    .filter((t) => /[\p{L}\p{N}\p{Co}]/u.test(t));
   if (tokens.length === 0) return null;
   return tokens.map((t) => `"${t}"*`).join(" ");
 }
@@ -129,6 +126,10 @@ export function ftsAdd(db: Database, doc: EntityDoc): void {
   // duplicate hits in the same query. FTS5 has no UNIQUE constraint on the
   // UNINDEXED `id`, so we explicitly delete-then-insert.
   db.run(`DELETE FROM entity_fts WHERE id = ?`, [doc.id]);
+  ftsInsert(db, doc);
+}
+
+function ftsInsert(db: Database, doc: EntityDoc): void {
   db.run(
     `INSERT INTO entity_fts (id, title, body, tags, path) VALUES (?, ?, ?, ?, ?)`,
     [doc.id, doc.title, doc.body, doc.tags, doc.path],
@@ -206,7 +207,8 @@ export function ftsRebuild(db: Database, vaultId: string): void {
     // Purge sans condition : le worker ne voit qu'un coffre à la fois.
     db.run(`DELETE FROM entity_fts`);
     for (const r of allEntities) {
-      ftsAdd(db, {
+      // Table vidée juste au-dessus : le DELETE de `ftsAdd` relirait tout l'index à chaque note.
+      ftsInsert(db, {
         id: r["id"] as string,
         typeId: r["typeId"] as string,
         title: deriveTitle(r["fields"] as string | null, r["filePath"] as string | null),

@@ -123,6 +123,15 @@ export function extractCanvasField(
   return null;
 }
 
+const baseName = (p: string): string => p.slice(p.lastIndexOf("/") + 1);
+
+/** Un fichier qui change de nom emporte les champs qui le citent : les visionneuses ouvrent `attachmentFile`, pas `filePath`. */
+export function renameFileFields(fields: Record<string, unknown>, from: string, to: string): void {
+  if (fields["attachmentFile"] === baseName(from)) fields["attachmentFile"] = baseName(to);
+  const [oldScene, newScene] = [excalidrawSiblingPath(from), excalidrawSiblingPath(to)];
+  if (oldScene && newScene && fields["canvasFile"] === baseName(oldScene)) fields["canvasFile"] = baseName(newScene);
+}
+
 /** Parse a frontmatter-stored canvas JSON into the shape expected by the bridge. */
 export function parseCanvasJson(json: string): CanvasDocument {
   try {

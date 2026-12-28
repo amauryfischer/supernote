@@ -69,8 +69,8 @@ export async function createSyncBackend() {
   const epoch = store.epoch();
 
   // ── Op-log compaction ──────────────────────────────────────────────────────
-  // With entity-level last-write-wins, only the LATEST op per (vault, entity)
-  // matters for convergence: a late client replaying a compacted log still
+  // With entity-level last-write-wins, only the WINNING op per (vault, entity)
+  // matters for convergence (the last arrival is kept too): a late client replaying a compacted log still
   // materialises the exact same final state. Superseded ops older than the
   // grace window are purged so the log (and the initial replay) stays bounded.
   async function compact() {

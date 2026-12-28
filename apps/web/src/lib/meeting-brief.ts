@@ -1,7 +1,7 @@
 import type { CalEventRow } from "@supernote/ipc";
 import { contactEmails, findContactMatch } from "@/lib/contact-from-email";
 import type { ThreadListItem } from "@/lib/gmail";
-import type { Commitment, ThreadCommitments } from "@/lib/mail-commitments";
+import { isSettled, type Commitment, type ThreadCommitments } from "@/lib/mail-commitments";
 
 export const MAX_BRIEF_PEOPLE = 6;
 export const BRIEF_ITEMS = 3;
@@ -48,8 +48,8 @@ export function briefPeople(event: CalEventRow, contacts: ContactRow[]): { peopl
 }
 
 // Un « Je dois » accepté vit ensuite dans /todos : passé deux semaines, il n'éclaire plus la réunion.
-function stillOpen(c: Commitment, staleBefore: string): boolean {
-  if (c.status === "dismissed") return false;
+function stillOpen(c: Commitment, staleBefore: string, doneTodoIds: ReadonlySet<string>): boolean {
+  if (c.status === "dismissed" || isSettled(c, doneTodoIds)) return false;
   return c.status === "suggested" || !c.due || c.due >= staleBefore;
 }
 
@@ -57,6 +57,7 @@ export function commitmentsFor(
   all: ThreadCommitments[],
   accountId: string,
   emails: readonly string[],
+  doneTodoIds: ReadonlySet<string>,
 ): { mine: PersonCommitment[]; theirs: PersonCommitment[] } {
   const wanted = new Set(emails.map((e) => e.toLowerCase()));
   const staleBefore = localDay(-STALE_ACCEPTED_DAYS);
@@ -64,7 +65,7 @@ export function commitmentsFor(
     .filter((tc) => tc.accountId === accountId)
     .flatMap((tc) =>
       tc.items
-        .filter((c) => wanted.has(c.whoEmail.toLowerCase()) && stillOpen(c, staleBefore))
+        .filter((c) => wanted.has(c.whoEmail.toLowerCase()) && stillOpen(c, staleBefore, doneTodoIds))
         .map((c) => ({ commitment: c, threadId: tc.threadId })),
     );
   const byDue = (a: PersonCommitment, b: PersonCommitment) =>
@@ -75,9 +76,14 @@ export function commitmentsFor(
   };
 }
 
-export function briefSummary(people: BriefPerson[], all: ThreadCommitments[], accountId: string): string {
+export function briefSummary(
+  people: BriefPerson[],
+  all: ThreadCommitments[],
+  accountId: string,
+  doneTodoIds: ReadonlySet<string>,
+): string {
   const open = people.reduce((n, p) => {
-    const c = commitmentsFor(all, accountId, p.emails);
+    const c = commitmentsFor(all, accountId, p.emails, doneTodoIds);
     return n + c.mine.length + c.theirs.length;
   }, 0);
   const known = people.filter((p) => p.contactId).map((p) => p.name.split(/\s+/)[0] ?? p.name).slice(0, 3);

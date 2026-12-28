@@ -9,7 +9,7 @@ import type { Database } from "./sqlite-adapter";
 import type { RouteHandler, RouterLifecycleHooks } from "./worker-router";
 import { row, rows, runInTransaction, type SqlRow } from "./sql";
 import { EMAIL_AI_CACHE_TYPE_ID, MAIL_ANNOTATION_TYPE_ID, MAIL_COMMITMENT_TYPE_ID, MAIL_TICKET_TYPE_ID, MAIL_RETURN_TYPE_ID } from "./seed-default-types";
-import { nextTs, now, tombstoneAdd } from "./entity-helpers";
+import { nextTs, tombstoneAdd } from "./entity-helpers";
 import { digestOf, parseDigest, type DigestMessage, type ThreadDigest } from "../mail-digest";
 
 /** Helpers du miroir mail dont `sync.applyOps` a besoin pour répercuter les ops reçues. */
@@ -555,7 +555,7 @@ export function buildMailRoutes(
     const existing = row(db.exec(`SELECT fields, sourceVaultId, updatedAt FROM entity WHERE id = ?`, [entityId]));
     if (!existing) return;
     const sourceVaultId = returnSource(typeId, existing);
-    const deletedAt = typeId === MAIL_RETURN_TYPE_ID ? nextTs(db, entityId, sourceVaultId) : now();
+    const deletedAt = nextTs(db, entityId, sourceVaultId);
     db.run(`DELETE FROM entity WHERE id = ?`, [entityId]);
     tombstoneAdd(db, entityId, sourceVaultId, deletedAt);
     const previous = { id: entityId, typeId, fields: parseFields(existing["fields"]), sourceVaultId, updatedAt: existing["updatedAt"] };
@@ -569,7 +569,7 @@ export function buildMailRoutes(
     const { typeId, entityId, filePath, base } = target;
     const existing = row(db.exec(`SELECT id, fields, filePath, sourceVaultId FROM entity WHERE id = ?`, [entityId]));
     const sourceVaultId = returnSource(typeId, existing);
-    const ts = typeId === MAIL_RETURN_TYPE_ID ? nextTs(db, entityId, sourceVaultId) : now();
+    const ts = nextTs(db, entityId, sourceVaultId);
     if (existing) {
       const oldFields: Record<string, unknown> = (() => {
         try { return JSON.parse((existing["fields"] as string) || "{}"); } catch { return {}; }

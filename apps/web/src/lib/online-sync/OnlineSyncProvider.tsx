@@ -26,10 +26,11 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import type { EntityOp } from "@supernote/sync";
 import { useVault } from "@/lib/pwa/PwaVaultSetup";
-import { onWorkerMessage } from "@/lib/trpc/browser-link";
+import { getLastVaultReady, onWorkerMessage } from "@/lib/trpc/browser-link";
 import { trpcVanillaClient } from "@/lib/trpc/client";
 import { MAIL_MIRROR_RECEIVED_EVENT } from "@/lib/mail-mirror";
 import {
@@ -41,7 +42,16 @@ import {
   type OnlineSyncConfig,
 } from "./config-storage";
 import { isCloudVaultActive } from "@/lib/trpc/client";
-import { loadPendingOps, savePendingOps } from "./pendingStore";
+import {
+  loadPendingOps,
+  loadTooLarge,
+  localRoomKey,
+  savePendingOps,
+  saveTooLarge,
+  subscribeTooLarge,
+  tooLargeMessage,
+} from "./pendingStore";
+import { refusedStore } from "./refusedStore";
 import { OnlineSyncClient, type OnlineSyncStatus } from "./client";
 import { attachmentUpload, noteAppliedBatch, retryParked, retryUploads, scheduleUpload } from "./attachment-bytes";
 
@@ -194,12 +204,18 @@ export function OnlineSyncProvider({ children }: { children: React.ReactNode }) 
       window.dispatchEvent(
         new CustomEvent("supernote:index-progress", { detail: { indexed: count, total: count } }),
       );
+    // Le cache mail et les reports (objets, expéditeurs, extraits, résumés IA) ne partent que
+    // dans un salon protégé : un salon libre se lit avec son seul nom.
+    const mayLeave = (op: EntityOp) => !/^(eac|mrt)_/.test(op.entityId) || !!config.token.trim();
     const applyWithFiles = async (ops: EntityOp[], files: Record<string, ArrayBuffer>) => {
       if (!roomStillActive()) throw new Error("sync room changed");
       const res = await trpcVanillaClient.sync.applyOps.mutate({ ops, files });
       refreshUi(ops.length);
-      return res.missing ?? [];
+      // Une reprise qui lève reste en attente, comme sans ses octets.
+      const failed = new Set(res.failed);
+      return [...(res.missing ?? []), ...ops.filter((op) => failed.has(op.opId)).map((op) => op.entityId)];
     };
+    const roomKey = localRoomKey(getLastVaultReady()?.vaultId ?? "", boundRoom);
     const client = new OnlineSyncClient({
       serverUrl: config.serverUrl,
       vaultKey: config.vaultKey,
@@ -220,11 +236,12 @@ export function OnlineSyncProvider({ children }: { children: React.ReactNode }) 
             window.dispatchEvent(new CustomEvent(MAIL_MIRROR_RECEIVED_EVENT));
           }
         }
+        return res.failed ?? [];
       },
       getSnapshot: async () => {
         if (!roomStillActive()) throw new Error("sync room changed");
         const res = await trpcVanillaClient.sync.snapshot.query();
-        return res.ops as EntityOp[];
+        return (res.ops as EntityOp[]).filter(mayLeave);
       },
       onSeq: (seq) => {
         if (!roomStillActive()) return;
@@ -235,6 +252,10 @@ export function OnlineSyncProvider({ children }: { children: React.ReactNode }) 
         if (!roomStillActive()) return;
         const latest = loadOnlineSyncConfig();
         saveOnlineSyncConfig({ ...latest, seeded: true });
+      },
+      onSeedNeeded: () => {
+        if (!roomStillActive()) return;
+        saveOnlineSyncConfig({ ...loadOnlineSyncConfig(), seeded: false });
       },
       onEpochChange: (epoch) => {
         if (!roomStillActive()) return;
@@ -251,6 +272,8 @@ export function OnlineSyncProvider({ children }: { children: React.ReactNode }) 
         load: () => loadPendingOps(config.vaultKey),
         save: (ops) => savePendingOps(config.vaultKey, ops),
       },
+      refused: refusedStore(roomKey),
+      tooLarge: { load: () => loadTooLarge(roomKey), save: (list) => saveTooLarge(roomKey, list) },
       onStatus: (s, detail) => {
         setStatus(s);
         setLastError(detail?.error ?? null);
@@ -275,22 +298,12 @@ export function OnlineSyncProvider({ children }: { children: React.ReactNode }) 
         // Les entités montées (provenance ≠ null) ne vont JAMAIS dans le salon
         // du père — le MountSyncManager les route vers leur salon d'origine.
         if (m.sourceVaultId) return;
-        // Le cache mail et les reports (objets, expéditeurs, extraits, résumés IA) ne partent que
-        // dans un salon protégé : un salon libre se lit avec son seul nom.
-        if (/^(eac|mrt)_/.test(m.op?.entityId ?? "") && !config.token.trim()) return;
-        if (!m.op) return;
+        if (!m.op || !mayLeave(m.op)) return;
         client.enqueue([m.op]);
         const upload = attachmentUpload(m.op);
         if (upload) scheduleUpload(upload);
       }
     });
-
-    // Flush pending pushes before the tab goes away. `keepalive` lets the
-    // request survive the page teardown; if it still fails, the durable
-    // pending journal carries the ops to the next session.
-    const onHide = () => void client.flush({ keepalive: true });
-    window.addEventListener("pagehide", onHide);
-    document.addEventListener("visibilitychange", onHide);
 
     // Vault switches terminate the worker SYNCHRONOUSLY (and then rewrite
     // the sync config) long before React commits the state change that runs
@@ -303,8 +316,6 @@ export function OnlineSyncProvider({ children }: { children: React.ReactNode }) 
       unsub();
       clearInterval(parkedTimer);
       clearInterval(uploadTimer);
-      window.removeEventListener("pagehide", onHide);
-      document.removeEventListener("visibilitychange", onHide);
       window.removeEventListener("supernote:vault-unready", onUnready);
       client.stop();
       clientRef.current = null;
@@ -320,9 +331,14 @@ export function OnlineSyncProvider({ children }: { children: React.ReactNode }) 
     config.token,
   ]);
 
+  const tooLarge = useSyncExternalStore(
+    subscribeTooLarge,
+    () => tooLargeMessage(getLastVaultReady()?.vaultId ?? "", `${config.serverUrl}|${normalizeVaultKey(config.vaultKey)}`),
+    () => null,
+  );
   const value = useMemo<OnlineSyncState>(
-    () => ({ status, config, lastError, enable, disable }),
-    [status, config, lastError, enable, disable],
+    () => ({ status, config, lastError: lastError ?? tooLarge, enable, disable }),
+    [status, config, lastError, tooLarge, enable, disable],
   );
 
   return <OnlineSyncContext.Provider value={value}>{children}</OnlineSyncContext.Provider>;

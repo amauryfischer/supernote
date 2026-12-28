@@ -100,7 +100,7 @@ export function useAgendaData(range: { from: number; to: number }, opts: { check
         atMs: null,
         onOpen:
           item.kind === "todo"
-            ? () => navigate("/todos")
+            ? () => navigate(`/todos?edit=${encodeURIComponent(item.entityId)}`)
             : () =>
                 window.dispatchEvent(
                   new CustomEvent("supernote:open-peek", { detail: { baseId: item.typeId, entityId: item.entityId } }),

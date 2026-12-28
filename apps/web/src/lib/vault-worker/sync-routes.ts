@@ -6,8 +6,10 @@
 import type { Database } from "./sqlite-adapter";
 import type { RouteHandler } from "./worker-router";
 import type { MailMirror } from "./mail-routes";
-import { row, rows, runInTransaction, type SqlValue } from "./sql";
+import { row, rows, runInTransaction, type SqlRow, type SqlValue } from "./sql";
 import {
+  parseFrontmatter,
+  readVaultFile,
   serializeFrontmatter,
   writeVaultFile,
   deleteVaultFile,
@@ -23,11 +25,13 @@ import {
   writeExcalidrawSibling,
   extractCanvasField,
   parseCanvasJson,
+  renameFileFields,
 } from "./canvas-excalidraw-io";
+import { excalidrawSiblingPath } from "@supernote/canvas/excalidraw";
 import { isSyncedAttachment, sha256Hex } from "../attachments-path";
 import { resolveMountWrite, crossProvenanceCollision } from "./mount-provenance";
 import { decodeTagPaths } from "./tag-paths";
-import { derivePath } from "./path-utils";
+import { derivePath, firstFreePath, sameButSuffix } from "./path-utils";
 import { TEMPLATE_TYPE_ID, TEMPLATE_SEED_TS, EMAIL_AI_CACHE_TYPE_ID, MAIL_COMMITMENT_TYPE_ID, MAIL_ANNOTATION_TYPE_ID, MAIL_TICKET_TYPE_ID, MAIL_RETURN_TYPE_ID, COOLING_MARK_TYPE_ID } from "./seed-default-types";
 import {
   now,
@@ -53,9 +57,10 @@ export function buildSyncRoutes(
   io: {
     runSerialized: <T>(key: string, fn: () => Promise<T>) => Promise<T>;
     fileExistsAt: (path: string) => Promise<boolean>;
+    sameFileByCase: (oldPath: string, newPath: string) => Promise<boolean>;
   },
 ): Record<string, RouteHandler> {
-  const { runSerialized, fileExistsAt } = io;
+  const { runSerialized, fileExistsAt, sameFileByCase } = io;
   const { MAIL_STATE_THREAD_ID, dropMirroredThread, adoptSharedMailState, upsertSharedMailThread } = mail;
 
   // ── sync.* (online realtime sync) ────────────────────────────────────────────
@@ -151,6 +156,30 @@ export function buildSyncRoutes(
     return { vaultId, entityCount: r ? Number(r["c"]) : 0 };
   };
 
+  /** Vrai si le fichier présent à `path` est déjà celui de cette entité (base reconstruite, dossier resté en place). */
+  const isOwnFile = async (path: string, entityId: string, fields: Record<string, unknown>): Promise<boolean> => {
+    if (isMarkdownPath(path)) {
+      return parseFrontmatter(await readVaultFile(vaultHandle, path.split("/"))).frontmatter["id"] === entityId;
+    }
+    const hash = fields["attachmentHash"];
+    return !!hash && (await sha256Hex(await readVaultFileBinary(vaultHandle, path.split("/")))) === hash;
+  };
+
+  /** Même fichier adopté sous un autre id par chaque appareil (dossier répliqué, pointeur Google) : le suffixer doublerait tout le dossier. */
+  const isSameFile = async (owner: SqlRow, payload: NonNullable<SyncOp["payload"]>, path: string): Promise<boolean> => {
+    const ownerFields = safeParseFieldsBlob((owner["fields"] as string) || "{}");
+    if (typeof payload.fields["attachmentFile"] === "string" && !isMarkdownPath(path)) {
+      const hash = payload.fields["attachmentHash"];
+      if (!hash || !isSyncedAttachment(path, payload.fields)) return true;
+      return ownerFields["attachmentHash"] === hash || ((await fileExistsAt(path)) && (await isOwnFile(path, "", payload.fields)));
+    }
+    if (payload.typeId !== "note" || owner["typeId"] !== "note" || payload.tags?.length) return false;
+    if (((owner["body"] as string) ?? "") !== (payload.body ?? "")) return false;
+    const scene = typeof ownerFields["canvasFile"] === "string" ? await readExcalidrawSibling(vaultHandle, path) : null;
+    if (scene) ownerFields["canvas"] = JSON.stringify(scene);
+    return JSON.stringify(ownerFields) === JSON.stringify(payload.fields);
+  };
+
   /** Materialise a batch of remote ops into the local vault. LWW, no echo. */
   const syncApplyOps = async (input: unknown): Promise<unknown> => {
     const { ops, sourceVaultId, files } = (input as {
@@ -163,10 +192,11 @@ export function buildSyncRoutes(
     let applied = 0;
     let skipped = 0;
     const missing: string[] = [];
+    const failed: string[] = [];
     for (const op of ops ?? []) {
       // Même verrou que entitiesUpdate : une édition locale du même id ne
       // s'intercale plus entre l'écriture du fichier et celle de la ligne.
-      const outcome = await runSerialized(op.entityId, async (): Promise<"applied" | "skipped" | "missing"> => {
+      const outcome = await runSerialized(op.entityId, async (): Promise<"applied" | "skipped" | "missing" | "failed"> => {
       try {
         const existing = row(db.exec(
           `SELECT id, typeId, fields, filePath, updatedAt, sourceVaultId FROM entity WHERE id = ?`,
@@ -194,14 +224,12 @@ export function buildSyncRoutes(
           return "skipped";
         }
 
-        // Une échéance déjà traitée, repoussée par un appareil resté hors ligne, ramènerait le fil une seconde fois.
-        const isReturn = op.entityId.startsWith("mrt_");
-        const tombstoneSource = isReturn ? provenance : null;
-        if (isReturn && op.kind === "upsert" && opTs < tombstoneTs(db, op.entityId, tombstoneSource)) return "skipped";
+        // Une version plus vieille que la suppression, repoussée par un appareil resté hors ligne, ramènerait l'entité.
+        if (op.kind === "upsert" && opTs < tombstoneTs(db, op.entityId, provenance)) return "skipped";
 
         if (op.kind === "delete") {
           // Date absente ou hors calendrier : la suppression compte quand même.
-          const deletedAt = isReturn && op.ts > 0 && op.ts < 8.64e15 ? new Date(op.ts).toISOString() : now();
+          const deletedAt = op.ts > 0 && op.ts < 8.64e15 ? new Date(op.ts).toISOString() : now();
           if (existing) {
             const filePath = (existing["filePath"] as string) ?? "";
             if (filePath) {
@@ -217,12 +245,13 @@ export function buildSyncRoutes(
               db.run(`DELETE FROM entity WHERE id = ?`, [op.entityId]);
               ftsRemove(db, op.entityId);
               mentionsRemove(db, op.entityId);
-              tombstoneAdd(db, op.entityId, tombstoneSource, deletedAt); // block reindex resurrection
+              tombstoneAdd(db, op.entityId, provenance, deletedAt); // block reindex resurrection
               if (existing["typeId"] === EMAIL_AI_CACHE_TYPE_ID) dropMirroredThread(existing["fields"]);
             });
             return "applied";
           }
-          if (isReturn) tombstoneAdd(db, op.entityId, tombstoneSource, deletedAt);
+          // Une modification plus ancienne peut encore arriver d'un appareil resté hors ligne.
+          tombstoneAdd(db, op.entityId, provenance, deletedAt);
           return "skipped";
         }
 
@@ -239,32 +268,50 @@ export function buildSyncRoutes(
         // Mounted ops store under `@mounts/<slug>/…`; native ops keep their path.
         // Un chemin vide (ops eac/mail_commitment d'avant le correctif, encore dans
         // l'op-log) garde le chemin local : "" revendiqué bloquait toutes les autres ops.
-        let storedPath = payload.filePath
+        const wantedPath = payload.filePath
           ? resolveMountWrite(payload.filePath, provenance).filePath
           : ((existing?.["filePath"] as string | undefined) ?? "");
-        if (!storedPath) {
+        if (!wantedPath) {
           return "skipped";
         }
-        // Guard against filePath collisions with a DIFFERENT entity (the
-        // unique(vaultId, filePath) constraint). Don't clobber a local note.
-        const pathOwner = row(db.exec(
-          `SELECT id FROM entity WHERE vaultId = ? AND filePath = ? LIMIT 1`,
-          [vaultId, storedPath],
-        ));
-        if (pathOwner && (pathOwner["id"] as string) !== op.entityId && provenance === null && storedPath.startsWith("@system/")) {
-          // Sans fichier derrière, le chemin n'est qu'une étiquette : un ancien appareil y nomme pareil les repères de deux comptes.
-          storedPath = (existing?.["filePath"] as string | undefined) || `${storedPath}~${op.entityId}`;
-        } else if (pathOwner && (pathOwner["id"] as string) !== op.entityId) {
-          console.warn(
-            `[sync.applyOps] skip ${op.entityId}: filePath ${storedPath} owned by ${pathOwner["id"]}`,
-          );
-          return "skipped";
+        const oldPath = (existing?.["filePath"] as string | undefined) ?? "";
+        const ownerOf = (p: string): SqlRow | null =>
+          row(db.exec(`SELECT id, typeId, fields, body FROM entity WHERE vaultId = ? AND filePath = ? LIMIT 1`, [vaultId, p]));
+        const takenByOther = async (p: string): Promise<boolean> => {
+          const owner = ownerOf(p);
+          if (owner) return owner["id"] !== op.entityId;
+          if (provenance !== null) return false;
+          if (await fileExistsAt(p)) return !(await isOwnFile(p, op.entityId, payload.fields));
+          const scene = excalidrawSiblingPath(p);
+          return !!scene && (await fileExistsAt(scene));
+        };
+        // ⚠️ Chemin pris : suffixe local, sans op émise. L'autre appareil fait le choix inverse et ses ops portent son
+        // nom à lui : tant qu'il est pris ici on garde le nôtre, sinon chaque édition ajouterait un suffixe.
+        let storedPath = wantedPath;
+        const pathOwner = ownerOf(wantedPath);
+        if (pathOwner && pathOwner["id"] !== op.entityId) {
+          if (provenance === null && wantedPath.startsWith("@system/")) {
+            // Sans fichier derrière, le chemin n'est qu'une étiquette : un ancien appareil y nomme pareil les repères de deux comptes.
+            storedPath = oldPath || `${wantedPath}~${op.entityId}`;
+          } else {
+            if (!existing && (await isSameFile(pathOwner, payload, wantedPath))) return "skipped";
+            storedPath =
+              existing && sameButSuffix(oldPath, wantedPath) ? oldPath : await firstFreePath(wantedPath, takenByOther);
+          }
+        } else if (existing && provenance === null && (await sameFileByCase(oldPath, wantedPath))) {
+          // ⚠️ « Retirer l'ancien » effacerait le fichier qu'on vient d'écrire : on garde le nom que porte le disque.
+          storedPath = oldPath;
         }
+
+        // Exclut le retrait des sources d'un dossier déplacé : une op d'une autre entité peut reprendre un de ces chemins.
+        return await runSerialized(`path:${storedPath}`, async () => {
+        const occupant = ownerOf(storedPath);
+        if (occupant && occupant["id"] !== op.entityId) throw new Error(`Chemin pris entre-temps : ${storedPath}`);
 
         const fields = { ...payload.fields };
         // Strip a stray filePath key so it isn't double-stored in the blob.
         delete (fields as Record<string, unknown>)["filePath"];
-        const oldPath = (existing?.["filePath"] as string | undefined) ?? "";
+        renameFileFields(fields, wantedPath, storedPath);
         const renamed = !!existing && oldPath !== storedPath;
         // Pièce jointe : les octets d'abord, la ligne ensuite. Une ligne sans
         // fichier serait balayée par le reindex, puis le fichier réadopté sous un
@@ -301,14 +348,14 @@ export function buildSyncRoutes(
           }
         }
         let hash = "";
-        if (provenance === null && isMarkdownPath(payload.filePath)) {
+        if (provenance === null && isMarkdownPath(storedPath)) {
           const frontmatter: Record<string, unknown> = {
             id: op.entityId,
             type: typeName,
             ...fields,
           };
           const content = serializeFrontmatter(frontmatter, payload.body ?? "");
-          await writeVaultFile(vaultHandle, payload.filePath.split("/"), content);
+          await writeVaultFile(vaultHandle, storedPath.split("/"), content);
           hash = await hashContent(content);
         }
 
@@ -377,7 +424,7 @@ export function buildSyncRoutes(
           }
 
           // A synced (re)upsert of this id supersedes any earlier deletion.
-          tombstoneClear(db, op.entityId, tombstoneSource);
+          tombstoneClear(db, op.entityId, provenance);
           db.run(`DELETE FROM entity_tag WHERE entityId = ?`, [op.entityId]);
           applyEntityTags(db, vaultId, op.entityId, payload.tags ?? [], payload.updatedAt);
           // Le cache mail n'est pas une note : l'indexer ferait remonter objets et
@@ -395,7 +442,7 @@ export function buildSyncRoutes(
             ftsAdd(db, {
               id: op.entityId,
               typeId: payload.typeId,
-              title: deriveTitle(JSON.stringify(fields), payload.filePath),
+              title: deriveTitle(JSON.stringify(fields), storedPath),
               body: payload.body ?? "",
               tags: (payload.tags ?? []).join(" "),
               path: derivePath(storedPath),
@@ -458,12 +505,14 @@ export function buildSyncRoutes(
         }
 
         return "applied";
+        });
       } catch (err) {
         console.warn(`[sync.applyOps] op ${op.opId} failed (non-fatal)`, err);
-        return "skipped";
+        return "failed";
       }
       });
       if (outcome === "applied") applied++;
+      else if (outcome === "failed") failed.push(op.opId);
       else skipped++;
       if (outcome === "missing") missing.push(op.entityId);
     }
@@ -479,7 +528,7 @@ export function buildSyncRoutes(
         console.warn("[sync.applyOps] mention rebuild failed (non-fatal)", err);
       }
     }
-    return { applied, skipped, missing };
+    return { applied, skipped, missing, failed };
   };
 
   /** Liste les montages (vault_mount) par provenance. null = montages directs

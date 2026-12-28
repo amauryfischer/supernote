@@ -81,7 +81,13 @@ function FinanceDashboard() {
     };
   });
 
-  const total = accounts.reduce((s, a) => s + a.balance, 0);
+  const assetsQuery = trpc.entities.list.useQuery({ typeId: "asset", limit: 500, offset: 0 });
+  const assets = assetsQuery.data?.items ?? [];
+  const assetTotal = assets.reduce(
+    (s, e) => s + fieldNumber(e.fields as Record<string, unknown>, "current_value"),
+    0,
+  );
+  const accountTotal = accounts.reduce((s, a) => s + a.balance, 0);
 
   return (
     <div className="mx-auto max-w-5xl px-4 py-6 md:px-8 md:py-8">
@@ -91,7 +97,7 @@ function FinanceDashboard() {
             Finance
           </h1>
           <p className="mt-0.5 text-sm" style={{ color: "var(--text-muted)" }}>
-            Vue d'ensemble de vos comptes.
+            Vue d'ensemble de vos comptes et actifs.
           </p>
         </div>
         <nav className="flex shrink-0 items-center gap-1" aria-label="Sections finance">
@@ -112,9 +118,9 @@ function FinanceDashboard() {
         </nav>
       </div>
 
-      {query.isLoading ? (
+      {query.isLoading || assetsQuery.isLoading ? (
         <LedgerSkeleton />
-      ) : accounts.length === 0 ? (
+      ) : accounts.length === 0 && assets.length === 0 && !assetsQuery.isError ? (
         <EmptyState
           icon={<Wallet size={26} />}
           title="Pas encore de comptes"
@@ -126,23 +132,37 @@ function FinanceDashboard() {
           }}
         />
       ) : (
-        // Registre : la liste des comptes est le héros, le total la coiffe en
-        // en-tête (chiffre tabulaire aligné à droite).
+        // Pas de somme des deux totaux : le solde d'un PEA/CTO inclut déjà ses titres.
         <div
           className="overflow-hidden rounded-xl border"
           style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--surface-1)" }}
         >
           <div
-            className="flex items-baseline justify-between gap-4 border-b px-4 py-3"
+            className="flex flex-wrap gap-x-10 gap-y-2 border-b px-4 py-3"
             style={{ borderColor: "var(--border-subtle)" }}
           >
-            <span className="text-sm font-medium" style={{ color: "var(--text-secondary)" }}>
-              Patrimoine total
-            </span>
-            <span className="text-2xl font-bold tabular-nums" style={{ color: "var(--text-primary)" }}>
-              {formatCurrency(total)}
-            </span>
+            {[
+              { label: "Total des comptes", value: formatCurrency(accountTotal) },
+              {
+                label: "Total des actifs",
+                value: assetsQuery.isError ? "Indisponible" : formatCurrency(assetTotal),
+              },
+            ].map(({ label, value }) => (
+              <div key={label}>
+                <p className="text-sm font-medium" style={{ color: "var(--text-secondary)" }}>
+                  {label}
+                </p>
+                <p className="text-2xl font-bold tabular-nums" style={{ color: "var(--text-primary)" }}>
+                  {value}
+                </p>
+              </div>
+            ))}
           </div>
+          {assetsQuery.isError && (
+            <p role="alert" className="px-4 py-2 text-sm" style={{ color: "var(--text-secondary)" }}>
+              Impossible de charger les actifs : {assetsQuery.error.message}
+            </p>
+          )}
           <ul>
             {accounts.map((a, i) => (
               <li key={a.id}>
@@ -165,6 +185,22 @@ function FinanceDashboard() {
                 </Link>
               </li>
             ))}
+            {assets.length > 0 && (
+              <li>
+                <Link
+                  href="/finance/actifs"
+                  className="flex items-center justify-between gap-4 px-4 py-3 transition-colors hover:bg-[var(--surface-2)]"
+                  style={{ borderTop: accounts.length === 0 ? undefined : "1px solid var(--border-subtle)" }}
+                >
+                  <p className="text-sm font-medium" style={{ color: "var(--text-primary)" }}>
+                    Actifs ({assets.length})
+                  </p>
+                  <p className="shrink-0 text-base font-semibold tabular-nums" style={{ color: "var(--text-primary)" }}>
+                    {formatCurrency(assetTotal)}
+                  </p>
+                </Link>
+              </li>
+            )}
           </ul>
         </div>
       )}
@@ -172,7 +208,7 @@ function FinanceDashboard() {
   );
 }
 
-// Skeleton du registre (en-tête total + lignes) — remplace le « Chargement… »
+// Skeleton du registre (en-tête des totaux + lignes) — remplace le « Chargement… »
 // texte : sur données locales, un skeleton se ressent instantané, pas un spinner.
 function LedgerSkeleton() {
   return (

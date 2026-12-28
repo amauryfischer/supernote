@@ -3,7 +3,7 @@ import { TODO_TYPE_ID } from "@/hooks/useTodoSync";
 import type { EmailMessage, EmailThread } from "@/lib/gmail";
 import { isSelfAddress, runLocalPrompt } from "@/lib/mail-ai";
 import { detectDateTime } from "@/lib/email-to-event";
-import { addFollowup, inDaysAt9 } from "@/lib/mail-followup";
+import { addFollowup, getFollowup, inDaysAt9, removeFollowup } from "@/lib/mail-followup";
 import { djb2 } from "@/lib/todos/extractChecklists";
 
 /** Doit rester égal à `MAIL_COMMITMENT_TYPE_ID` du seed worker (non importable côté client). */
@@ -25,9 +25,11 @@ export interface Commitment {
   messageId: string;
   status: CommitmentStatus;
   todoId?: string;
+  /** ISO, posé par « Reçu ». Un champ et non un statut : un ancien appareil effacerait un statut inconnu. */
+  closedAt?: string;
 }
 
-export type DetectedCommitment = Omit<Commitment, "status" | "todoId">;
+export type DetectedCommitment = Omit<Commitment, "status" | "todoId" | "closedAt">;
 
 export interface ThreadCommitments {
   accountId: string;
@@ -333,6 +335,10 @@ function at9(day: string): string {
   return new Date(`${day}T09:00:00`).toISOString();
 }
 
+function followupAt(due: string): number {
+  return new Date(`${due}T09:00:00`).getTime() + 86_400_000;
+}
+
 /**
  * « Je dois » → todo datée liée au fil ; « On me doit » → relance le lendemain de l'échéance.
  * `messageCount` = taille actuelle du fil : la relance s'efface si quelqu'un répond d'ici là.
@@ -360,9 +366,27 @@ export async function acceptCommitment(shown: ThreadCommitments, key: string, me
     await saveThreadCommitments(withItem(tc, key, { status: "accepted", todoId: created.id }));
     return;
   }
-  const dueAt = c.due ? new Date(`${c.due}T09:00:00`).getTime() + 86_400_000 : inDaysAt9(3);
+  const dueAt = c.due ? followupAt(c.due) : inDaysAt9(3);
   addFollowup({ threadId: tc.threadId, subject: tc.subject, messageCount, dueAt });
   await saveThreadCommitments(withItem(tc, key, { status: "accepted" }));
+}
+
+/** Reçu, ou tâche faite : plus rien à rappeler. */
+export function isSettled(c: Commitment, doneTodoIds: ReadonlySet<string>): boolean {
+  return !!c.closedAt || (!!c.todoId && doneTodoIds.has(c.todoId));
+}
+
+/** « Reçu » : la promesse était vraie (`accepted`, exemple positif pour l'IA) et elle est tenue. */
+export async function closeCommitment(accountId: string, threadId: string, key: string): Promise<void> {
+  const tc = await loadThreadCommitments(accountId, threadId);
+  if (!tc) throw new Error("Engagement introuvable.");
+  const closed = tc.items.find((c) => c.key === key);
+  const next = withItem(tc, key, { status: "accepted", closedAt: new Date().toISOString() });
+  await saveThreadCommitments(next);
+  // Une seule relance par fil : elle ne part que si c'est celle posée par le suivi (échéance exacte) et qu'aucun autre engagement ne l'attend.
+  const others = next.items.some((c) => c.direction === "eux" && c.status === "accepted" && !c.closedAt);
+  const automatic = closed?.status === "accepted" && !!closed.due && getFollowup(threadId)?.dueAt === followupAt(closed.due);
+  if (automatic && !others) removeFollowup(threadId);
 }
 
 export async function dismissCommitment(shown: ThreadCommitments, key: string): Promise<void> {

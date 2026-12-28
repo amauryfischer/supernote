@@ -32,6 +32,7 @@ import { isWorkerReady } from "@/lib/trpc/browser-link";
 import type { SearchResult } from "@supernote/ipc";
 import { getFrecencyMap, getRecents, type RecentEntry } from "@/lib/navigation/recents";
 import { getRecentNotes } from "@/lib/recent-notes";
+import { entityHref } from "@/lib/unified-search";
 import { useNoteList } from "@/components/notes/hooks";
 import { CommandPreview } from "./CommandPreview";
 
@@ -112,21 +113,6 @@ const GROUP_LABELS: Record<string, string> = {
   tools: "Outils",
   plugin: "Plugins",
 };
-
-// ---------------------------------------------------------------------------
-// Entity routing — keep in sync with shell/RightPanel and notes/NoteCanvasView
-// ---------------------------------------------------------------------------
-
-function entityHref(entityId: string, typeId: string): string {
-  const t = typeId.toLowerCase();
-  if (t === "personne" || t === "contact") return `/contacts/${entityId}`;
-  if (t === "note") return `/notes/${entityId}`;
-  if (t === "template") return `/templates?id=${encodeURIComponent(entityId)}`;
-  // Fallback: every entity has a notes-style detail page in the current
-  // routing layout, so /notes/{id} surfaces something useful even for
-  // types without a dedicated route (organisation, ressource, …).
-  return `/notes/${entityId}`;
-}
 
 const ENTITY_TYPE_LABELS: Record<string, string> = {
   note: "Notes",

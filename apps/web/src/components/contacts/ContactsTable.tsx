@@ -11,9 +11,10 @@ import {
   type RowSelectionState,
   type Table,
 } from "@tanstack/react-table";
-import { ArrowsDownUp, CaretUp, CaretDown, X } from "@phosphor-icons/react";
-import { Checkbox, Button, Card, Input, Select } from "@supernote/ui";
+import { ArrowsDownUp, CaretUp, CaretDown, EnvelopeSimple, Phone as PhoneIcon, X, type Icon } from "@phosphor-icons/react";
+import { Checkbox, Button, Card, Input, Select, Tooltip } from "@supernote/ui";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import type { FieldValue } from "@supernote/ipc";
 import type { Contact, Email, Phone, RelationType } from "./fixtures";
@@ -22,7 +23,8 @@ import { ContactAvatar } from "./ContactAvatar";
 import { RelationChip, ALL_RELATION_TYPES } from "./RelationChip";
 import { OrganisationSelector } from "./OrganisationSelector";
 import { TagSelector } from "@/components/tags/TagSelector";
-import { formatDate, isBirthdaySoon, relativeBirthday } from "./utils";
+import { useGmailConnected } from "@/hooks/useGmailConnected";
+import { composeHref, formatDate, isBirthdaySoon, relativeBirthday } from "./utils";
 
 /** Signature for an inline field patch — mirrors `entities.update`'s
  *  `{ id, fields, tags? }` shape (the worker merges `fields` with existing). */
@@ -43,7 +45,8 @@ interface ContactsTableMeta {
 
 interface ContactsTableProps {
   contacts: Contact[];
-  onSelectionChange?: (ids: string[]) => void;
+  selectedIds: string[];
+  onSelectionChange: (ids: string[]) => void;
   /** Optional map of orgId → org name for live tRPC data (overrides fixture lookup). */
   orgNames?: Map<string, string>;
   /** Persist an inline edit. When omitted (or canEdit false) cells render read-only. */
@@ -162,63 +165,99 @@ function NameCell({ contact, meta }: { contact: Contact; meta?: ContactsTableMet
   );
 }
 
+/** Valeur modifiable + action à côté : écrire ou appeler ne passe pas par l'édition. */
+function WithAction({ href, label, icon: IconCmp, children }: { href: string | null; label: string; icon: Icon; children: React.ReactNode }) {
+  const router = useRouter();
+  return (
+    <div className="flex min-w-0 items-center gap-1">
+      <div className="min-w-0 truncate">{children}</div>
+      {href && (
+        <Tooltip content={label}>
+          <Button
+            variant="ghost"
+            size="icon"
+            isIconOnly
+            aria-label={label}
+            className="h-8! w-8! min-w-8! shrink-0"
+            style={{ color: "var(--text-muted)" }}
+            onPress={() => (href.startsWith("/") ? router.push(href) : window.open(href, "_self"))}
+          >
+            <IconCmp size={16} aria-hidden />
+          </Button>
+        </Tooltip>
+      )}
+    </div>
+  );
+}
+
 function EmailCell({ contact, meta }: { contact: Contact; meta?: ContactsTableMeta }) {
+  const gmailConnected = useGmailConnected();
   const email = contact.emails[0];
   const value = email?.value ?? "";
+  const action = { href: value ? composeHref(value, gmailConnected) : null, label: `Écrire à ${contact.name}`, icon: EnvelopeSimple };
   if (!meta?.canEdit) {
     if (!value) return <Dash />;
     return (
-      <a href={`mailto:${value}`} className="text-sm hover:underline" style={{ color: "var(--text-secondary)" }}>
-        {value}
-      </a>
+      <WithAction {...action}>
+        <span className="text-sm text-[var(--text-secondary)]">{value}</span>
+      </WithAction>
     );
   }
   return (
-    <InlineText
-      value={value}
-      placeholder="email@…"
-      ariaLabel="Email"
-      type="email"
-      onCommit={(next) => {
-        const list: Email[] = [...contact.emails];
-        if (next) {
-          if (list[0]) list[0] = { ...list[0], value: next };
-          else list.unshift({ value: next, label: "perso" });
-        } else if (list[0]) {
-          list.shift();
-        }
-        meta.onUpdate?.(contact.id, { emails: JSON.stringify(list) });
-      }}
-      displayStyle={{ color: "var(--text-secondary)" }}
-    />
+    <WithAction {...action}>
+      <InlineText
+        value={value}
+        placeholder="email@…"
+        ariaLabel="Email"
+        type="email"
+        onCommit={(next) => {
+          const list: Email[] = [...contact.emails];
+          if (next) {
+            if (list[0]) list[0] = { ...list[0], value: next };
+            else list.unshift({ value: next, label: "perso" });
+          } else if (list[0]) {
+            list.shift();
+          }
+          meta.onUpdate?.(contact.id, { emails: JSON.stringify(list) });
+        }}
+        displayStyle={{ color: "var(--text-secondary)" }}
+      />
+    </WithAction>
   );
 }
 
 function PhoneCell({ contact, meta }: { contact: Contact; meta?: ContactsTableMeta }) {
   const phone = contact.phones[0];
   const value = phone?.value ?? "";
+  const action = { href: value ? `tel:${value}` : null, label: `Appeler ${contact.name}`, icon: PhoneIcon };
   if (!meta?.canEdit) {
     if (!value) return <Dash />;
-    return <span className="text-sm text-[var(--text-secondary)]">{value}</span>;
+    return (
+      <WithAction {...action}>
+        <span className="text-sm text-[var(--text-secondary)]">{value}</span>
+      </WithAction>
+    );
   }
   return (
-    <InlineText
-      value={value}
-      placeholder="+33 …"
-      ariaLabel="Téléphone"
-      type="tel"
-      onCommit={(next) => {
-        const list: Phone[] = [...contact.phones];
-        if (next) {
-          if (list[0]) list[0] = { ...list[0], value: next };
-          else list.unshift({ value: next, label: "mobile" });
-        } else if (list[0]) {
-          list.shift();
-        }
-        meta.onUpdate?.(contact.id, { phones: JSON.stringify(list) });
-      }}
-      displayStyle={{ color: "var(--text-secondary)" }}
-    />
+    <WithAction {...action}>
+      <InlineText
+        value={value}
+        placeholder="+33 …"
+        ariaLabel="Téléphone"
+        type="tel"
+        onCommit={(next) => {
+          const list: Phone[] = [...contact.phones];
+          if (next) {
+            if (list[0]) list[0] = { ...list[0], value: next };
+            else list.unshift({ value: next, label: "mobile" });
+          } else if (list[0]) {
+            list.shift();
+          }
+          meta.onUpdate?.(contact.id, { phones: JSON.stringify(list) });
+        }}
+        displayStyle={{ color: "var(--text-secondary)" }}
+      />
+    </WithAction>
   );
 }
 
@@ -537,13 +576,14 @@ function ContactCard({
 
 export function ContactsTable({
   contacts,
+  selectedIds,
   onSelectionChange,
   orgNames,
   onUpdate,
   canEdit,
 }: ContactsTableProps) {
   const [sorting, setSorting] = useState<SortingState>([]);
-  const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
+  const rowSelection: RowSelectionState = Object.fromEntries(selectedIds.map((id) => [id, true]));
 
   const table = useReactTable({
     data: contacts,
@@ -554,9 +594,7 @@ export function ContactsTable({
     onSortingChange: setSorting,
     onRowSelectionChange: (updater) => {
       const next = typeof updater === "function" ? updater(rowSelection) : updater;
-      setRowSelection(next);
-      const selectedIds = Object.keys(next).filter((k) => next[k]);
-      onSelectionChange?.(selectedIds);
+      onSelectionChange(Object.keys(next).filter((k) => next[k]));
     },
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),

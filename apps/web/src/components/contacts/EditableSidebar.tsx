@@ -12,6 +12,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { Button, Input, Select } from "@supernote/ui";
 import {
   Buildings,
@@ -26,6 +27,8 @@ import {
   X,
 } from "@phosphor-icons/react";
 import { trpc } from "@/lib/trpc/client";
+import { useGmailConnected } from "@/hooks/useGmailConnected";
+import { useIsMobile } from "@/hooks/useIsMobile";
 import type { FieldValue } from "@supernote/ipc";
 import { TagSelector } from "@/components/tags/TagSelector";
 import {
@@ -33,6 +36,7 @@ import {
   ContactAvatar,
   OrganisationSelector,
   RelationChip,
+  composeHref,
   formatDate,
   isBirthdaySoon,
   relativeBirthday,
@@ -101,6 +105,8 @@ interface EditableSidebarProps {
 
 export function EditableSidebar({ contact, hasLiveBackend }: EditableSidebarProps) {
   const utils = trpc.useUtils();
+  const isMobile = useIsMobile();
+  const gmailConnected = useGmailConnected();
   const updateMutation = trpc.entities.update.useMutation({
     onSuccess: (data) => {
       void utils.entities.get.invalidate({ id: data.id });
@@ -264,8 +270,8 @@ export function EditableSidebar({ contact, hasLiveBackend }: EditableSidebarProp
 
   return (
     <aside
-      className="flex flex-col gap-4 overflow-y-auto border-r p-6"
-      style={{ width: 320, minWidth: 320, borderColor: "var(--border-subtle)" }}
+      className={isMobile ? "flex flex-col gap-4" : "flex flex-col gap-4 overflow-y-auto border-r p-6"}
+      style={isMobile ? undefined : { width: 320, minWidth: 320, borderColor: "var(--border-subtle)" }}
     >
       {/* Avatar + name + relation chips */}
       <div className="flex flex-col items-center gap-3 text-center">
@@ -332,14 +338,14 @@ export function EditableSidebar({ contact, hasLiveBackend }: EditableSidebarProp
       {/* Quick action buttons */}
       <div className="flex flex-wrap justify-center gap-2">
         {primaryEmail && primaryEmail.value && (
-          <a
-            href={`mailto:${primaryEmail.value}`}
+          <Link
+            href={composeHref(primaryEmail.value, gmailConnected)}
             className="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors hover:opacity-90"
             style={{ backgroundColor: "var(--btn-primary-bg)", color: "var(--btn-primary-fg)" }}
           >
             <Envelope size={12} />
             Email
-          </a>
+          </Link>
         )}
         {primaryPhone && primaryPhone.value && (
           <a

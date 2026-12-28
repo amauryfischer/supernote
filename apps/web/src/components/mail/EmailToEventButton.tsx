@@ -22,6 +22,7 @@ import {
   buildIcs,
   buildEventDraft,
 } from "@/lib/email-to-event";
+import { mailThreadUrl } from "@/lib/mail-capture";
 import { useActionFeedback, FeedbackIcon } from "@/lib/action-feedback";
 
 /**
@@ -64,17 +65,19 @@ export function EmailToEventButton({
     enabled: agendaReady && editorOpen,
   });
 
-  const draft = useMemo(() => buildEventDraft(message), [message]);
+  // Le lien du fil voyage dans la description, relue par EventDetail ; `sourceRef` est réservé aux tâches planifiées.
+  const linked = useMemo(() => ({ ...message, webLink: mailThreadUrl(message.threadId) }), [message]);
+  const draft = useMemo(() => buildEventDraft(linked), [linked]);
 
   const openGoogleCalendar = () => {
-    const url = buildGoogleCalendarUrl(message);
+    const url = buildGoogleCalendarUrl(linked);
     const win = window.open(url, "_blank", "noopener,noreferrer");
     if (!win) fb.fail(new Error("Popup bloquée"));
   };
 
   const downloadIcs = () => {
     try {
-      const ics = buildIcs(message);
+      const ics = buildIcs(linked);
       const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");

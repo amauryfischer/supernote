@@ -3,15 +3,10 @@ export { SettingRow } from "./SettingRow";
 export { SettingSection } from "./SettingSection";
 export { NativeSelect } from "./NativeSelect";
 export { ToggleSwitch } from "./ToggleSwitch";
-export { RangeSlider } from "./RangeSlider";
 export type {
   AppSettings,
   GeneralSettings,
-  AppearanceSettings,
   IaSettings,
-  SyncSettings,
-  Plugin,
-  Shortcut,
   NotificationSettings,
   SettingsTab,
 } from "./types";

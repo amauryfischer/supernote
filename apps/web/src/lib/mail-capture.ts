@@ -25,17 +25,22 @@ export function emailSourceValue(msg: EmailMessage, src: EmailFieldSource): stri
   }
 }
 
-/** Compose le corps markdown d'une note de capture (en-tête + corps + lien). */
-export function emailToMarkdown(msg: EmailMessage): string {
+/** Adresse Supernote d'un fil, absolue : elle vit aussi hors de l'app (description Google Agenda). */
+export function mailThreadUrl(threadId: string): string {
+  return `${window.location.origin}/mail?thread=${encodeURIComponent(threadId)}`;
+}
+
+/** Compose le corps markdown d'une note de capture (en-tête + corps + liens). */
+export function emailToMarkdown(msg: EmailMessage, contact: { id: string; name: string } | null): string {
   const date = msg.date ? new Date(msg.date).toLocaleString("fr-FR") : "";
   const lines = [
-    `**De :** ${msg.from.name}${msg.from.email ? ` <${msg.from.email}>` : ""}`,
+    `**De :** ${contact ? `@[${contact.name.replace(/[\]\n]/g, " ")}](entity:${contact.id})` : msg.from.name}${msg.from.email ? ` <${msg.from.email}>` : ""}`,
     date ? `**Date :** ${date}` : "",
     msg.subject ? `**Sujet :** ${msg.subject}` : "",
     "",
     msg.bodyText || msg.snippet,
     "",
-    `[Ouvrir dans Gmail](${msg.webLink})`,
+    `[Ouvrir le mail](${mailThreadUrl(msg.threadId)}) · [Ouvrir dans Gmail](${msg.webLink})`,
   ];
   return lines.filter((l) => l !== "").join("\n\n");
 }

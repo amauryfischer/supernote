@@ -12,17 +12,15 @@ import {
   Keyboard,
   Bell,
   Info,
-  FloppyDisk,
   BookmarkSimple,
   Database,
   Kanban,
   Table,
   EnvelopeSimple,
 } from "@phosphor-icons/react";
-import { AppShell, useMobileTitle, useMobileHeaderActions } from "@/components/shell";
+import { AppShell, useMobileTitle } from "@/components/shell";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import {
-  useSettings,
   GeneralTab,
   AppearanceTab,
   IaOllamaTab,
@@ -93,7 +91,6 @@ function SettingsContent() {
   const { enabled } = useNumerisk();
   const items = NAV_ITEMS.filter((n) => n.id !== "numerisk" || enabled);
   const activeTab = items.some((n) => n.id === chosenTab) ? chosenTab : "general";
-  const { saveSettings, isSaving } = useSettings();
   const t = useTranslations();
   const isMobile = useIsMobile();
 
@@ -102,16 +99,6 @@ function SettingsContent() {
 
   // Mobile chrome — publish the active section name as the page title
   useMobileTitle(isMobile ? t("settings.title") : null, isMobile ? t(activeItem.labelKey) : null);
-  const saveable =
-    activeTab !== "about" && activeTab !== "templates" && activeTab !== "schemas" && activeTab !== "numerisk";
-  // Sous md, « Enregistrer » monte dans la barre du haut : seul sur sa rangée,
-  // il coûtait 60px de hauteur à chaque onglet.
-  useMobileHeaderActions(
-    isMobile && saveable
-      ? [{ id: "settings-save", icon: FloppyDisk, label: t("settings.save"), onPress: () => void saveSettings() }]
-      : [],
-  );
-
   return (
     <div className="flex h-full flex-col md:flex-row">
       {/* Navigation — desktop: fixed-width sidebar; mobile: horizontal scroll strip */}
@@ -151,9 +138,9 @@ function SettingsContent() {
 
       {/* Main content */}
       <div className="flex flex-1 flex-col overflow-hidden">
-        {/* Header — desktop seulement (mobile : titre et « Enregistrer » dans la barre du haut) */}
+        {/* Header — desktop seulement (mobile : titre dans la barre du haut) */}
         <div
-          className="hidden items-center justify-between border-b px-6 py-4 md:flex"
+          className="hidden items-center border-b px-6 py-4 md:flex"
           style={{ borderColor: "var(--border)" }}
         >
           <div className="flex items-center gap-2">
@@ -162,17 +149,6 @@ function SettingsContent() {
               {t(activeItem.labelKey)}
             </h1>
           </div>
-          {saveable && (
-            <Button variant="primary"
-              onPress={saveSettings}
-              isDisabled={isSaving}
-              size="sm"
-              className="ml-auto flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-all hover:opacity-90 disabled:opacity-50"
-            >
-              <FloppyDisk size={14} />
-              {isSaving ? t("settings.saving") : t("settings.save")}
-            </Button>
-          )}
         </div>
 
         {/* Scrollable content */}
