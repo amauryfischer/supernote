@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowLeft, CaretDown, CaretRight, CaretUp, CircleNotch, PencilSimple } from "@phosphor-icons/react";
 import { Button } from "@supernote/ui";
@@ -115,6 +115,7 @@ function EditSheet({ epic, columns, today, onClose }: { epic: EpicItem; columns:
 /** Le tableau sur téléphone : une fiche courte par epic, sans défilement horizontal. */
 export function EpicCards({
   rows,
+  epics,
   columns,
   today,
   canEdit,
@@ -127,8 +128,11 @@ export function EpicCards({
   onOpenTicket,
   onToggle,
   onToggleGroup,
+  onEditing,
 }: {
   rows: readonly Row[];
+  /** Tous, même hors filtre : la feuille ouverte suit le sien. */
+  epics: readonly EpicItem[];
   columns: readonly Column[];
   today: string;
   canEdit: boolean;
@@ -141,9 +145,11 @@ export function EpicCards({
   onOpenTicket: (epicKey: string, ticketKey: string) => void;
   onToggle: (epicKey: string) => void;
   onToggleGroup: (id: string) => void;
+  onEditing: (epicKey: string | null) => void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
-  const [editing, setEditing] = useState<EpicItem | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
+  useEffect(() => onEditing(editing), [editing, onEditing]);
   const shows = (id: ColId) => columns.some((c) => c.id === id);
   const virtual = useVirtualizer({
     count: rows.length,
@@ -151,11 +157,10 @@ export function EpicCards({
     getItemKey: (i) => rows[i]!.id,
     estimateSize: (i) => (rows[i]!.kind === "epic" ? 128 : rows[i]!.kind === "tickets" ? 180 : 44),
     initialOffset: top,
-    overscan: 6,
+    overscan: 4,
     paddingEnd: 140,
   });
-  // Pendant l'envoi puis après, la feuille suit l'epic tel qu'il est dans la liste.
-  const edited = editing && (rows.find((r) => r.kind === "epic" && r.id === editing.key) as { epic: EpicItem } | undefined)?.epic;
+  const edited = editing && epics.find((e) => e.key === editing);
   return (
     <>
       <div ref={scroller} role="list" aria-label="Epics" className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden" onScroll={(e) => (top = e.currentTarget.scrollTop)}>
@@ -175,7 +180,7 @@ export function EpicCards({
                     canEdit={canEdit}
                     onOpen={() => onOpen(row.epic.key)}
                     onToggle={() => onToggle(row.epic.key)}
-                    onEdit={() => setEditing(row.epic)}
+                    onEdit={() => setEditing(row.epic.key)}
                   />
                 ) : row.kind === "tickets" ? (
                   <div className="border-b px-1" style={{ borderColor: "var(--border-subtle)", background: "var(--surface-1)" }}>
@@ -197,7 +202,7 @@ export function EpicCards({
           })}
         </div>
       </div>
-      {editing && <EditSheet epic={edited ?? editing} columns={columns} today={today} onClose={() => setEditing(null)} />}
+      {edited && <EditSheet epic={edited} columns={columns} today={today} onClose={() => setEditing(null)} />}
     </>
   );
 }

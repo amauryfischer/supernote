@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useDeferredValue, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { Popover } from "@heroui/react";
 import { ArrowDown, ArrowUp, Columns, FunnelSimple, MagnifyingGlass, Plus, X } from "@phosphor-icons/react";
 import { Button, Input, Tooltip } from "@supernote/ui";
@@ -8,20 +8,21 @@ import { MobileSheet } from "@/components/shell/mobile/MobileSheet";
 import { useDebounce } from "@/hooks/useDebounce";
 import { useShortcut } from "@/lib/keyboard";
 import type { EpicItem } from "@/lib/numerisk/api";
-import { forgetEdits, useEpicEdits } from "@/lib/numerisk/epicEdits";
+import { useEpicEdits } from "@/lib/numerisk/epicEdits";
 import { useMailCounts } from "@/lib/numerisk/links";
 import { openTicketPanel } from "@/lib/numerisk/panel";
-import { useEpics, useTicketSearch } from "@/lib/numerisk/queries";
+import { useEpics, useTicketSearch, willRetry } from "@/lib/numerisk/queries";
 import { useNumerisk } from "@/lib/numerisk/session";
 import {
   NO_FILTERS, buildRows, countText, filterCount, hitsByEpic, providedColumns, selectEpics, setPrefs, toggleSort, usePrefs,
+  type TablePrefs,
 } from "@/lib/numerisk/tableau";
 import { CheckGroup, CheckMenu, type CheckOption } from "./CheckMenu";
 import { EditNote } from "./EditNote";
 import { EpicCards } from "./EpicCards";
 import { EpicGrid } from "./EpicGrid";
-import { ConnectNotice, Freshness, isoDay } from "./bits";
-import { PRIORITY_OPTIONS, STATUS_OPTIONS, URGENCY_OPTIONS, personOption } from "./epicCells";
+import { ConnectNotice, Freshness, errorText, isoDay } from "./bits";
+import { PRIORITY_OPTIONS, STATUS_OPTIONS, URGENCY_OPTIONS, focusGrid, personOption } from "./epicCells";
 import { Failure, Loading } from "./states";
 
 const TYPING_MS = 350;
@@ -54,22 +55,60 @@ function Segments({ label, options, value, onChange }: { label: string; options:
 }
 export { Segments };
 
+function SearchField({ field, canEdit }: { field: Ref<HTMLInputElement>; canEdit: boolean }) {
+  const { q } = usePrefs();
+  return (
+    <Input
+      ref={field}
+      value={q}
+      startContent={<MagnifyingGlass size={14} aria-hidden />}
+      placeholder={canEdit ? "Epic, story, ticket, porteur…" : "Epic, porteur…"}
+      aria-label="Chercher un epic, une story, un ticket ou un porteur"
+      wrapperClassName="min-w-0 flex-1 md:min-w-48 md:max-w-xs"
+      className="py-1.5 max-md:min-h-11 max-md:text-base"
+      onChange={(e) => setPrefs({ q: e.target.value })}
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && q) {
+          e.stopPropagation();
+          setPrefs({ q: "" });
+        } else if (e.key === "ArrowDown") {
+          e.preventDefault();
+          focusGrid();
+        }
+      }}
+    />
+  );
+}
+
+interface TableauProps {
+  lead: ReactNode;
+  isMobile: boolean;
+  epicKey: string | null;
+  ticketKey: string | null;
+  onOpen: (epicKey: string) => void;
+  onOpenTicket: (epicKey: string, ticketKey: string) => void;
+}
+
 /** Les epics de Numérisk en tableau : celui de /admin/projets, dans Supernote. */
-export function Tableau({ lead, isMobile, epicKey, ticketKey, onOpen, onOpenTicket }: { lead: ReactNode; isMobile: boolean; epicKey: string | null; ticketKey: string | null; onOpen: (epicKey: string) => void; onOpenTicket: (epicKey: string, ticketKey: string) => void }) {
-  const prefs = usePrefs();
+export function Tableau(props: TableauProps) {
+  const live = usePrefs();
+  const q = useDeferredValue(live.q);
+  // En texte : une lettre tapée ne change rien pour le tableau tant que `q` n'a pas suivi.
+  const settled = JSON.stringify({ ...live, q });
+  return <Board {...props} prefs={useMemo(() => JSON.parse(settled) as TablePrefs, [settled])} />;
+}
+
+const Board = memo(function Board({ prefs, lead, isMobile, epicKey, ticketKey, onOpen, onOpenTicket }: TableauProps & { prefs: TablePrefs }) {
   const { status } = useNumerisk();
   const query = useEpics();
-  const { cells } = useEpicEdits();
+  const { cells, last } = useEpicEdits();
   const mails = useMailCounts();
+  const [editing, setEditing] = useState<string | null>(null);
   const [open, setOpen] = useState(unfolded);
   const [sheet, setSheet] = useState(false);
   const search = useRef<HTMLInputElement>(null);
   const today = isoDay(new Date());
   const canEdit = status === "connected";
-
-  useEffect(() => {
-    if (status === "none") forgetEdits();
-  }, [status]);
 
   const found = useTicketSearch(useDebounce(prefs.q, TYPING_MS));
   const hits = useMemo(() => (prefs.q.trim().length >= 2 ? hitsByEpic(found.data ?? []) : new Map<string, { key: string; title: string }[]>()), [found.data, prefs.q]);
@@ -81,10 +120,10 @@ export function Tableau({ lead, isMobile, epicKey, ticketKey, onOpen, onOpenTick
   const provided = useMemo(() => providedColumns(epics), [epics]);
   const columns = useMemo(() => provided.filter((c) => c.id === "key" || !prefs.hidden.includes(c.id)), [provided, prefs.hidden]);
   const hasTheme = epics.some((e) => e.theme);
-  const view = hasTheme ? prefs : { ...prefs, grouped: false };
-  const held = useMemo(() => new Set([...cells].filter(([, c]) => c.state !== "error").map(([id]) => id.split(".")[0]!)), [cells]);
-  const selection = useMemo(() => selectEpics(epics, prefs, today, new Set(hits.keys()), held), [epics, prefs, today, hits, held]);
-  const rows = buildRows(selection.rows, epics, view, (key) => open.has(key) || hits.has(key));
+  const view = useMemo(() => (hasTheme ? prefs : { ...prefs, grouped: false }), [prefs, hasTheme]);
+  const held = useMemo(() => new Set([...[...cells].filter(([, c]) => c.state !== "error").map(([id]) => id.split(".")[0]!), ...(editing ? [editing] : [])]), [cells, editing]);
+  const selection = useMemo(() => selectEpics(epics, view, today, new Set(hits.keys()), held), [epics, view, today, hits, held]);
+  const rows = useMemo(() => buildRows(selection.rows, epics, view, (key) => open.has(key) || hits.has(key)), [selection.rows, epics, view, open, hits]);
   const owners = useMemo(
     () => [...new Set([...epics.filter((e) => !e.key.startsWith("PRE-")).flatMap((e) => e.owners), ...prefs.owners])].sort((a, b) => a.localeCompare(b, "fr")).map((n) => personOption(n, n)),
     [epics, prefs.owners],
@@ -97,13 +136,11 @@ export function Tableau({ lead, isMobile, epicKey, ticketKey, onOpen, onOpenTick
     setOpen(next);
   };
   const toggleGroup = (id: string) => setPrefs({ closedGroups: prefs.closedGroups.includes(id) ? prefs.closedGroups.filter((x) => x !== id) : [...prefs.closedGroups, id] });
-  const focusSearch = () => {
+  const focusSearch = useCallback(() => {
     search.current?.focus();
     search.current?.select();
-  };
-  const slash = useRef(focusSearch);
-  slash.current = focusSearch;
-  useShortcut(useMemo(() => ({ id: "projets.search", keys: "/", description: "Chercher dans les projets", handler: () => (slash.current(), true) }), []));
+  }, []);
+  useShortcut(useMemo(() => ({ id: "projets.search", keys: "/", description: "Chercher dans les projets", handler: () => (focusSearch(), true) }), [focusSearch]));
 
   const count = filterCount(prefs) + Number(Boolean(prefs.q.trim()));
   const clear = () => setPrefs(NO_FILTERS);
@@ -142,27 +179,7 @@ export function Tableau({ lead, isMobile, epicKey, ticketKey, onOpen, onOpenTick
       <span className="font-mono text-[11.5px] font-semibold tabular-nums" style={{ color: selection.late ? "var(--color-danger)" : undefined }}>{selection.late}</span>
     </Button>
   );
-  const field = (
-    <Input
-      ref={search}
-      value={prefs.q}
-      startContent={<MagnifyingGlass size={14} aria-hidden />}
-      placeholder={canEdit ? "Epic, story, ticket, porteur…" : "Epic, porteur…"}
-      aria-label="Chercher un epic, une story, un ticket ou un porteur"
-      wrapperClassName="min-w-0 flex-1 md:min-w-48 md:max-w-xs"
-      className="py-1.5 max-md:min-h-11 max-md:text-base"
-      onChange={(e) => setPrefs({ q: e.target.value })}
-      onKeyDown={(e) => {
-        if (e.key === "Escape" && prefs.q) {
-          e.stopPropagation();
-          setPrefs({ q: "" });
-        } else if (e.key === "ArrowDown") {
-          e.preventDefault();
-          document.querySelector<HTMLElement>("[role=grid] [data-cell][tabindex='0']")?.focus();
-        }
-      }}
-    />
-  );
+  const field = <SearchField field={search} canEdit={canEdit} />;
   const clearButton = count > 0 && (
     <Button variant="ghost" className="h-11 min-h-11 gap-1 px-2 text-[13px] md:h-8 md:min-h-8" onPress={clear}>
       <X size={12} aria-hidden style={{ width: 12, height: 12 }} />
@@ -183,7 +200,12 @@ export function Tableau({ lead, isMobile, epicKey, ticketKey, onOpen, onOpenTick
   const body = !query.data ? (
     <div className="min-h-0 flex-1">{query.isFetching ? <Loading /> : query.error ? <Failure error={query.error} /> : null}</div>
   ) : null;
-  const shared = { rows, columns, today, canEdit, ticketKey, open, hits, mails, empty, onOpen, onOpenTicket, onToggle: toggle, onToggleGroup: toggleGroup };
+  const shared = { rows, columns, today, canEdit, ticketKey, open, hits, mails, empty, onOpen, onOpenTicket, onToggle: toggle, onToggleGroup: toggleGroup, onEditing: setEditing };
+  const unsearched = prefs.q.trim().length >= 2 && found.error && !found.isFetching && (
+    <span role="status" className="px-2 text-[12.5px]" style={{ color: "var(--color-danger)" }}>
+      Tickets non cherchés : {errorText(found.error)}{willRetry(found.error) && " Nouvel essai dans une minute."}
+    </span>
+  );
 
   if (isMobile) {
     return (
@@ -201,10 +223,11 @@ export function Tableau({ lead, isMobile, epicKey, ticketKey, onOpen, onOpenTick
             {query.data && <span role="status">{countText(selection, true)}</span>}
             <Freshness query={query} />
           </div>
+          {unsearched}
         </div>
         <div className="px-3 pt-2 empty:hidden"><ConnectNotice /></div>
-        {body ?? <EpicCards {...shared} />}
-        <div className="shrink-0 border-t px-3 py-1.5 pr-20 text-[12.5px] empty:hidden" style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}><EditNote canEdit={canEdit} errors={false} /></div>
+        {body ?? <EpicCards {...shared} epics={epics} />}
+        <div className="shrink-0 border-t px-3 py-1.5 pr-20 text-[12.5px] empty:hidden" style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}><EditNote canEdit={canEdit} errors={!rows.some((r) => r.id === last?.change.epicKey)} /></div>
         <MobileSheet isOpen={sheet} onClose={() => setSheet(false)} title="Filtres et tri" size="lg">
           <div className="flex flex-col gap-5">
             <div className="flex flex-wrap items-center gap-2">
@@ -258,6 +281,7 @@ export function Tableau({ lead, isMobile, epicKey, ticketKey, onOpen, onOpenTick
             {late}
             <span role="status" className="px-2 text-[12.5px] tabular-nums" style={{ color: "var(--text-muted)" }}>{countText(selection)}</span>
             {clearButton}
+            {unsearched}
           </>
         )}
       </div>
@@ -265,4 +289,4 @@ export function Tableau({ lead, isMobile, epicKey, ticketKey, onOpen, onOpenTick
       {body ?? <EpicGrid {...shared} prefs={prefs} epicKey={epicKey} onSearch={focusSearch} />}
     </div>
   );
-}
+});
