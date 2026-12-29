@@ -127,7 +127,14 @@ export function useMailList({
 }: UseMailListOptions): MailListApi {
   const [rows, setRowsRaw] = useState<OverlayRow[]>([]);
   const setRows = useCallback<React.Dispatch<React.SetStateAction<OverlayRow[]>>>(
-    (next) => setRowsRaw((prev) => keepUnchanged(prev, typeof next === "function" ? next(prev) : next, rowKeyOf)),
+    (next) => {
+      // ⚠️ React rejoue cette fonction tant qu'une transition attend : un tableau neuf à chaque fois bouclait (erreur 185).
+      let done: { from: OverlayRow[]; to: OverlayRow[] } | undefined;
+      setRowsRaw((prev) => {
+        if (done?.from !== prev) done = { from: prev, to: keepUnchanged(prev, typeof next === "function" ? next(prev) : next, rowKeyOf) };
+        return done.to;
+      });
+    },
     [],
   );
   const [cumItems, setCumItems] = useState<ThreadListItem[]>([]);
