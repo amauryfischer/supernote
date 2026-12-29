@@ -2164,7 +2164,7 @@ export default function MailPage() {
             setLocalCount(count);
           });
         });
-      }, 120);
+      }, 50);
     },
     [query, loadView, searchLocal],
   );

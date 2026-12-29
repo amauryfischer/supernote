@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { memo, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Button, Tooltip } from "@supernote/ui";
 import { Checkbox } from "@supernote/ui";
@@ -40,6 +40,7 @@ import { SwipeableRow, type SwipeAction } from "./SwipeableRow";
 import { isSelfNote } from "@/lib/mail-self-note";
 import { LabelMarker, RowLabelChips, labelChipSoftStyle } from "./LabelMarker";
 import { useSettings } from "@/components/settings/SettingsContext";
+import { useIsMobile } from "@/hooks/useIsMobile";
 import { RowTickets } from "@/components/projets/RowTickets";
 import { useThreadLinks, type TicketLink } from "@/lib/numerisk/links";
 
@@ -71,6 +72,8 @@ interface SharedRowProps {
   onRemindRow?: (row: OverlayRow) => void;
   onTriageRow?: (row: OverlayRow, action: TriageAction, until?: number) => void;
   canTriage?: (action: TriageAction | "todo", labelIds: readonly string[]) => boolean;
+  /** Faux au téléphone : le CSS y masque les boutons de survol, les monter ne ferait que ralentir la liste. */
+  hoverable: boolean;
   indexAttr: RowIndexAttr;
   hideLabelId?: string;
   /** threadId → mini-résumé IA. Remplace le snippet Gmail quand il existe. */
@@ -355,6 +358,21 @@ export function MailOverlayList({
     getItemKey: (i) => entryKey(entries[i], i),
   });
 
+  // D'abord ce qui tient à l'écran (jusqu'au curseur clavier, que la page va suivre) ; plus bas, les lignes déjà
+  // montées restent telles quelles et le reste suit dans un rendu que la frappe interrompt.
+  const [drawn, setDrawn] = useState(entries);
+  useEffect(() => startTransition(() => setDrawn(entries)), [entries]);
+  const mounted = useMemo(() => {
+    const scroller = scrollElementRef?.current;
+    if (virtualized || drawn === entries || !scroller) return entries;
+    const kept = new Map(drawn.map((entry, i) => [entryKey(entry, i), entry]));
+    const first = Math.max(
+      Math.ceil((scroller.scrollTop + scroller.clientHeight) / HEADER_ESTIMATE),
+      (entryIndexOfRow.get(selectedIndex ?? -1) ?? -1) + 1,
+    );
+    return entries.flatMap((entry, i) => (i < first ? entry : (kept.get(entryKey(entry, i)) ?? [])));
+  }, [virtualized, drawn, entries, scrollElementRef, entryIndexOfRow, selectedIndex]);
+
   // Curseur clavier hors fenêtre rendue : on l'y ramène (sinon `j` semble ne
   // rien faire — la ligne existe mais n'est pas montée).
   useEffect(() => {
@@ -398,6 +416,7 @@ export function MailOverlayList({
     onRemindRow: useRelay(onRemindRow),
     onTriageRow: useRelay(onTriageRow),
     canTriage,
+    hoverable: !useIsMobile(),
     indexAttr,
     hideLabelId,
     summaries,
@@ -447,7 +466,7 @@ export function MailOverlayList({
           </div>
         ) : (
           <div className="@container flex flex-col" role="listbox" aria-label="Boîte mail">
-            {entries.map((entry, i) =>
+            {mounted.map((entry, i) =>
               entry.kind === "header" ? (
                 <MailSectionHeader
                   key={`h:${entry.marker.id}`}
@@ -638,6 +657,7 @@ function MailRowView({ row, idx, shared }: { row: OverlayRow; idx: number; share
     onRemindRow,
     onTriageRow,
     canTriage,
+    hoverable,
     indexAttr,
     hideLabelId,
     summaries,
@@ -757,7 +777,7 @@ function MailRowView({ row, idx, shared }: { row: OverlayRow; idx: number; share
         : awaiting
           ? { boxShadow: `inset ${heat > 2 ? 3 : 2}px 0 0 0 color-mix(in oklab, ${EMBER} ${HEAT_EDGE[heat]}, transparent)` }
           : undefined;
-  const hoverActions = Boolean(singleItem && (onToggleStar || onTaskRow || onSnoozeRow || onTriageRow));
+  const hoverActions = Boolean(hoverable && singleItem && (onToggleStar || onTaskRow || onSnoozeRow || onTriageRow));
   const tickets = (row.kind === "single" ? [row.item] : row.items).flatMap((it) => ticketLinks.get(it.id) ?? []);
   const chips = singleItem ? (
     <RowLabelChips

@@ -154,7 +154,6 @@ export type SearchThreadsInput = z.infer<typeof SearchThreadsInput>;
 
 export const SearchThreadsOutput = z.object({
   items: z.array(MailThreadRowSchema),
-  total: z.number().int().nonnegative(),
 });
 export type SearchThreadsOutput = z.infer<typeof SearchThreadsOutput>;
 

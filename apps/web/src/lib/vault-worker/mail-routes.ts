@@ -199,7 +199,7 @@ export function buildMailRoutes(
       limit?: number;
       offset?: number;
     }) ?? {};
-    if (!accountId) return { items: [], total: 0 };
+    if (!accountId) return { items: [] };
 
     const where: string[] = [`t.accountId = ?`];
     const params: (string | number)[] = [accountId];
@@ -249,10 +249,6 @@ export function buildMailRoutes(
     }
 
     const whereSql = where.join(" AND ");
-    const totalRow = row(
-      db.exec(`SELECT COUNT(*) AS c FROM mail_thread t WHERE ${whereSql}`, params),
-    );
-    const total = totalRow ? Number(totalRow["c"]) : 0;
     const res = db.exec(
       `SELECT t.id, t.subject, t.fromName, t.fromEmail, t.snippet, t.lastDate, t.lastInternalDate, t.labelIds, t.digestJson,
               t.aiCategory, t.aiCategoryConfidence, t.aiCategoryRuns, t.aiCategoryAt,
@@ -262,7 +258,7 @@ export function buildMailRoutes(
         LIMIT ? OFFSET ?`,
       [...params, limit, offset],
     );
-    return { items: rows(res).map(mailThreadRowToOut), total };
+    return { items: rows(res).map(mailThreadRowToOut) };
   };
 
   const mailGetThread = async (input: unknown): Promise<unknown> => {
